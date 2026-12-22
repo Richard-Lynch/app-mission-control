@@ -63,6 +63,45 @@ test('a module is rendered as it is, with nothing around it', () => {
   expect(container.innerHTML).toBe('<p>no notes yet</p>');
 });
 
+test('a body that never ends does not block polling: it fails within the bound and the next tick asks again', async () => {
+  vi.useFakeTimers();
+  try {
+    // Headers at once, then a body that starts and never ends.
+    const stalled = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"freshness":'));
+          },
+        }),
+      );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(() => Promise.resolve(stalled())),
+    );
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(19_999);
+    });
+    expect(screen.getByRole('main')).toHaveTextContent('Loading the overview…');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('The server could not be reached.');
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // The request has settled, so the tick at 30 s is not skipped.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('modules are ordered by title', () => {
   const module = (title: string) => ({ default: { title, Component: () => null } });
   const titles = sortModules({ b: module('Beta'), a: module('Alpha') }).map(({ title }) => title);

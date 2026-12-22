@@ -40,6 +40,47 @@ test('a request that never answers fails like a network error, and is aborted', 
   expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
 });
 
+/** A 200 whose headers have arrived and whose body starts, then never ends. */
+function stalledBody(): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"freshness":'));
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+test('headers arrive but the body never ends: it fails within the bound and is aborted', async () => {
+  const send = vi.fn<typeof fetch>(() => Promise.resolve(stalledBody()));
+  const api = httpWorkstreamsApi(createHttpClient(timeoutFetch(send)));
+  let outcome: unknown = 'pending';
+  void api.overview().then(
+    (value) => (outcome = value),
+    (error: unknown) => (outcome = error),
+  );
+
+  await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+  expect(outcome).toBe('pending');
+  expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(outcome).toBeInstanceOf(NetworkError);
+  expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('a body that breaks off half way fails at once, like a network error', async () => {
+  const broken = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(new TypeError('connection reset'));
+    },
+  });
+  const send = vi.fn<typeof fetch>(() => Promise.resolve(new Response(broken)));
+  const api = httpWorkstreamsApi(createHttpClient(timeoutFetch(send)));
+  await expect(api.overview()).rejects.toBeInstanceOf(NetworkError);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('a request that fails at once fails at once, with no timer left behind', async () => {
   const send = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('fetch failed')));
   const api = httpWorkstreamsApi(createHttpClient(timeoutFetch(send, 5000)));
