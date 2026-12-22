@@ -12,6 +12,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubPull,
     SessionRecord,
     SessionsData,
+    StoredSnapshot,
 )
 from app_mission_control.modules.workstreams.domain.join import (
     ReadModel,
@@ -160,3 +161,35 @@ def joined(
         freshness,
         now,
     )
+
+
+def _stored(source: str, data: GithubData | SessionsData) -> StoredSnapshot:
+    return StoredSnapshot.model_validate(
+        {
+            "received_at": NOW,
+            "snapshot": {
+                "schema": 1,
+                "source": source,
+                "collected_at": NOW,
+                "collector": {"host": "example-mac", "version": "0.1.0"},
+                "complete": True,
+                "errors": [],
+                "data": data,
+            },
+        }
+    )
+
+
+def stored_github(
+    issues: list[GithubIssue],
+    pulls: list[GithubPull] | None = None,
+    milestones: list[GithubMilestone] | None = None,
+) -> StoredSnapshot:
+    """A complete GitHub snapshot of these items, as the store holds it."""
+    data = GithubData(repos=[], milestones=milestones or [], issues=issues, pulls=pulls or [])
+    return _stored("github", data)
+
+
+def stored_sessions(sessions: list[SessionRecord]) -> StoredSnapshot:
+    """A complete sessions snapshot of these sessions, as the store holds it."""
+    return _stored("sessions", SessionsData(accounts=[], sessions=sessions))

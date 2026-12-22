@@ -17,6 +17,8 @@ from app_mission_control.modules.workstreams.domain.models import (
     Session,
 )
 from app_mission_control.modules.workstreams.domain.order import (
+    NO_NUMBER,
+    Number,
     ref_key,
 )
 
@@ -104,12 +106,12 @@ def count(items: Sequence[AttentionItem]) -> AttentionCounts:
     return AttentionCounts(act=act, watch=len(items) - act)
 
 
-def _order(item: AttentionItem) -> tuple[bool, str, tuple[str, int], int]:
+def _order(item: AttentionItem) -> tuple[bool, str, tuple[str, Number], int]:
     is_item = not item.ref.startswith(("session:", "source:"))
     return (
         item.severity != "act",
         item.title,
-        ref_key(item.ref) if is_item else (item.ref, 0),
+        ref_key(item.ref) if is_item else (item.ref, NO_NUMBER),
         RULES.index(item.rule),
     )
 

@@ -20,6 +20,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     SessionNode,
 )
 from app_mission_control.modules.workstreams.domain.order import (
+    Number,
     assemble,
     number_of,
     repo_of,
@@ -53,7 +54,7 @@ def sessions_by_branch(records: Sequence[SessionRecord]) -> dict[Branch, list[st
     return found
 
 
-def _branch_preference(pull: Pull) -> tuple[bool, float, int]:
+def _branch_preference(pull: Pull) -> tuple[bool, float, Number]:
     """G5: an open PR first, then the latest ``updated_at``, then the lowest number."""
     return pull.state != "open", -pull.updated_at.timestamp(), number_of(pull.ref)
 

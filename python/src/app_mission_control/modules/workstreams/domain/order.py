@@ -11,23 +11,39 @@ from app_mission_control.modules.snapshots.ports.models import (
     SessionFields,
 )
 
+MAX_DEPTH = 100
+"""How deep a tree in a response nests: an issue tree below its epic, a team below its root."""
+
 
 def repo_of(ref: str) -> str:
     """The ``owner/name`` of an issue or PR ref."""
     return ref.rsplit("#", 1)[0]
 
 
-def number_of(ref: str) -> int:
-    """The number of an issue or PR ref."""
-    return int(ref.rsplit("#", 1)[1])
+type Number = tuple[int, str]
+"""A ref's number as an ordering key: how many digits, then the digits."""
+
+NO_NUMBER: Number = (0, "")
+"""The key of a ref that has no number (a session, a source): before every number."""
 
 
-def ref_key(ref: str) -> tuple[str, int]:
+def number_of(ref: str) -> Number:
+    """The number of an issue or PR ref, as a key that orders as the number does.
+
+    Never an ``int``: the contract does not bound a number's digits, and Python refuses to parse
+    more than a few thousand. The contract does hold a number to ASCII digits with no leading
+    zero, so the longer number is the greater, and of two as long the digits decide.
+    """
+    digits = ref.rsplit("#", 1)[1]
+    return len(digits), digits
+
+
+def ref_key(ref: str) -> tuple[str, Number]:
     """Repo, then number as a number: ``o/r#9`` sorts before ``o/r#10``."""
     return repo_of(ref), number_of(ref)
 
 
-def child_key(ref: str) -> tuple[int, str]:
+def child_key(ref: str) -> tuple[Number, str]:
     """Issue-number order, then repo: a tree's children may come from several repos."""
     return number_of(ref), repo_of(ref)
 
