@@ -1,9 +1,20 @@
 // Polling (design D11): ask now, then every interval while the tab is visible. A hidden tab asks
 // nothing; when it is shown again it asks at once, so what is read is never a stale page that
 // looks live. A failed poll keeps the last answer and says so: the view decides how to show both.
+//
+// One request at a time: a tick that comes while a request is still out is skipped, never a
+// second request that supersedes the first. Superseding would mean that against an API slower
+// than the interval no request is ever listened to, and nothing ever fails either. The port's
+// adapter bounds every request below the interval (adapters/timeoutFetch.ts), so a request has
+// settled, one way or the other, before the next tick.
 import { useEffect, useState } from 'react';
 
-export const POLL_MS = 30_000;
+import { POLL_MS } from '../domain/rules.ts';
+
+export { POLL_MS };
+
+/** How often the ages on screen are counted again. */
+export const TICK_MS = 5000;
 
 export interface Polled<T> {
   /** The last good answer; null until there is one. */
@@ -18,23 +29,29 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number = POLL_M
   const [polled, setPolled] = useState<Polled<T>>({ data: null, loadedAt: 0, failure: null });
 
   useEffect(() => {
-    let request = 0;
+    let gone = false;
+    let out = false;
     let timer: ReturnType<typeof setInterval> | undefined;
 
+    const settle = (next: (last: Polled<T>) => Polled<T>) => {
+      out = false;
+      // Nothing is shown after the view has gone.
+      if (!gone) {
+        setPolled(next);
+      }
+    };
     const ask = () => {
-      request += 1;
-      const mine = request;
+      if (out) {
+        return;
+      }
+      out = true;
       load().then(
         (data) => {
-          // Only the latest request's answer counts, and none after the view has gone.
-          if (mine === request) {
-            setPolled({ data, loadedAt: Date.now(), failure: null });
-          }
+          const loadedAt = Date.now();
+          settle(() => ({ data, loadedAt, failure: null }));
         },
         (error: unknown) => {
-          if (mine === request) {
-            setPolled((last) => ({ ...last, failure: { error } }));
-          }
+          settle((last) => ({ ...last, failure: { error } }));
         },
       );
     };
@@ -49,7 +66,7 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number = POLL_M
     sync();
     document.addEventListener('visibilitychange', sync);
     return () => {
-      request = Number.NaN; // equal to nothing: a late answer is dropped
+      gone = true;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', sync);
     };
@@ -58,13 +75,16 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number = POLL_M
   return polled;
 }
 
-/** This device's clock (ms), ticking every second: what ages on screen are counted with. */
+/**
+ * This device's clock (ms), read again every `TICK_MS`: what ages on screen are counted with. Not
+ * every second: nothing here is read to the second, and each tick renders the whole view.
+ */
 export function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => {
       setNow(Date.now());
-    }, 1000);
+    }, TICK_MS);
     return () => {
       clearInterval(timer);
     };

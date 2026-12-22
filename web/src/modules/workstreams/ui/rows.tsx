@@ -51,7 +51,15 @@ function AttentionSubject({ item }: { item: AttentionItem }) {
   if (item.ref.startsWith('session:')) {
     return <a href={sessionsHref()}>{item.title}</a>;
   }
-  return <span>{item.title} collector</span>;
+  if (item.ref.startsWith('source:')) {
+    return <span>{item.title} collector</span>;
+  }
+  // An issue or a PR with no URL: named as what it is, with nothing to follow.
+  return (
+    <>
+      <span>{item.title}</span> <span className="ref">{item.ref}</span>
+    </>
+  );
 }
 
 /**

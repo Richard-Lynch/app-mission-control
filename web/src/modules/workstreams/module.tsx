@@ -4,9 +4,11 @@
 import { createHttpClient } from '../../common/http.ts';
 import type { WebModule } from '../../common/module.ts';
 import { httpWorkstreamsApi } from './adapters/httpWorkstreamsApi.ts';
+import { timeoutFetch } from './adapters/timeoutFetch.ts';
 import { Shell } from './ui/Shell.tsx';
 
-const api = httpWorkstreamsApi(createHttpClient());
+// Every request is bounded (adapters/timeoutFetch.ts): one that hangs fails like a network error.
+const api = httpWorkstreamsApi(createHttpClient(timeoutFetch()));
 
 const module: WebModule = {
   title: 'Workstreams',

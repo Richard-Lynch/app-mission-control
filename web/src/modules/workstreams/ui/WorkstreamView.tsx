@@ -1,10 +1,10 @@
 // V2, one workstream: the epic and how far along it is, its attention items, its issue tree (each
 // issue with its state, blockers, and the PRs and sessions working on it), then its PRs, sessions
 // and milestones.
-import { useCallback } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 
-import { flattenIssues } from '../domain/rules.ts';
-import type { IssueNode, Workstream } from '../domain/schemas.ts';
+import { flattenIssues, plural } from '../domain/rules.ts';
+import type { IssueNode, Pull, Session, Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { Empty, Frame } from './Frame.tsx';
 import type { Look } from './looks.ts';
@@ -21,29 +21,47 @@ const CLOSED: Record<NonNullable<IssueNode['state_reason']>, Look> = {
   duplicate: { word: 'Duplicate', tone: 'quiet', shape: 'dash' },
 };
 
-/** What the API said of an issue, in one word: it has already worked out what is ready (G1). */
-function issueLook(node: IssueNode, data: Workstream): Look {
+/** What the tree looks up for each issue, worked out once per answer. */
+interface Index {
+  issues: Map<string, IssueNode>;
+  pulls: Map<string, Pull>;
+  sessions: Map<string, Session>;
+  /** The refs the API's own `issue-ready` items name: it has already worked out G1. */
+  ready: Set<string>;
+}
+
+function indexOf(data: Workstream): Index {
+  return {
+    issues: new Map(flattenIssues(data.tree).map((issue) => [issue.ref, issue])),
+    pulls: new Map(data.pulls.map((pull) => [pull.ref, pull])),
+    sessions: new Map(data.sessions.map((session) => [session.session_id, session])),
+    ready: new Set(
+      data.attention.filter((item) => item.rule === 'issue-ready').map((item) => item.ref),
+    ),
+  };
+}
+
+/** What the API said of an issue, in one word. */
+function issueLook(node: IssueNode, index: Index): Look {
   if (node.state === 'closed') {
     return CLOSED[node.state_reason ?? 'completed'];
   }
   if (node.blocked_by.some((blocker) => blocker.open)) {
     return { word: 'Blocked', tone: 'watch', shape: 'square' };
   }
-  if (data.attention.some((item) => item.rule === 'issue-ready' && item.ref === node.ref)) {
+  if (index.ready.has(node.ref)) {
     return { word: 'Ready to start', tone: 'watch', shape: 'ring' };
   }
-  const open = data.pulls.some((pull) => pull.state === 'open' && node.pulls.includes(pull.ref));
-  return open
+  return node.pulls.some((ref) => index.pulls.get(ref)?.state === 'open')
     ? { word: 'In review', tone: 'quiet', shape: 'half' }
     : { word: 'Open', tone: 'quiet', shape: 'ring' };
 }
 
-function IssueLinks({ node, data }: { node: IssueNode; data: Workstream }) {
-  const issues = flattenIssues(data.tree);
+function IssueLinks({ node, index }: { node: IssueNode; index: Index }) {
   return (
     <ul className="links">
       {node.blocked_by.map(({ ref, open }) => {
-        const blocker = issues.find((issue) => issue.ref === ref);
+        const blocker = index.issues.get(ref);
         return (
           <li key={`blocker ${ref}`}>
             Blocked by {blocker ? <Out href={blocker.url}>{ref}</Out> : ref}{' '}
@@ -60,7 +78,7 @@ function IssueLinks({ node, data }: { node: IssueNode; data: Workstream }) {
         );
       })}
       {node.pulls.map((ref) => {
-        const pull = data.pulls.find((candidate) => candidate.ref === ref);
+        const pull = index.pulls.get(ref);
         return (
           <li key={`pull ${ref}`}>
             PR{' '}
@@ -76,7 +94,7 @@ function IssueLinks({ node, data }: { node: IssueNode; data: Workstream }) {
         );
       })}
       {node.sessions.map((id) => {
-        const session = data.sessions.find((candidate) => candidate.session_id === id);
+        const session = index.sessions.get(id);
         return (
           <li key={`session ${id}`}>
             Session{' '}
@@ -90,8 +108,8 @@ function IssueLinks({ node, data }: { node: IssueNode; data: Workstream }) {
   );
 }
 
-function IssueItem({ node, data }: { node: IssueNode; data: Workstream }) {
-  const look = issueLook(node, data);
+function IssueItem({ node, index }: { node: IssueNode; index: Index }) {
+  const look = issueLook(node, index);
   const linked = node.blocked_by.length + node.pulls.length + node.sessions.length > 0;
   return (
     <li>
@@ -110,18 +128,38 @@ function IssueItem({ node, data }: { node: IssueNode; data: Workstream }) {
             ].join(', ')}
           </p>
         )}
-        {linked && <IssueLinks node={node} data={data} />}
+        {linked && <IssueLinks node={node} index={index} />}
       </div>
       {node.children.length > 0 && (
         <ul>
           {node.children.map((child) => (
-            <IssueItem key={child.ref} node={child} data={data} />
+            <IssueItem key={child.ref} node={child} index={index} />
           ))}
         </ul>
       )}
     </li>
   );
 }
+
+/**
+ * The tree shows nothing that ages, so it is rendered once per answer, not at every tick of the
+ * clock, and its lookups are built once per answer too.
+ */
+const IssueTree = memo(function IssueTree({ data }: { data: Workstream }) {
+  const index = useMemo(() => indexOf(data), [data]);
+  const { total, completed } = data.workstream.progress;
+  return (
+    <Section title="Issues">
+      {/* The count is the API's: every issue below the epic, which the tree lists first. */}
+      <p className="tally">
+        {plural(total, 'issue')} under the epic, {completed} done
+      </p>
+      <ul className="tree">
+        <IssueItem node={data.tree} index={index} />
+      </ul>
+    </Section>
+  );
+});
 
 export function WorkstreamView({ api, id }: { api: WorkstreamsApi; id: string }) {
   const polled = usePolled(useCallback(() => api.workstream(id), [api, id]));
@@ -145,11 +183,7 @@ export function WorkstreamView({ api, id }: { api: WorkstreamsApi; id: string })
               <CardFacts card={data.workstream} time={time} />
             </section>
             <Attention items={data.attention} freshness={data.freshness} inWorkstream />
-            <Section title="Issues" count={data.workstream.progress.total}>
-              <ul className="tree">
-                <IssueItem node={data.tree} data={data} />
-              </ul>
-            </Section>
+            <IssueTree data={data} />
             <Section title="Pull requests" count={data.pulls.length}>
               {data.pulls.length === 0 ? (
                 <Empty

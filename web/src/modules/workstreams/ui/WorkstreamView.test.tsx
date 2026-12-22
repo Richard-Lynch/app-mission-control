@@ -57,6 +57,15 @@ describe('loaded with the example', () => {
     expect(attention.queryByRole('link', { name: ID })).toBeNull();
   });
 
+  test('the issue count says what it counts: the issues under the epic, not the epic', async () => {
+    await loaded();
+    const issues = region('Issues');
+    expect(issues.getByText('4 issues under the epic, 1 done')).toBeInTheDocument();
+    expect(issues.getByRole('heading', { level: 2 })).toHaveTextContent(/^Issues$/);
+    // The tree lists the epic and those four.
+    expect(document.querySelectorAll('.tree .row-main')).toHaveLength(5);
+  });
+
   test('the issue tree is nested under the epic, each issue with its state', async () => {
     await loaded();
     const tree = nth(region('Issues').getAllByRole('list'), 0);

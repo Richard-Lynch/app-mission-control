@@ -161,6 +161,22 @@ describe('sessions and teams', () => {
     expect(window.location.hash).toBe('#/sessions?state=live');
   });
 
+  test('an account in the URL that no session has is shown as the filter in force', async () => {
+    const api = fakeWorkstreamsApi();
+    render(<SessionsView api={api} state="all" account="ghost" />);
+    await banner();
+    const account = screen.getByRole('combobox', { name: 'Account' });
+    expect(account).toHaveValue('ghost');
+    expect(account).toHaveDisplayValue('ghost (no session has it)');
+    expect(
+      within(account)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['Any account', 'a1', 'a2', 'ghost (no session has it)']);
+    expect(screen.getByText(/No session matches these filters/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Showing 0 of 4 sessions');
+  });
+
   test('no match is not the same as no sessions', async () => {
     const api = fakeWorkstreamsApi();
     const view = render(<SessionsView api={api} state="busy" account="a2" />);

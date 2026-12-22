@@ -1,5 +1,5 @@
 // Seeded by template-core: this file is yours.
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 
 import { App } from './App.tsx';
@@ -15,9 +15,45 @@ test('the app is the workstreams module: its header, navigation and main', () =>
   expect(screen.getByRole('banner')).toHaveTextContent('Mission control');
   expect(screen.getByRole('navigation', { name: 'Views' })).toBeInTheDocument();
   expect(screen.getByRole('main')).toHaveTextContent('Loading the overview…');
-  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/workstreams/overview', {
-    headers: { accept: 'application/json' },
-  });
+  // A GET with nothing but the accept header, and the signal that bounds it.
+  expect(fetch).toHaveBeenCalledOnce();
+  const [url, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+  expect(url).toBe('/api/workstreams/overview');
+  expect(init?.headers).toEqual({ accept: 'application/json' });
+  expect(init).not.toHaveProperty('method');
+  expect(init?.signal).toBeInstanceOf(AbortSignal);
+});
+
+test('a load that never settles: the app stops waiting and says the server is unreachable', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(() => new Promise(() => null)),
+    );
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(19_999);
+    });
+    expect(screen.getByRole('main')).toHaveTextContent('Loading the overview…');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Could not load the overview');
+    expect(alert).toHaveTextContent('The server could not be reached.');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    // The next tick asks again: one request at a time, each bounded.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('a module is rendered as it is, with nothing around it', () => {

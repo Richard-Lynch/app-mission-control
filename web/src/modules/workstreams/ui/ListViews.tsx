@@ -96,6 +96,11 @@ export function SessionsView({
                         {name}
                       </option>
                     ))}
+                    {/* An account from the URL that no session has: the filter is applied, so
+                        the control says so instead of reading "Any account". */}
+                    {account !== null && !accounts.includes(account) && (
+                      <option value={account}>{account} (no session has it)</option>
+                    )}
                   </select>
                 </label>
               </div>

@@ -357,10 +357,166 @@ describe('over time', () => {
     await pass(90_000);
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('Not refreshing. The server could not be reached.');
-    expect(alert).toHaveTextContent('Below is what was loaded 1 min ago.');
+    expect(alert).toHaveTextContent('What is below is the last answer, not the current state.');
+    expect(screen.getByText(/It was loaded 1 min ago\./)).toBeInTheDocument();
     // The last answer is still there, with its age still counting.
     expect(screen.getByRole('link', { name: 'Epic: first flight' })).toBeInTheDocument();
     const banner = within(screen.getByRole('region', { name: 'Data freshness' }));
     expect(nth(banner.getAllByRole('listitem'), 0)).toHaveTextContent('Collected 2 min ago');
+  });
+
+  function cells() {
+    return within(screen.getByRole('region', { name: 'Data freshness' }))
+      .getAllByRole('listitem')
+      .filter((item) => item.matches('.source'));
+  }
+
+  test('as soon as a refresh fails, no source says Current beside the alert', async () => {
+    vi.useFakeTimers();
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce(examples.overview)
+      .mockRejectedValue(new NetworkError('/api/workstreams/overview', null));
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(0);
+    expect(nth(cells(), 0)).toHaveTextContent('Current');
+    expect(nth(cells(), 1)).toHaveTextContent('Partial');
+
+    await pass(30_000);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    const [github, sessions] = cells();
+    expect(github).toHaveClass('source--unrefreshed');
+    expect(github).toHaveTextContent('Not refreshed');
+    expect(github).not.toHaveTextContent('Current');
+    expect(github).not.toHaveTextContent('partial');
+    // What was partial is not shown as merely partial either, and still says it was.
+    expect(sessions).toHaveClass('source--unrefreshed');
+    expect(sessions).toHaveTextContent('Not refreshed');
+    expect(sessions).toHaveTextContent('Collected 1 min ago, and partial');
+    expect(sessions).toHaveTextContent('a2: crew approvals could not be read');
+  });
+
+  test('a refresh that has failed for a long time stays an alert and never reads as current', async () => {
+    vi.useFakeTimers();
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce(examples.overview)
+      .mockRejectedValue(new NetworkError('/api/workstreams/overview', null));
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(0);
+
+    await pass(20 * 60_000);
+    expect(overview).toHaveBeenCalledTimes(41);
+    expect(screen.getByRole('alert')).toHaveTextContent('Not refreshing.');
+    expect(screen.getByText(/It was loaded 20 min ago\./)).toBeInTheDocument();
+    for (const cell of cells()) {
+      expect(cell).toHaveClass('source--unrefreshed');
+      expect(cell).not.toHaveTextContent('Current');
+    }
+    expect(nth(cells(), 0)).toHaveTextContent('Collected 21 min ago');
+  });
+
+  test('the alert does not hold the ticking age: it is not announced again at every tick', async () => {
+    vi.useFakeTimers();
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce(examples.overview)
+      .mockRejectedValue(new NetworkError('/api/workstreams/overview', null));
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(30_000);
+    const said = screen.getByRole('alert').textContent;
+    expect(said).not.toMatch(/ago/);
+
+    await pass(5 * 60_000);
+    expect(screen.getByRole('alert').textContent).toBe(said);
+    expect(screen.getByText(/It was loaded 5 min ago\./)).toBeInTheDocument();
+  });
+
+  test('when a later poll succeeds, the alert goes and the sources are current again', async () => {
+    vi.useFakeTimers();
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce(examples.overview)
+      .mockRejectedValueOnce(new NetworkError('/api/workstreams/overview', null))
+      .mockRejectedValueOnce(new NetworkError('/api/workstreams/overview', null))
+      .mockResolvedValue({ ...examples.overview, freshness: healthy });
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(60_000);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(nth(cells(), 0)).toHaveClass('source--unrefreshed');
+
+    await pass(30_000);
+    expect(screen.queryByRole('alert')).toBeNull();
+    for (const cell of cells()) {
+      expect(cell).toHaveClass('source--current');
+      expect(cell).toHaveTextContent('Current');
+    }
+    expect(screen.getByText('Checked 0 s ago, every 30 seconds')).toBeInTheDocument();
+  });
+
+  test('a refresh that hangs: no second request, and after three missed polls nothing reads as current', async () => {
+    vi.useFakeTimers();
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce(examples.overview)
+      .mockReturnValue(new Promise(() => null));
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(0);
+
+    // Three intervals: still within what the page will call current.
+    await pass(90_000);
+    expect(overview).toHaveBeenCalledTimes(2);
+    expect(nth(cells(), 0)).toHaveTextContent('Current');
+
+    await pass(5000);
+    expect(overview).toHaveBeenCalledTimes(2);
+    const [github, sessions] = cells();
+    expect(github).toHaveClass('source--unrefreshed');
+    expect(github).toHaveTextContent('Not refreshed');
+    expect(github).not.toHaveTextContent('Current');
+    expect(sessions).toHaveClass('source--unrefreshed');
+  });
+
+  test('stale and never reported stay what they are when the page stops refreshing', async () => {
+    vi.useFakeTimers();
+    const stale = { ...current, stale: true };
+    const overview = vi
+      .fn<WorkstreamsApi['overview']>()
+      .mockResolvedValueOnce({
+        ...examples.overview,
+        freshness: { github: stale, sessions: null },
+      })
+      .mockRejectedValue(new NetworkError('/api/workstreams/overview', null));
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    await pass(30_000);
+    const [github, sessions] = cells();
+    expect(github).toHaveClass('source--stale');
+    expect(sessions).toHaveClass('source--never');
+  });
+});
+
+describe('what the contract does not send, shown safely all the same', () => {
+  test('an issue or PR in the attention list with no URL is named, not called a collector', async () => {
+    const item = {
+      rule: 'issue-orphan' as const,
+      severity: 'watch' as const,
+      title: 'Repaint the gantry',
+      ref: 'acme/launchpad#7',
+      url: null,
+      workstream: null,
+    };
+    await loaded(answering({ attention: [item] }));
+    const row = within(screen.getByRole('list', { name: 'Worth a look' })).getByRole('listitem');
+    expect(row).toHaveTextContent('Repaint the gantry acme/launchpad#7In no workstream');
+    expect(row).not.toHaveTextContent('collector');
+    expect(within(row).queryByRole('link')).toBeNull();
+  });
+
+  test('a URL that is not on github.com is never a link', async () => {
+    await loaded(answering({ workstreams: [{ ...card, url: 'https://example.com/acme' }] }));
+    const section = within(screen.getByRole('region', { name: 'Workstreams' }));
+    expect(section.getByText('acme/rocket#1')).toBeInTheDocument();
+    expect(section.queryByRole('link', { name: 'acme/rocket#1' })).toBeNull();
+    expect(document.querySelector('a[href^="https://example.com"]')).toBeNull();
   });
 });

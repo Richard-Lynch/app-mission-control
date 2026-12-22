@@ -54,8 +54,15 @@ export function Tag({
   );
 }
 
-/** A link out to GitHub: every issue, PR and milestone has one. */
+/**
+ * A link out to GitHub: every issue, PR and milestone has one. It links nowhere else (design D12):
+ * the schemas already refuse another URL, and this is the last place one could become a link, so
+ * anything that is not an `https://github.com/` URL is shown as plain text.
+ */
 export function Out({ href, children }: { href: string; children: ReactNode }) {
+  if (!href.startsWith('https://github.com/')) {
+    return <span>{children}</span>;
+  }
   return (
     <a className="out" href={href} rel="noreferrer">
       {children}

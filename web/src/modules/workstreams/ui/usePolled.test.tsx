@@ -120,7 +120,7 @@ test('a first request that fails has no data', async () => {
   expect(screen.getByText('data null, failed Error: down')).toBeInTheDocument();
 });
 
-test('only the latest request counts: a slow answer cannot overwrite a newer one', async () => {
+test('a tick is skipped while a request is still out, never a second request beside it', async () => {
   const answers: ((value: number) => void)[] = [];
   const load = vi.fn(
     () =>
@@ -129,14 +129,45 @@ test('only the latest request counts: a slow answer cannot overwrite a newer one
       }),
   );
   render(<Probe load={load} />);
-  await pass(POLL_MS);
-  expect(answers).toHaveLength(2);
+  await pass(5 * POLL_MS);
+  expect(load).toHaveBeenCalledTimes(1);
 
-  answers[1]?.(2);
-  await pass(0);
+  // The slow answer is listened to, not discarded for a newer request.
   answers[0]?.(1);
   await pass(0);
-  expect(screen.getByText('data 2, fine')).toBeInTheDocument();
+  expect(screen.getByText('data 1, fine')).toBeInTheDocument();
+
+  // And the next tick asks again.
+  await pass(POLL_MS);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test('a request that fails late is heard too, and the tick after it asks again', async () => {
+  const failures: ((reason: unknown) => void)[] = [];
+  const load = vi.fn(
+    () =>
+      new Promise<number>((_, reject) => {
+        failures.push(reject);
+      }),
+  );
+  render(<Probe load={load} />);
+  await pass(2 * POLL_MS);
+  expect(load).toHaveBeenCalledTimes(1);
+
+  failures[0]?.('timed out');
+  await pass(0);
+  expect(screen.getByText('data null, failed timed out')).toBeInTheDocument();
+  await pass(POLL_MS);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test('showing the tab again does not start a second request beside one still out', async () => {
+  const load = vi.fn(() => new Promise<number>(() => null));
+  render(<Probe load={load} />);
+  show('hidden');
+  show('visible');
+  await pass(POLL_MS);
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 test('after the view has gone, nothing is asked and a late answer or failure is dropped', async () => {
@@ -158,13 +189,17 @@ test('after the view has gone, nothing is asked and a late answer or failure is 
   expect(load).toHaveBeenCalledTimes(2);
 });
 
-test('the clock ticks every second and stops with the view', async () => {
+test('the clock ticks every five seconds, not every second, and stops with the view', async () => {
   vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
   const start = Date.now();
   const { unmount } = render(<Clock />);
   expect(screen.getByText(String(start))).toBeInTheDocument();
-  await pass(3000);
-  expect(screen.getByText(String(start + 3000))).toBeInTheDocument();
+  await pass(4999);
+  expect(screen.getByText(String(start))).toBeInTheDocument();
+  await pass(1);
+  expect(screen.getByText(String(start + 5000))).toBeInTheDocument();
+  await pass(10_000);
+  expect(screen.getByText(String(start + 15_000))).toBeInTheDocument();
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });

@@ -4,6 +4,8 @@ import pullsExample from '../../../../../contract/examples/read-pulls.json';
 import sessionsExample from '../../../../../contract/examples/read-sessions.json';
 import workstreamExample from '../../../../../contract/examples/read-workstream.json';
 import {
+  MISSED_POLLS,
+  POLL_MS,
   SESSION_FILTERS,
   answeredAt,
   countMatches,
@@ -17,12 +19,14 @@ import {
   groupPulls,
   healthOf,
   isLive,
+  isRefreshed,
   isSessionFilter,
   plural,
   pullGroup,
   refFromPath,
   refPath,
   secondsSince,
+  shownHealth,
   unhealthy,
 } from './rules.ts';
 import { nth } from '../test/fakeWorkstreamsApi.ts';
@@ -49,6 +53,29 @@ describe('health', () => {
 
   test('stale outranks partial', () => {
     expect(healthOf({ ...stale, complete: false })).toBe('stale');
+  });
+
+  test('an answer counts as refreshed for three poll intervals, unless a refresh has failed', () => {
+    expect(POLL_MS).toBe(30_000);
+    expect(MISSED_POLLS).toBe(3);
+    expect(isRefreshed(0, false)).toBe(true);
+    expect(isRefreshed(90, false)).toBe(true);
+    expect(isRefreshed(91, false)).toBe(false);
+    expect(isRefreshed(0, true)).toBe(false);
+  });
+
+  test('once the answer is not refreshed, current and partial are shown as not refreshed', () => {
+    expect(shownHealth(current, true)).toBe('current');
+    expect(shownHealth(partial, true)).toBe('partial');
+    expect(shownHealth(current, false)).toBe('unrefreshed');
+    expect(shownHealth(partial, false)).toBe('unrefreshed');
+  });
+
+  test('stale and never reported are already the worse news, refreshed or not', () => {
+    for (const refreshed of [true, false]) {
+      expect(shownHealth(stale, refreshed)).toBe('stale');
+      expect(shownHealth(null, refreshed)).toBe('never');
+    }
   });
 
   test('only the sources that are not current are unhealthy', () => {

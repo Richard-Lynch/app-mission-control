@@ -26,6 +26,37 @@ export function healthOf(source: SourceFreshness | null): Health {
   return source.complete ? 'current' : 'partial';
 }
 
+/** How often the app asks the API again (design D11). */
+export const POLL_MS = 30_000;
+
+/**
+ * How many polls may be missed before the data on screen is no longer called current. The API
+ * does not say what its stale limit is (only whether a source was past it when it answered), so
+ * the page cannot work out when a source it has stopped hearing about goes stale. It does not
+ * guess: after this many intervals with no new answer, or as soon as a refresh has failed, a
+ * source the last answer called current or partial is shown as not refreshed.
+ */
+export const MISSED_POLLS = 3;
+
+/** What a source is shown as: its health, or `unrefreshed` when the page's answer is too old. */
+export type ShownHealth = Health | 'unrefreshed';
+
+/**
+ * A source's health as the page may show it. `refreshed` is false once a refresh has failed or
+ * `MISSED_POLLS` intervals have passed since the last answer: then the last answer's "current" or
+ * "partial" is only what was true then. Stale and never-reported stay as they are: both are
+ * already the worse news.
+ */
+export function shownHealth(source: SourceFreshness | null, refreshed: boolean): ShownHealth {
+  const health = healthOf(source);
+  return refreshed || health === 'stale' || health === 'never' ? health : 'unrefreshed';
+}
+
+/** Whether an answer that arrived `elapsedS` seconds ago, with or without a failed refresh since, still counts. */
+export function isRefreshed(elapsedS: number, refreshFailed: boolean): boolean {
+  return !refreshFailed && elapsedS * 1000 <= MISSED_POLLS * POLL_MS;
+}
+
 export const SOURCE_NAMES: Record<SourceName, string> = { github: 'GitHub', sessions: 'Sessions' };
 
 /** The sources among `sources` that are not current, each with its health. */

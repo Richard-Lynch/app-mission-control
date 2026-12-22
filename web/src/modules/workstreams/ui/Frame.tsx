@@ -3,14 +3,15 @@
 import type { ReactNode } from 'react';
 
 import { HttpError, describe } from '../../../common/errors.ts';
-import type { Health } from '../domain/rules.ts';
+import type { ShownHealth } from '../domain/rules.ts';
 import {
   SOURCE_NAMES,
   answeredAt,
   emptyText,
   formatDuration,
-  healthOf,
+  isRefreshed,
   plural,
+  shownHealth,
 } from '../domain/rules.ts';
 import type { Freshness, SourceFreshness, SourceName } from '../domain/schemas.ts';
 import { SOURCES } from '../domain/schemas.ts';
@@ -19,23 +20,27 @@ import { Mark } from './parts.tsx';
 import type { Polled } from './usePolled.ts';
 import { POLL_MS, useNow } from './usePolled.ts';
 
-const HEALTH: Record<Health, { word: string; shape: Shape }> = {
+const HEALTH: Record<ShownHealth, { word: string; shape: Shape }> = {
   current: { word: 'Current', shape: 'check' },
   partial: { word: 'Partial', shape: 'half' },
   stale: { word: 'Stale', shape: 'alert' },
   never: { word: 'Never reported', shape: 'ring' },
+  // What the last answer said is no longer known to hold: never "Current" on old data.
+  unrefreshed: { word: 'Not refreshed', shape: 'cross' },
 };
 
 function SourceCell({
   name,
   source,
   elapsed,
+  refreshed,
 }: {
   name: SourceName;
   source: SourceFreshness | null;
   elapsed: number;
+  refreshed: boolean;
 }) {
-  const health = healthOf(source);
+  const health = shownHealth(source, refreshed);
   const { word, shape } = HEALTH[health];
   return (
     <li className={`source source--${health}`}>
@@ -50,7 +55,7 @@ function SourceCell({
         <>
           <p className="source-age">
             Collected {formatDuration(source.age_s + elapsed)} ago
-            {health === 'stale' && !source.complete && ', and partial'}
+            {health !== 'partial' && !source.complete && ', and partial'}
           </p>
           {source.errors.length > 0 && (
             <ul className="source-errors" aria-label={`${SOURCE_NAMES[name]} could not read`}>
@@ -67,13 +72,30 @@ function SourceCell({
   );
 }
 
-/** Each source's state and the age of its data, counted up from when the answer arrived. */
-export function FreshnessBanner({ freshness, elapsed }: { freshness: Freshness; elapsed: number }) {
+/**
+ * Each source's state and the age of its data, counted up from when the answer arrived. When the
+ * answer itself is no longer `refreshed`, no source is shown as current or partial.
+ */
+export function FreshnessBanner({
+  freshness,
+  elapsed,
+  refreshed,
+}: {
+  freshness: Freshness;
+  elapsed: number;
+  refreshed: boolean;
+}) {
   return (
     <section className="freshness" aria-label="Data freshness">
       <ul>
         {SOURCES.map((name) => (
-          <SourceCell key={name} name={name} source={freshness[name]} elapsed={elapsed} />
+          <SourceCell
+            key={name}
+            name={name}
+            source={freshness[name]}
+            elapsed={elapsed}
+            refreshed={refreshed}
+          />
         ))}
       </ul>
     </section>
@@ -155,17 +177,24 @@ export function Frame<T extends { freshness: Freshness }>({
   return (
     <>
       {failure !== null && (
-        <div className="failed failed--refresh" role="alert">
-          <p>
+        <div className="failed failed--refresh">
+          {/* The alert is only what does not change: an age that ticks inside a live region would
+              be announced again at every tick. */}
+          <p role="alert">
             <Mark shape="cross" />
-            <strong>Not refreshing.</strong> {explain(failure.error, notFound)}
+            <strong>Not refreshing.</strong> {explain(failure.error, notFound)} What is below is the
+            last answer, not the current state.
           </p>
           <p className="quiet">
-            Below is what was loaded {formatDuration(elapsed)} ago. {RETRY}
+            It was loaded {formatDuration(elapsed)} ago. {RETRY}
           </p>
         </div>
       )}
-      <FreshnessBanner freshness={data.freshness} elapsed={elapsed} />
+      <FreshnessBanner
+        freshness={data.freshness}
+        elapsed={elapsed}
+        refreshed={isRefreshed(elapsed, failure !== null)}
+      />
       <p className="checked">
         Checked {formatDuration(elapsed)} ago, every {plural(POLL_MS / 1000, 'second')}
       </p>

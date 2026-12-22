@@ -329,8 +329,20 @@ h3 {
 }
 
 .source--never .source-state,
-.source--never .mark {
+.source--never .mark,
+.source--unrefreshed .source-state,
+.source--unrefreshed .mark {
   color: var(--act);
+}
+
+/* Not refreshed: what the last answer said, struck out of "current". A solid frame, no fill. */
+.source--unrefreshed {
+  background: var(--act-tint);
+  border: 2px solid var(--act);
+}
+
+.source--unrefreshed::before {
+  content: none;
 }
 
 /* Strips. */
