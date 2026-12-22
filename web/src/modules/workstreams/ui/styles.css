@@ -149,7 +149,7 @@ main:focus {
   display: grid;
   place-items: center;
   min-height: 3rem;
-  padding: 0 0.25rem;
+  padding: 0;
   border-top: 3px solid transparent;
   color: var(--ink);
   font-size: 0.8125rem;
@@ -233,7 +233,7 @@ h3 {
 
 /* Freshness: one cell per source, always on screen above the data it qualifies. */
 
-.freshness ul {
+.freshness > ul {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--gap);
@@ -268,8 +268,9 @@ h3 {
   font-weight: 700;
 }
 
+/* On a phone the state has a line of its own, so both cells read the same way down. */
 .source-state {
-  margin-left: auto;
+  flex-basis: 100%;
 }
 
 .source-age,
@@ -337,12 +338,13 @@ h3 {
 .rows,
 .cards,
 .tree,
-.tree ul {
+.tree li > ul {
   display: grid;
   gap: 0.375rem;
 }
 
-.tree ul {
+/* A child list hangs off its parent's item: the line down its left is the lineage. */
+.tree li > ul {
   margin: 0.375rem 0 0 0.5rem;
   padding-left: 0.625rem;
   border-left: 1px solid var(--muted);
@@ -456,6 +458,7 @@ h3 {
 .epic {
   display: grid;
   gap: 0.375rem;
+  margin-top: 0.75rem;
 }
 
 .progress {
@@ -508,6 +511,13 @@ td {
 
 th:first-child {
   text-align: left;
+}
+
+/* The number columns keep their words whole; only the repo's name may break. */
+th:not(:first-child),
+td {
+  width: 4.25rem;
+  overflow-wrap: normal;
 }
 
 thead th {
@@ -645,8 +655,18 @@ tbody th {
     border-bottom-color: var(--ink);
   }
 
-  .freshness ul {
+  .freshness > ul {
     grid-template-columns: repeat(2, minmax(0, 22rem));
+  }
+
+  .source-state {
+    flex-basis: auto;
+    margin-left: auto;
+  }
+
+  th:not(:first-child),
+  td {
+    width: 8rem;
   }
 
   .checked {
