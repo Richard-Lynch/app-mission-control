@@ -83,7 +83,7 @@ def stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def row(session_id: str = LEAD, **changes: object) -> Row:
+def row(session_id: str = LEAD, /, **changes: object) -> Row:
     """One live background session as the tool lists it, with every field it reports."""
     started = NOW - timedelta(hours=4)
     base: Row = {
@@ -121,7 +121,7 @@ def row(session_id: str = LEAD, **changes: object) -> Row:
     return {**base, **changes}
 
 
-def ended(session_id: str, ago: timedelta, **changes: object) -> Row:
+def ended(session_id: str, ago: timedelta, /, **changes: object) -> Row:
     """A stopped session last updated ``ago`` before the clock's time."""
     values: Row = {
         "state": "stopped",
