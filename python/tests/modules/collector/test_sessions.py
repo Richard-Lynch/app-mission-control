@@ -56,7 +56,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     SessionsData,
 )
 from tests.conftest import NOW, FixedClock
-from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, MINIMAL_CONFIG
+from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, LOCAL_RUN, MINIMAL_CONFIG
 from tests.modules.collector.fakes import (
     CONFIG,
     RecordingSender,
@@ -1036,10 +1036,11 @@ async def test_a_refused_snapshot_fails_the_run() -> None:
 
 
 def test_the_committed_example_has_a_valid_sessions_section() -> None:
-    config = TomlConfigLoader(EXAMPLE_CONFIG).load()
+    config = TomlConfigLoader(EXAMPLE_CONFIG, app_url=LOCAL_RUN).load()
     nothing = {"name": None, "repo": None, "account": None, "branch": None}
     assert config.sessions.model_dump(mode="json") == {
         "command": "ccs",
+        "interval_s": 60,
         "attach": [
             {**nothing, "epic": "acme/rocket#1", "repo": "acme/launchpad", "branch": "survey/*"},
             {**nothing, "epic": "acme/rocket#1", "name": "guidance-*"},
@@ -1051,7 +1052,8 @@ def test_the_committed_example_has_a_valid_sessions_section() -> None:
 def test_the_sessions_section_is_optional(tmp_path: Path) -> None:
     file = tmp_path / "collector.toml"
     file.write_text(MINIMAL_CONFIG)
-    assert TomlConfigLoader(file).load().sessions == SessionsConfig(command="ccs", attach=())
+    sessions = TomlConfigLoader(file).load().sessions
+    assert sessions == SessionsConfig(command="ccs", interval_s=60, attach=())
 
 
 @pytest.mark.parametrize(
@@ -1063,6 +1065,7 @@ def test_the_sessions_section_is_optional(tmp_path: Path) -> None:
         ('[[sessions.attach]]\nepic = "acme/rocket#1"\nname = ""', "sessions.attach.0.name"),
         ('[sessions]\ncommand = ""', "sessions.command"),
         ("[sessions]\nunknown = 1", "sessions.unknown: Extra inputs are not permitted"),
+        ("[sessions]\ninterval_s = 0", "sessions.interval_s: "),
     ],
 )
 def test_an_invalid_sessions_section_is_a_clear_error(

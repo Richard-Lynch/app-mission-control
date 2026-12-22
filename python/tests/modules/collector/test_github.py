@@ -36,7 +36,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubSnapshot,
 )
 from tests.conftest import FixedClock, Json, example
-from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, MINIMAL_CONFIG
+from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, LOCAL_RUN, MINIMAL_CONFIG
 from tests.modules.collector.fakes import (
     RecordingSender,
     StaticLoader,
@@ -792,10 +792,11 @@ async def test_a_source_that_can_collect_nothing_fails_without_crashing_the_run(
 
 
 def test_the_committed_example_has_a_valid_github_section() -> None:
-    settings = TomlConfigLoader(EXAMPLE_CONFIG).load()
+    settings = TomlConfigLoader(EXAMPLE_CONFIG, app_url=LOCAL_RUN).load()
     assert settings.github.model_dump(mode="json") == {
         "owners": ["acme"],
         "repos": ["initech/tps-reports"],
+        "interval_s": 900,
         "rate_limit_floor": 1000,
     }
 
@@ -805,6 +806,7 @@ def test_the_github_section_is_optional(tmp_path: Path) -> None:
     file.write_text(MINIMAL_CONFIG)
     github = TomlConfigLoader(file).load().github
     assert (github.owners, github.repos, github.rate_limit_floor) == ((), (), 1000)
+    assert github.interval_s == 900  # the slow clock: a cycle spends the shared rate limit
 
 
 @pytest.mark.parametrize(
@@ -813,6 +815,7 @@ def test_the_github_section_is_optional(tmp_path: Path) -> None:
         ('[github]\nowners = ["acme/rocket"]', "is invalid: github.owners.0: "),
         ('[github]\nrepos = ["rocket"]', "is invalid: github.repos.0: "),
         ("[github]\nrate_limit_floor = -1", "is invalid: github.rate_limit_floor: "),
+        ("[github]\ninterval_s = 0", "is invalid: github.interval_s: "),
         ("[github]\nunknown = 1", "github.unknown: Extra inputs are not permitted"),
     ],
 )

@@ -25,6 +25,7 @@ below are generated: `make docs-index` rewrites them, and `make lint` fails whil
 - [`contract/`](contract/PURPOSE.md): Invented example documents of the snapshot contract and the read API, which the python and the web tests both read.
 - [`data/`](data/PURPOSE.md): Local datasets, exports and large fixtures for this checkout.
 - [`docs/`](docs/PURPOSE.md): This project's documentation, committed and reviewed like code.
+- [`local/`](local/PURPOSE.md): The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
 - [`logs/`](logs/PURPOSE.md): Agent session output, run logs and scratch files for this checkout.
 - [`make/`](make/PURPOSE.md): The make bridge every repo includes, so `make <target>` works the same on the host and in the devcontainer.
 - [`python/`](python/PURPOSE.md): The python stack - the package, its tests, its tool config and its make targets.

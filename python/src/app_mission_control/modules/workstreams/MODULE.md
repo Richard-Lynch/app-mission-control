@@ -75,7 +75,8 @@ session counts, and a session still names its real `parent_session_id`.
 - `application/`: `service.py`, which reads, joins and answers one view.
 - `adapters/`: `rest.py`, `mcp.py`, `cli.py`, one function per query, sharing its name.
 - `module.py`: wires the service over the snapshots service `registry.py` hands it; `settings.py`
-  reads `APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` (default 900).
+  reads `APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` (default 900) and, for the GitHub source,
+  which the collector repeats every 900 s, `..._GITHUB_STALE_AFTER_S` (default 1800).
 
 ## Rules
 

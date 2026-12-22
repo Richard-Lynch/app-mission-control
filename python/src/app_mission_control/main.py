@@ -17,6 +17,7 @@ from app_mission_control.guard import RequestGuard
 from app_mission_control.module import Module
 from app_mission_control.registry import build_modules
 from app_mission_control.settings import Settings
+from app_mission_control.web import serve_web_app
 
 SERVICE = "app-mission-control"
 MCP_PATH = "/mcp"
@@ -94,6 +95,8 @@ def create_app(
     # Routed, not mounted: Mount("/mcp") would serve /mcp/ behind a 307, and Mount("/") would
     # swallow FastAPI's JSON 404s. A Route whose endpoint is an ASGI app is exactly /mcp.
     app.router.routes.append(Route(MCP_PATH, endpoint=mcp_app))
+    if settings.web_dir is not None:  # last: every route above wins over a file's path
+        serve_web_app(app, settings.web_dir)
     return app
 
 

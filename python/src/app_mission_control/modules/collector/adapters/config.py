@@ -18,8 +18,10 @@ EXAMPLE = "docs/collector.example.toml"
 class TomlConfigLoader:
     """Implements ``ConfigLoader`` over a TOML file; every failure names the file."""
 
-    def __init__(self, default: Path) -> None:
+    def __init__(self, default: Path, app_url: str | None = None) -> None:
+        """``app_url`` is the app's address for a file that names none (``settings.py``)."""
         self._default = default
+        self._app_url = app_url
 
     def load(self, path: Path | None = None) -> CollectorConfig:
         """The validated config, from ``path`` or the default place.
@@ -42,6 +44,8 @@ class TomlConfigLoader:
         except tomllib.TOMLDecodeError as error:
             msg = f"collector config {file} is not valid TOML: {error}"
             raise ConfigError(msg) from error
+        if self._app_url is not None:
+            document.setdefault("app_url", self._app_url)
         try:
             return CollectorConfig.model_validate(document)
         except ValidationError as error:

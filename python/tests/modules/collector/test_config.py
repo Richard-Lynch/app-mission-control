@@ -23,7 +23,7 @@ from app_mission_control.modules.collector.settings import (
 from app_mission_control.modules.snapshots.ports.models import (
     SOURCES,
 )
-from tests.modules.collector.conftest import EXAMPLE_CONFIG
+from tests.modules.collector.conftest import EXAMPLE_CONFIG, LOCAL_RUN
 from tests.modules.collector.conftest import MINIMAL_CONFIG as MINIMAL
 
 
@@ -33,23 +33,50 @@ def file(tmp_path: Path) -> Path:
 
 
 def test_the_committed_example_is_a_valid_config_with_a_section_per_source() -> None:
-    config = TomlConfigLoader(EXAMPLE_CONFIG).load().model_dump(mode="json")
-    assert (config["app_url"], config["interval_s"]) == ("http://127.0.0.1:8000/", 300)
-    assert set(config) == {"app_url", "interval_s", *SOURCES}
+    config = TomlConfigLoader(EXAMPLE_CONFIG, app_url=LOCAL_RUN).load().model_dump(mode="json")
+    assert config["app_url"] == "http://127.0.0.1:8642/"  # it names none: the one handed over
+    assert set(config) == {"app_url", *SOURCES}
 
 
 def test_only_the_apps_url_is_required(file: Path) -> None:
     file.write_text(MINIMAL)
     config = TomlConfigLoader(file).load()
-    assert config.interval_s == 300
     assert config == CollectorConfig.model_validate({"app_url": "http://127.0.0.1:8000"})
+
+
+def test_each_source_has_an_interval_of_its_own(file: Path) -> None:
+    file.write_text(MINIMAL)
+    config = TomlConfigLoader(file).load()
+    assert {source: config.interval_s(source) for source in SOURCES} == {
+        "github": 900,
+        "sessions": 60,
+    }
+    file.write_text(MINIMAL + "[github]\ninterval_s = 1800\n[sessions]\ninterval_s = 30\n")
+    config = TomlConfigLoader(file).load()
+    assert (config.interval_s("github"), config.interval_s("sessions")) == (1800, 30)
+
+
+def test_a_file_that_names_no_app_gets_the_one_handed_over(file: Path) -> None:
+    """`make collect` hands over the local run's address: the file's own still wins."""
+    file.write_text("")
+    assert str(TomlConfigLoader(file, app_url=LOCAL_RUN).load().app_url) == f"{LOCAL_RUN}/"
+    file.write_text(MINIMAL)
+    assert str(TomlConfigLoader(file, app_url=LOCAL_RUN).load().app_url) == "http://127.0.0.1:8000/"
+
+
+def test_the_apps_address_comes_from_the_environment_and_nowhere_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert CollectorSettings().app_url is None  # nothing assumed: the file must then say
+    monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_APP_URL", LOCAL_RUN)
+    assert str(CollectorSettings().app_url) == f"{LOCAL_RUN}/"
 
 
 def test_a_path_given_wins_over_the_default(file: Path, tmp_path: Path) -> None:
     file.write_text(MINIMAL)
     other = tmp_path / "other.toml"
-    other.write_text('app_url = "http://localhost:9000"\ninterval_s = 60\n')
-    assert TomlConfigLoader(file).load(other).interval_s == 60
+    other.write_text('app_url = "http://localhost:9000"\n')
+    assert str(TomlConfigLoader(file).load(other).app_url) == "http://localhost:9000/"
 
 
 def test_a_home_relative_path_is_expanded(
@@ -84,7 +111,8 @@ def test_a_missing_file_is_a_clear_error_naming_it(file: Path) -> None:
         ("", "is invalid: app_url: Field required"),
         ('app_url = "not a url"', "is invalid: app_url: "),
         ('app_url = "ftp://127.0.0.1"', "is invalid: app_url: "),
-        (MINIMAL + "interval_s = 0", "is invalid: interval_s: "),
+        # No interval for every source: each section has its own (`[github] interval_s`).
+        (MINIMAL + "interval_s = 300", "is invalid: interval_s: Extra inputs are not permitted"),
         (MINIMAL + "interval = 60", "is invalid: interval: Extra inputs are not permitted"),
         (MINIMAL + "[gitlab]\nowners = []", "is invalid: gitlab: Extra inputs are not permitted"),
     ],
@@ -98,10 +126,10 @@ def test_an_invalid_file_is_a_clear_error_naming_it(file: Path, content: str, pr
 
 
 def test_every_problem_of_an_invalid_file_is_named(file: Path) -> None:
-    file.write_text("interval_s = -1\n[unknown]\nnested = 1\n")
+    file.write_text("[unknown]\nnested = 1\n[sessions]\ninterval_s = -1\n")
     with pytest.raises(ConfigError) as raised:
         TomlConfigLoader(file).load()
-    for field in ("app_url: ", "interval_s: ", "unknown: "):
+    for field in ("app_url: ", "sessions.interval_s: ", "unknown: "):
         assert field in str(raised.value)
 
 

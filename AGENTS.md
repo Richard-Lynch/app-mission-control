@@ -44,8 +44,8 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
   serves interfaces in `registry.py`, records its kind in MODULE.md, and passes `make check` as made.
   A module's `adapters/cli.py` commands are `app-mission-control <module> <command>`: `cli.py` mounts
   every registered module's by itself. A command-only module (admin, ops) is `make module KIND=cli`.
-  Remove the `hello` example with `make example-off` (never by hand, never by `make update`): it
-  turns `python_example` off and drops hello's registry lines and index entry.
+  The template's example module is off (`python_example` and `web_example` in
+  `.copier-answers.yml`): a template update never brings it back.
 - **Integrations:** talking to another system is an integration module (`make module
   KIND=integration NAME=<system>`): a port, its errors, an httpx2 adapter and a contract suite that
   the fake and every adapter run (`docs/template/python.md`). Fakes are for tests only: the app
@@ -61,8 +61,8 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
 - **Web modules** (`web/src/modules/<name>/`) are hex: `domain/` (zod schemas) < `ports/` <
   `adapters/` (over the owned `src/common/http.ts`), `ui/` on the ports, fakes in `test/` for tests
   only, `module.tsx` wiring them; ESLint holds the layers. Add one with `make module NAME=notes`
-  (never by hand): it renders python's half and web's; `App.tsx`
-  finds it. Remove the `hello` example with `make web-example-off`.
+  (never by hand): it renders python's half and web's. `App.tsx` shows the `workstreams` module
+  alone, by name: a new web module is added to its glob on purpose.
   Suppressions name the rule and give a reason (`// eslint-disable-next-line rule -- why`); no
   `any`, no `as` where a zod schema or a type guard does. Dependencies: `make web-add ARGS=<pkg>`
   (exact version, respects the cooldown), then commit `web/pnpm-lock.yaml`. Notes:
@@ -70,4 +70,10 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
 - Scripts are Python (stdlib where possible); shell only where clearly better.
 - Session output and scratch files go in `logs/` (gitignored); local datasets in `data/`.
 - The app's MCP server is in `.mcp.json` (stdio bridge to this checkout's server); `make urls`
-  prints the HTTP address. Never hardcode a host port.
+  prints the HTTP address. Never hardcode a host port: the dev servers' ports are Docker-assigned.
+  The one fixed port is the local run's, `LOCAL_PORT` in `project.mk` (design D13), and nothing
+  else names it.
+- **The local run** (`local/`, `make local-up`, `make local-down`) is this project's own Compose
+  project: the production image plus the built web app, on loopback only, with no credential.
+  `make e2e` tests it end to end and runs with `make smoke`, which CI requires. The collector
+  (`make collect`, `make collect-watch`) runs on the host and sends to it.

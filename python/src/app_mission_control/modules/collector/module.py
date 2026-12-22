@@ -57,7 +57,10 @@ def build_module(
     clock = SystemClock()
     runner = SubprocessRunner()
     service = CollectorService(
-        loader=TomlConfigLoader(settings.config),
+        loader=TomlConfigLoader(
+            settings.config,
+            app_url=str(settings.app_url) if settings.app_url is not None else None,
+        ),
         sources=tuple(build(clock=clock, runner=runner) for build in builders),
         sender=HttpSnapshotSender(),
         clock=clock,

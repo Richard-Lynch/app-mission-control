@@ -22,6 +22,9 @@ from app_mission_control.modules.workstreams.domain.models import (
 from app_mission_control.modules.workstreams.ports.inbound import (
     WorkstreamNotFoundError,
 )
+from app_mission_control.modules.workstreams.settings import (
+    WorkstreamsSettings,
+)
 from tests.conftest import FixedClock, changed, example
 from tests.modules.workstreams.conftest import EXAMPLE_NOW
 from tests.modules.workstreams.fakes import RECEIVED, FakeSnapshots, stored
@@ -153,6 +156,24 @@ async def test_the_limit_is_configurable(snapshots: FakeSnapshots) -> None:
     overview = await service.overview()
     assert ("stale-source", "source:github") in rules(overview)
     assert ("stale-source", "source:sessions") not in rules(overview)  # 30 s old
+
+
+@pytest.mark.anyio
+async def test_the_github_source_has_a_limit_of_its_own(snapshots: FakeSnapshots) -> None:
+    """It is collected on a longer interval than sessions, so it is judged by a longer limit."""
+    snapshots.stored = both()
+    service = WorkstreamsService(
+        snapshots=snapshots,
+        clock=FixedClock(EXAMPLE_NOW),  # GitHub's is 60 s old, the sessions one 30 s
+        stale_after_s=29,
+        github_stale_after_s=60,
+    )
+    freshness = await service.freshness()
+    assert freshness.github is not None
+    assert freshness.sessions is not None
+    assert (freshness.github.stale, freshness.sessions.stale) == (False, True)
+    assert WorkstreamsSettings().stale_after_s == 15 * 60
+    assert WorkstreamsSettings().github_stale_after_s == 30 * 60  # two collection intervals
 
 
 @pytest.mark.anyio

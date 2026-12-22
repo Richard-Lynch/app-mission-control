@@ -52,10 +52,15 @@ class WorkstreamsService(WorkstreamsUseCases):
         clock: Clock,
         *,
         stale_after_s: int = DEFAULT_STALE_AFTER_S,
+        github_stale_after_s: int | None = None,
     ) -> None:
+        """``github_stale_after_s`` is the GitHub source's own limit; None: ``stale_after_s``."""
         self._snapshots = snapshots
         self._clock = clock
         self._stale_after_s = stale_after_s
+        self._github_stale_after_s = (
+            github_stale_after_s if github_stale_after_s is not None else stale_after_s
+        )
 
     async def freshness(self) -> Freshness:
         """How current each source is, at the clock's time; null for one that never reported.
@@ -146,10 +151,14 @@ class WorkstreamsService(WorkstreamsUseCases):
     def _freshness(
         self, github: GithubSnapshot | None, sessions: SessionsSnapshot | None, now: datetime
     ) -> Freshness:
-        limit = self._stale_after_s
+        # Each source against its own limit (rule R1): they are collected on different intervals.
         return Freshness(
-            github=None if github is None else source_freshness(github, now, limit),
-            sessions=None if sessions is None else source_freshness(sessions, now, limit),
+            github=None
+            if github is None
+            else source_freshness(github, now, self._github_stale_after_s),
+            sessions=None
+            if sessions is None
+            else source_freshness(sessions, now, self._stale_after_s),
         )
 
     async def _github(self) -> GithubSnapshot | None:

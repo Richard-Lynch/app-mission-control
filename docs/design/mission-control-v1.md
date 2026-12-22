@@ -41,7 +41,9 @@ so every view is designed mobile-first and works at 360 px wide.
   of every template-core repo, and it gives the collector the same validated models the app uses.
   `make collect` and `make collect-watch` are host targets (`HOST_TARGETS` in `project.mk`). They
   give `uv` an environment of its own outside the checkout, so the devcontainer's is never touched.
-  Nothing else is installed on the host. The collector finds the app at the URL in its config file.
+  Nothing else is installed on the host. The collector finds the app at the URL in its config
+  file, and when the file names none, at the local run's address, which `make collect` hands it
+  from the one definition of that port (`LOCAL_PORT` in `project.mk`, D13).
 - The same split serves a hosted deployment later: the app moves, the sessions collector stays on
   the Mac, and a server-side GitHub source can replace the host one behind the same contract.
 
@@ -228,7 +230,7 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 
 | ID  | Rule                  | Fires when                                                              | Severity |
 | --- | --------------------- | ----------------------------------------------------------------------- | -------- |
-| R1  | `stale-source`        | A source is older than its limit (default 15 min) or has never reported | act      |
+| R1  | `stale-source`        | A source is older than its limit (default 15 min; 30 min for GitHub, section 7) or has never reported | act |
 | R2  | `partial-source`      | The last snapshot of a source is not `complete`                         | watch    |
 | R3  | `pr-failing`          | An open, non-draft PR has failing checks                                | act      |
 | R4  | `pr-ready`            | An open, non-draft PR has `merge_state` `clean`                         | act      |
@@ -260,11 +262,23 @@ defaults. No write actions.
 ## 7. Running locally
 
 - `make local-up` builds and starts the local run: the API and the built web app behind one URL, with
-  a named volume, published on loopback at a stable, configurable port (D13). It is a project-owned
-  Compose project, separate from the devcontainer's; the template-managed files are not edited. `make local-down` stops it;
-  the volume and so the last snapshots survive.
-- `make collect` runs the collector once on the host; `make collect-watch` repeats it on an
-  interval. Scheduling it permanently is a Mac configuration change and is tracked separately.
+  a named volume, published on loopback at a stable, configurable port (D13: `LOCAL_PORT`, 8642
+  unless set). It is a project-owned Compose project (`local/`), separate from the devcontainer's;
+  the template-managed files are not edited: its image is the production image `python/Dockerfile`
+  builds, with the built web app added. `make local-down` stops it; the volume and so the last
+  snapshots survive.
+- `make collect` runs the collector once on the host; `make collect-watch` repeats it, each source
+  on an interval of its own from its section of the config (`interval_s`): 900 s for GitHub, whose
+  cycle spends rate-limit points the host's other tools share (D14) and takes minutes, and 60 s
+  for sessions, which are local and cheap. The two run side by side, so a slow or failed collection
+  of one never delays the other. A source is stale (R1) after its own limit: 15 minutes, and 30 for
+  GitHub (two of its intervals). Scheduling it permanently is a Mac configuration change and is
+  tracked separately.
+- The app serves the built web app itself, from the directory `APP_MISSION_CONTROL_WEB_DIR` names
+  (the local run's image sets it), behind the same request guard as the API: one origin, no CORS.
+- `make e2e` starts the local run's image under another name and port, sends the invented example
+  snapshots and checks every view's route, the web app, the request guard, the loopback-only port
+  and that the snapshots survive a restart. It runs with `make smoke`, which CI requires.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented
