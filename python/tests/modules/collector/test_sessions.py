@@ -1,78 +1,897 @@
 """The ``sessions`` source and its ``[sessions]`` config section.
 
-This file is the sessions collector stream's (S3): it replaces the placeholder's test with the
-source's own, and no other test file names this source.
+This file is the sessions collector stream's (S3). Every row, name, account and path below is
+invented (design D9): the rows have the shape ``ccs list --json --all`` prints (ccs 0.40.0), with
+every field the tool reports, including the ones the collector must never send.
 """
 
+import json
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx2
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app_mission_control.main import create_app
+from app_mission_control.modules.collector.adapters import sessions as sessions_adapter
+from app_mission_control.modules.collector.adapters.command import (
+    SubprocessRunner,
+)
 from app_mission_control.modules.collector.adapters.config import (
     TomlConfigLoader,
+)
+from app_mission_control.modules.collector.adapters.http import (
+    HttpSnapshotSender,
 )
 from app_mission_control.modules.collector.adapters.sessions import (
     build_source,
 )
+from app_mission_control.modules.collector.adapters.sessions_git import (
+    directory_name,
+    github_repo,
+)
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
+from app_mission_control.modules.collector.domain.models import (
+    Collection,
+    CollectorConfig,
+    CommandResult,
+)
 from app_mission_control.modules.collector.domain.sessions_config import (
     AttachRule,
+    SessionsConfig,
 )
 from app_mission_control.modules.collector.ports.outbound import (
+    CommandError,
     ConfigError,
-    SourceError,
 )
-from tests.conftest import FixedClock
+from app_mission_control.modules.snapshots.ports.models import (
+    SessionRecord,
+    SessionsData,
+)
+from tests.conftest import NOW, FixedClock
 from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, MINIMAL_CONFIG
 from tests.modules.collector.fakes import (
     CONFIG,
-    FakeRunner,
     RecordingSender,
     StaticLoader,
 )
 
+type Row = dict[str, object]
+
+LIST = ("ccs", "list", "--json", "--all")
+PENDING = ("ccs", "crew", "pending", "--json")
+LEAD = "aaaaaaaa-0000-4000-8000-000000000001"
+CHILD = "aaaaaaaa-0000-4000-8000-000000000002"
+PROMPT = "please rewrite the guidance loop and tell nobody"
+REQUEST = "[approval needed] Bash: launch the rocket"
+GONE = "/home/tester/work/gone"
+"""A working directory that does not exist: what most ended sessions have."""
+
+
+def iso(moment: datetime) -> str:
+    """A timestamp as the tool prints one: UTC with milliseconds."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.") + "123Z"
+
+
+def stamp(moment: datetime) -> str:
+    """The same moment as the contract carries it."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def row(session_id: str = LEAD, **changes: object) -> Row:
+    """One live background session as the tool lists it, with every field it reports."""
+    started = NOW - timedelta(hours=4)
+    base: Row = {
+        "kind": "background",
+        "id": "abcd1234",
+        "session_id": session_id,
+        "name": "guidance-lead",
+        "cwd": GONE,
+        "pid": 4242,
+        "status": "busy",
+        "raw_state": "working",
+        "started_at_ms": int(started.timestamp() * 1000),
+        "account": "a1",
+        "state": "busy",
+        "agents": 2,
+        "ref": "abcd1234",
+        "rc": "ok",
+        "where": "background",
+        "last": PROMPT,
+        "backend": "bg",
+        "managed": True,
+        "bg_id": "abcd1234",
+        "repo": "rocket",
+        "worktree": False,
+        "age_s": 14400,
+        "attached": [{"pid": 77, "where": "terminal"}],
+        "started_at": iso(started),
+        "last_agent_at": iso(NOW - timedelta(minutes=2)),
+        "last_agent_s": 120,
+        "last_user_at": iso(NOW - timedelta(hours=3)),
+        "last_user_s": 10800,
+        "updated_at": iso(NOW - timedelta(minutes=2)),
+        "updated_s": 120,
+    }
+    return {**base, **changes}
+
+
+def ended(session_id: str, ago: timedelta, **changes: object) -> Row:
+    """A stopped session last updated ``ago`` before the clock's time."""
+    values: Row = {
+        "state": "stopped",
+        "status": None,
+        "pid": None,
+        "rc": "—",
+        "where": "—",
+        "started_at": iso(NOW - ago - timedelta(hours=1)),
+        "last_agent_at": iso(NOW - ago),
+        "last_user_at": None,
+        "updated_at": iso(NOW - ago),
+    }
+    return row(session_id, **{**values, **changes})
+
+
+def listing(*rows: Row, sources: dict[str, str] | None = None) -> str:
+    document = {
+        "sessions": list(rows),
+        "sources": {"claude agents --json [a1]": "ok", "process table": "ok"}
+        if sources is None
+        else sources,
+        "override": None,
+        "notices": [],
+    }
+    return json.dumps(document)
+
+
+def answer(stdout: str = "", returncode: int = 0, stderr: str = "") -> CommandResult:
+    return CommandResult(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+class HostRunner:
+    """A ``CommandRunner`` double: scripted answers for the tool, the real git for ``git``."""
+
+    def __init__(
+        self,
+        list_answer: CommandResult | Exception,
+        pending_answer: CommandResult | Exception | None = None,
+    ) -> None:
+        self.answers: dict[tuple[str, ...], CommandResult | Exception] = {
+            LIST[1:]: list_answer,
+            PENDING[1:]: answer("[]") if pending_answer is None else pending_answer,
+        }
+        self.commands: list[tuple[str, ...]] = []
+        self._real = SubprocessRunner()
+
+    async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+        command = tuple(argv)
+        self.commands.append(command)
+        if command[0] == "git":
+            return await self._real.run(command, timeout_s=timeout_s)
+        scripted = self.answers[command[1:]]  # whatever the tool is called; KeyError: unscripted
+        if isinstance(scripted, Exception):
+            raise scripted
+        return scripted
+
+
+def make_directory(directory: Path) -> Path:
+    directory.mkdir(parents=True)
+    return directory
+
+
+async def collect(
+    runner: HostRunner, config: CollectorConfig = CONFIG, at: datetime = NOW
+) -> Collection:
+    collection = await build_source(clock=FixedClock(at), runner=runner).collect(config)
+    assert collection is not None
+    return collection
+
+
+def sent(collection: Collection) -> list[SessionRecord]:
+    assert isinstance(collection.data, SessionsData)
+    return collection.data.sessions
+
+
+def with_sessions(**section: object) -> CollectorConfig:
+    return CollectorConfig.model_validate({"app_url": "http://127.0.0.1:8000", "sessions": section})
+
+
+async def git(directory: Path, *args: str) -> None:
+    result = await SubprocessRunner().run(
+        ("git", "-C", str(directory), "-c", "core.hooksPath=/dev/null", *args)
+    )
+    assert result.returncode == 0, result.stderr
+
+
+async def checkout(directory: Path, *, remote: str | None, branch: str = "main") -> Path:
+    """A git checkout at ``directory`` on ``branch``, with ``remote`` as its origin."""
+    make_directory(directory)
+    await git(directory, "init", "--quiet", f"--initial-branch={branch}")
+    if remote is not None:
+        await git(directory, "remote", "add", "origin", remote)
+    return directory
+
+
+async def detach(directory: Path) -> None:
+    identity = ("-c", "user.name=Tester", "-c", "user.email=tester@example.invalid")
+    quiet = ("-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "first")
+    await git(directory, *identity, *quiet)
+    await git(directory, "checkout", "--quiet", "--detach")
+
+
+# --- every field of section 4.2, and lineage
+
 
 @pytest.mark.anyio
-async def test_the_source_is_not_implemented_yet_and_fails_loudly(
-    loader: StaticLoader, sender: RecordingSender
-) -> None:
-    """Until its stream lands, a run must never look as if it collected."""
-    runner = FakeRunner()
-    source = build_source(clock=FixedClock(), runner=runner)
-    assert source.name == "sessions"
-    with pytest.raises(SourceError, match="the sessions source is not implemented yet"):
-        await source.collect(CONFIG)
-    service = CollectorService(
-        loader=loader, sources=(source,), sender=sender, clock=FixedClock(), collector=COLLECTOR
+async def test_sessions_of_every_account_are_built_with_every_field(tmp_path: Path) -> None:
+    work = await checkout(
+        tmp_path / "rocket-guidance",
+        remote="https://github.com/acme/rocket.git",
+        branch="feat/guidance-loop",
     )
-    assert not (await service.run()).ok
-    assert (sender.sent, runner.commands) == ([], [])
+    failed_at = NOW - timedelta(hours=20)
+    rows = [
+        row(cwd=str(work), worktree=True),
+        row(
+            CHILD,
+            name="guidance-tests",
+            state="idle",
+            rc="—",
+            last_user_at=None,
+            crew={"parent": LEAD, "parent_name": "guidance-lead", "depth": 1, "children": 0},
+        ),
+        ended(
+            "bbbbbbbb-0000-4000-8000-000000000003",
+            timedelta(hours=20),
+            account="a2",
+            name="survey-fuel-lines",
+            state="failed",
+            started_at=iso(failed_at - timedelta(hours=1)),
+        ),
+        row(
+            "bbbbbbbb-0000-4000-8000-000000000004",
+            account="a2",
+            kind="interactive",
+            backend="tmux",
+            id="",
+            name="",
+            state="waiting",
+            rc="down",
+            started_at="2026-01-02T03:00:00.999+01:00",
+            last_agent_at=None,
+            last_user_at=None,
+        ),
+    ]
+    sources = {"claude agents --json [a1]": "ok", "claude agents --json [a2]": "ok"}
+    pending = [
+        {"id": "p1", "session": LEAD, "status": "open", "request": REQUEST, "age": "2m"},
+        {"id": "p2", "session": LEAD, "status": "open", "request": REQUEST, "age": "1m"},
+    ]
+    runner = HostRunner(answer(listing(*rows, sources=sources)), answer(json.dumps(pending)))
+
+    collection = await collect(runner)
+
+    assert (collection.complete, collection.errors) == (True, ())
+    data = collection.data.model_dump(mode="json")
+    assert data["accounts"] == [{"name": "a1"}, {"name": "a2"}]
+    by_id = {session["session_id"]: session for session in data["sessions"]}
+    assert by_id[LEAD] == {
+        "session_id": LEAD,
+        "name": "guidance-lead",
+        "account": "a1",
+        "kind": "background",
+        "state": "busy",
+        "backend": "bg",
+        "repo": "acme/rocket",
+        "repo_dir": "rocket-guidance",
+        "branch": "feat/guidance-loop",
+        "worktree": True,
+        "parent_session_id": None,
+        "attached_to": None,
+        "remote_control": "ok",
+        "pending_approvals": 2,
+        "waiting": False,
+        "started_at": stamp(NOW - timedelta(hours=4)),
+        "last_agent_at": stamp(NOW - timedelta(minutes=2)),
+        "last_user_at": stamp(NOW - timedelta(hours=3)),
+        "ended_at": None,
+    }
+    child = by_id[CHILD]
+    assert (child["parent_session_id"], child["state"], child["remote_control"]) == (
+        LEAD,
+        "idle",
+        "none",
+    )
+    assert (child["pending_approvals"], child["last_user_at"], child["repo"]) == (0, None, None)
+    failed = by_id["bbbbbbbb-0000-4000-8000-000000000003"]
+    assert (failed["state"], failed["account"], failed["ended_at"]) == (
+        "failed",
+        "a2",
+        stamp(failed_at),
+    )
+    asking = by_id["bbbbbbbb-0000-4000-8000-000000000004"]
+    assert (asking["state"], asking["waiting"], asking["name"]) == ("idle", True, None)
+    assert (asking["kind"], asking["backend"], asking["remote_control"]) == (
+        "interactive",
+        "tmux",
+        "down",
+    )
+    # Whatever the tool emits becomes UTC to the second.
+    assert asking["started_at"] == "2026-01-02T02:00:00Z"
+    assert [session["started_at"] for session in data["sessions"]] == sorted(
+        session["started_at"] for session in data["sessions"]
+    )
+    assert runner.commands[:2] == [LIST, PENDING]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool_state", "state", "waiting"),
+    [
+        ("busy", "busy", False),
+        ("idle", "idle", False),
+        ("waiting", "idle", True),
+        ("shell", "idle", False),
+        ("starting", "busy", False),
+        ("stopped", "stopped", False),
+        ("failed", "failed", False),
+        ("dead", "dead", False),
+    ],
+)
+async def test_the_tools_states_become_the_contracts(
+    tool_state: str, state: str, waiting: bool
+) -> None:
+    (session,) = sent(await collect(HostRunner(answer(listing(row(state=tool_state))))))
+    assert (session.state, session.waiting) == (state, waiting)
+    # The tool has no end time: a session that is not live ended when it was last updated.
+    live = state in {"busy", "idle"}
+    assert session.ended_at == (None if live else NOW - timedelta(minutes=2))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("changes", "field", "expected"),
+    [
+        ({"rc": "ok"}, "remote_control", "ok"),
+        ({"rc": "down"}, "remote_control", "down"),
+        ({"rc": "—"}, "remote_control", "none"),
+        ({"rc": "?"}, "remote_control", "none"),
+        ({"name": ""}, "name", None),
+        ({"name": "abcd1234"}, "name", None),
+        ({"name": LEAD}, "name", None),
+        ({"backend": None}, "backend", None),
+        ({"backend": "ext"}, "backend", "ext"),
+        ({"kind": "transcript"}, "kind", "transcript"),
+        ({"kind": "record"}, "kind", "record"),
+        ({"crew": {"parent": ""}}, "parent_session_id", None),
+        ({"cwd": ""}, "repo_dir", "?"),
+        ({"cwd": "/"}, "repo_dir", "?"),
+        ({"started_at": None}, "started_at", NOW - timedelta(minutes=2)),
+    ],
+)
+async def test_each_field_is_read_as_the_contract_means_it(
+    changes: Row, field: str, expected: object
+) -> None:
+    (session,) = sent(await collect(HostRunner(answer(listing(row(**changes))))))
+    assert getattr(session, field) == expected
+
+
+@pytest.mark.anyio
+async def test_a_host_with_one_unnamed_account_has_a_default_account() -> None:
+    lone = row()
+    del lone["account"]
+    collection = await collect(
+        HostRunner(answer(listing(lone, sources={"claude agents --json": "ok"})))
+    )
+    assert collection.complete
+    assert collection.data.model_dump()["accounts"] == [{"name": "default"}]
+    assert sent(collection)[0].account == "default"
+
+
+# --- repo and branch, from git in the working directory
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/acme/rocket.git",
+        "https://github.com/acme/rocket",
+        "git@github.com:acme/rocket.git",
+        "ssh://git@github.com/acme/rocket.git",
+    ],
+)
+async def test_a_checkout_fills_repo_and_branch(tmp_path: Path, remote: str) -> None:
+    work = await checkout(tmp_path / "rocket", remote=remote, branch="feat/x")
+    inside = work / "docs"
+    inside.mkdir()
+    rows = [row(cwd=str(work)), row(CHILD, cwd=str(inside))]
+    top, nested = sent(await collect(HostRunner(answer(listing(*rows)))))
+    assert (top.repo, top.branch, top.repo_dir) == ("acme/rocket", "feat/x", "rocket")
+    assert (nested.repo, nested.branch, nested.repo_dir) == ("acme/rocket", "feat/x", "docs")
+
+
+@pytest.mark.anyio
+async def test_a_detached_head_has_a_repo_and_no_branch(tmp_path: Path) -> None:
+    work = await checkout(tmp_path / "rocket", remote="git@github.com:acme/rocket.git")
+    await detach(work)
+    collection = await collect(HostRunner(answer(listing(row(cwd=str(work))))))
+    (session,) = sent(collection)
+    assert (session.repo, session.branch, collection.complete) == ("acme/rocket", None, True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["missing", "not-git", "no-remote", "not-github", "a-file"])
+async def test_no_checkout_yields_nulls_not_an_error(tmp_path: Path, case: str) -> None:
+    work = tmp_path / case
+    if case == "not-git":
+        work.mkdir()
+    elif case == "no-remote":
+        await checkout(work, remote=None)
+    elif case == "not-github":
+        await checkout(work, remote="https://git.example.com/acme/rocket.git")
+    elif case == "a-file":
+        work.write_text("not a directory")
+    collection = await collect(HostRunner(answer(listing(row(cwd=str(work))))))
+    (session,) = sent(collection)
+    assert (session.repo, session.branch, session.repo_dir) == (None, None, case)
+    assert (collection.complete, collection.errors) == (True, ())
+
+
+@pytest.mark.anyio
+async def test_git_that_cannot_run_yields_nulls_not_an_error(tmp_path: Path) -> None:
+    class NoGit(HostRunner):
+        async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+            if argv[0] == "git":
+                msg = "git could not be started"
+                raise CommandError(msg)
+            return await super().run(argv, timeout_s=timeout_s)
+
+    (tmp_path / "rocket").mkdir()
+    collection = await collect(NoGit(answer(listing(row(cwd=str(tmp_path / "rocket"))))))
+    (session,) = sent(collection)
+    assert (session.repo, session.branch, collection.complete) == (None, None, True)
+
+
+@pytest.mark.anyio
+async def test_each_directory_is_inspected_once_and_only_for_sessions_that_are_sent(
+    tmp_path: Path,
+) -> None:
+    shared = await checkout(tmp_path / "rocket", remote="https://github.com/acme/rocket")
+    old = await checkout(tmp_path / "old", remote="https://github.com/acme/old")
+    rows = [
+        row(cwd=str(shared)),
+        row(CHILD, cwd=str(shared)),
+        ended("cccccccc-0000-4000-8000-000000000005", timedelta(days=30), cwd=str(old)),
+        row("cccccccc-0000-4000-8000-000000000006", cwd=GONE),
+    ]
+    runner = HostRunner(answer(listing(*rows)))
+    assert len(sent(await collect(runner))) == 3
+    # Two read-only git commands for the one directory that exists and is sent; none for the
+    # ended session outside the window, none for the directory that is gone.
+    assert runner.commands[2:] == [
+        ("git", "-C", str(shared), "remote", "get-url", "origin"),
+        ("git", "-C", str(shared), "symbolic-ref", "--short", "-q", "HEAD"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        ("https://github.com/acme/rocket.git", "acme/rocket"),
+        ("https://github.com/acme/rocket/", "acme/rocket"),
+        ("https://GitHub.com/acme/rocket", "acme/rocket"),
+        ("https://someone:s3cret@github.com/acme/rocket.git", "acme/rocket"),
+        ("git@github.com:acme/rocket.git\n", "acme/rocket"),
+        ("ssh://git@github.com/acme/rocket", "acme/rocket"),
+        ("git://github.com/acme/rocket.git", "acme/rocket"),
+        ("https://github.com/acme/rocket.js", "acme/rocket.js"),
+        ("https://github.example.com/acme/rocket", None),
+        ("https://example.com/github.com/acme/rocket", None),
+        ("https://github.com/acme", None),
+        ("https://github.com/acme/rocket/extra", None),
+        ("/srv/git/rocket.git", None),
+        ("", None),
+    ],
+)
+def test_only_a_github_remote_names_a_repo(url: str, repo: str | None) -> None:
+    assert github_repo(url) == repo
+
+
+@pytest.mark.parametrize(
+    ("directory", "name"),
+    [
+        ("/home/tester/work/rocket", "rocket"),
+        ("/home/tester/work/rocket/", "rocket"),
+        ("/home/tester/work/.hidden", ".hidden"),
+        ("/home/tester/back\\slash", "?"),
+        ("/", "?"),
+        ("", "?"),
+        (None, "?"),
+    ],
+)
+def test_a_directory_is_sent_as_its_name_never_its_path(directory: str | None, name: str) -> None:
+    assert directory_name(directory) == name
+
+
+# --- attach rules (design D6)
+
+
+def test_the_first_matching_attach_rule_wins_and_no_match_is_null() -> None:
+    config = SessionsConfig(
+        attach=(
+            AttachRule(epic="acme/rocket#1", name="guidance-*"),
+            AttachRule(epic="acme/rocket#2", repo="acme/rocket"),
+            AttachRule(epic="acme/rocket#3", account="a2"),
+            AttachRule(epic="acme/rocket#4", repo="acme/launchpad", branch="survey/*"),
+        )
+    )
+
+    def attached(
+        name: str | None = None,
+        repo: str | None = None,
+        account: str = "a1",
+        branch: str | None = None,
+    ) -> str | None:
+        return config.attached_to(name=name, repo=repo, account=account, branch=branch)
+
+    assert attached(name="guidance-lead", repo="acme/rocket", account="a2") == "acme/rocket#1"
+    assert attached(name="Guidance-lead", repo="acme/rocket") == "acme/rocket#2"
+    assert attached(name="other", account="a2") == "acme/rocket#3"
+    assert attached(repo="acme/launchpad", branch="survey/fuel") == "acme/rocket#4"
+    # Every matcher of a rule must hold, and a matcher on a value the session lacks fails.
+    assert attached(repo="acme/launchpad", branch="main") is None
+    assert attached(repo="acme/launchpad") is None
+    assert attached() is None
+    assert SessionsConfig().attached_to(name="x", repo=None, account="a1", branch=None) is None
+
+
+@pytest.mark.anyio
+async def test_attach_rules_set_attached_to_on_the_sessions_sent(tmp_path: Path) -> None:
+    work = await checkout(tmp_path / "launchpad", remote="git@github.com:acme/launchpad.git")
+    config = with_sessions(
+        attach=[
+            {"epic": "acme/rocket#1", "repo": "acme/launchpad"},
+            {"epic": "acme/rocket#7", "name": "guidance-*"},
+            {"epic": "acme/rocket#9", "account": "a2"},
+        ]
+    )
+    rows = [
+        row(cwd=str(work), started_at=iso(NOW - timedelta(hours=4))),
+        row(CHILD, started_at=iso(NOW - timedelta(hours=3))),
+        row("cccccccc-0000-4000-8000-000000000005", name="", started_at=iso(NOW)),
+    ]
+    sessions = sent(await collect(HostRunner(answer(listing(*rows))), config))
+    assert [session.attached_to for session in sessions] == [
+        "acme/rocket#1",  # both the first and the second rule match: the first wins
+        "acme/rocket#7",
+        None,
+    ]
+
+
+# --- which sessions are sent (section 4.2)
+
+
+@pytest.mark.anyio
+async def test_live_sessions_are_always_sent_and_ended_ones_for_seven_days() -> None:
+    week = timedelta(days=7)
+    rows = [
+        row("live-old", state="idle", updated_at=iso(NOW - timedelta(days=90))),
+        ended("ended-recent", timedelta(days=6)),
+        ended("ended-at-the-edge", week - timedelta(seconds=1)),
+        ended("ended-too-long-ago", week + timedelta(seconds=2)),
+        ended("dead-too-long-ago", timedelta(days=8), state="dead"),
+        ended("failed-recent", timedelta(hours=1), state="failed"),
+    ]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert {session.session_id for session in sent(collection)} == {
+        "live-old",
+        "ended-recent",
+        "ended-at-the-edge",
+        "failed-recent",
+    }
+    # Leaving an old session out is the window, not a failed read.
+    assert collection.complete
+
+
+# --- what cannot be read makes the snapshot partial, and says why (D3)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("list_answer", "message"),
+    [
+        (CommandError("ccs could not be started: [Errno 2] /opt/tools/ccs"), "could not be run"),
+        (answer("", 1, "Traceback: /home/tester/.config/cc"), "no readable answer (exit code 1)"),
+        (answer("not json"), "no readable answer (exit code 0)"),
+        (answer('{"sessions": "none"}'), "no readable answer (exit code 0)"),
+    ],
+)
+async def test_a_missing_or_failing_tool_sends_an_empty_partial_snapshot(
+    list_answer: CommandResult | Exception, message: str
+) -> None:
+    runner = HostRunner(list_answer)
+    collection = await collect(runner)
+    assert collection.complete is False
+    assert collection.data == SessionsData(accounts=[], sessions=[])
+    (error,) = collection.errors
+    assert error.target == "ccs"
+    assert message in error.message
+    assert "/" not in error.message  # the tool's own words, and its paths, stay on the host
+    assert runner.commands == [LIST]
+
+
+@pytest.mark.anyio
+async def test_an_account_that_cannot_be_read_is_named_and_the_rest_is_sent() -> None:
+    sources = {
+        "claude agents --json [a1]": "ok",
+        "claude agents --json [a2]": "cannot read: /home/tester/.claude-a2: permission denied",
+        "transcripts [a1]": "not present",
+        "process table": "ok",
+    }
+    collection = await collect(HostRunner(answer(listing(row(), sources=sources), returncode=2)))
+    assert collection.complete is False
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a2", "message": "claude agents --json could not be read"}
+    ]
+    assert collection.data.model_dump()["accounts"] == [{"name": "a1"}, {"name": "a2"}]
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+
+
+@pytest.mark.anyio
+async def test_a_host_wide_source_that_cannot_be_read_is_the_tools_error() -> None:
+    sources = {"claude agents --json [a1]": "ok", "process table": "cannot read: ps failed"}
+    collection = await collect(HostRunner(answer(listing(row(), sources=sources), returncode=2)))
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "ccs", "message": "process table could not be read"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_failed_exit_with_no_reason_given_is_still_partial() -> None:
+    collection = await collect(HostRunner(answer(listing(row()), returncode=3)))
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "ccs", "message": "ccs list exited with code 3"}
+    ]
+    assert len(sent(collection)) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "pending_answer",
+    [
+        CommandError("ccs did not finish in 30 s"),
+        answer("", 1, "cannot read crew escalations"),
+        answer("{}"),
+        answer('[{"id": "p1"}]'),
+    ],
+)
+async def test_approvals_that_cannot_be_read_are_null_not_zero(
+    pending_answer: CommandResult | Exception,
+) -> None:
+    collection = await collect(HostRunner(answer(listing(row())), pending_answer))
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "ccs", "message": "crew approvals could not be read"}
+    ]
+    assert collection.complete is False
+    assert [session.pending_approvals for session in sent(collection)] == [None]
+
+
+@pytest.mark.anyio
+async def test_rows_that_cannot_be_read_are_left_out_and_counted() -> None:
+    rows: list[Row] = [
+        row(),
+        row("unknown-state", state="unknown"),
+        row("new-kind", kind="hologram"),
+        row("other-account", account="a2", started_at="yesterday"),
+        row("no-dates", account="a2", started_at=None, updated_at=None),
+        {"name": PROMPT},
+    ]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert collection.complete is False
+    assert sorted((error.target, error.message) for error in collection.errors) == [
+        ("a1", "2 session(s) could not be read and were left out"),
+        ("a2", "1 session(s) could not be read and were left out"),
+        ("a2", "a session with no start time was left out"),
+        ("ccs", "1 session(s) could not be read and were left out"),
+    ]
+    assert PROMPT not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_a_session_the_contract_refuses_is_left_out_not_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last guard: whatever the source builds wrongly costs one session, never the run."""
+
+    def a_path(directory: str | None) -> str:
+        return "a/path" if directory == "/refused" else "fine"
+
+    monkeypatch.setattr(sessions_adapter, "directory_name", a_path)
+    rows = [row(), row(CHILD, cwd="/refused")]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a1", "message": "a session the contract does not allow was left out"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_no_sessions_is_a_complete_empty_snapshot_and_asks_for_nothing_more() -> None:
+    runner = HostRunner(answer(listing()))
+    collection = await collect(runner)
+    assert (collection.complete, sent(collection)) == (True, [])
+    assert runner.commands == [LIST]
+
+
+# --- only metadata leaves the host (design D8)
+
+
+@pytest.mark.anyio
+async def test_only_allowlisted_fields_are_sent_never_prompt_text_or_a_host_path(
+    tmp_path: Path,
+) -> None:
+    work = await checkout(
+        tmp_path / "rocket", remote="https://someone:s3cret@github.com/acme/rocket.git"
+    )
+    extras: Row = {
+        "last": PROMPT,
+        "escalation": REQUEST,
+        "transcript": [{"role": "user", "text": PROMPT}],
+        "reply": f"done: {PROMPT}",
+        "summary": PROMPT,
+        "transcript_path": "/home/tester/.claude/projects/rocket/log.jsonl",
+        "crew": {"parent": CHILD, "parent_name": "secret-parent-name", "task": PROMPT},
+    }
+    rows = [row(cwd=str(work), **extras), ended(CHILD, timedelta(hours=1), **extras)]
+    pending = [{"id": "p1", "session": LEAD, "status": "open", "request": REQUEST, "name": "x"}]
+    sources = {"claude agents --json [a1]": "cannot read: /home/tester/.claude/agents"}
+    runner = HostRunner(answer(listing(*rows, sources=sources), 2), answer(json.dumps(pending)))
+    sender = RecordingSender()
+    service = CollectorService(
+        loader=StaticLoader(),
+        sources=(build_source(clock=FixedClock(), runner=runner),),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+
+    assert (await service.run()).ok
+    ((_, snapshot),) = sender.sent
+    body = snapshot.model_dump_json()
+    document = json.loads(body)
+
+    for secret in (PROMPT, REQUEST, "launch the rocket", "secret-parent-name", "s3cret", "someone"):
+        assert secret not in body
+    for path in (str(tmp_path), str(work), GONE, "/home/tester", ".jsonl"):
+        assert path not in body
+    sessions = document["data"]["sessions"]
+    for session in sessions:
+        assert set(session) == set(SessionRecord.model_fields)
+    assert [(s["repo"], s["repo_dir"], s["pending_approvals"]) for s in sessions] == [
+        ("acme/rocket", "rocket", 1),
+        (None, "gone", 0),
+    ]
+    assert document["errors"] == [
+        {"target": "a1", "message": "claude agents --json could not be read"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_configured_command_is_the_one_run() -> None:
+    runner = HostRunner(answer(listing(row())))
+    collection = await collect(runner, with_sessions(command="/opt/tools/ccs"))
+    assert runner.commands == [
+        ("/opt/tools/ccs", "list", "--json", "--all"),
+        ("/opt/tools/ccs", "crew", "pending", "--json"),
+    ]
+    assert collection.complete
+
+
+@pytest.mark.anyio
+async def test_only_read_only_commands_are_run(tmp_path: Path) -> None:
+    """Two listings of the tool and two reads of git: nothing that changes a session."""
+    work = await checkout(tmp_path / "rocket", remote="https://github.com/acme/rocket")
+    runner = HostRunner(answer(listing(row(cwd=str(work)))))
+    await collect(runner)
+    assert runner.commands == [
+        LIST,
+        PENDING,
+        ("git", "-C", str(work), "remote", "get-url", "origin"),
+        ("git", "-C", str(work), "symbolic-ref", "--short", "-q", "HEAD"),
+    ]
+
+
+# --- sent to the app with the shared loader and sender
+
+
+@pytest.mark.anyio
+async def test_the_real_app_stores_what_the_source_collects(
+    tmp_path: Path, client: TestClient
+) -> None:
+    """Source, service and sender against the app's own ingest route: it lists what was sent."""
+    file = tmp_path / "collector.toml"
+    file.write_text(
+        'app_url = "http://testserver"\n'
+        '[[sessions.attach]]\nepic = "acme/rocket#1"\nname = "guidance-*"\n'
+    )
+    rows = [row(), ended(CHILD, timedelta(days=1), account="a2")]
+    runner = HostRunner(answer(listing(*rows)), CommandError("ccs did not finish in 30 s"))
+    service = CollectorService(
+        loader=TomlConfigLoader(file),
+        sources=(build_source(clock=FixedClock(), runner=runner),),
+        sender=HttpSnapshotSender(transport=httpx2.ASGITransport(app=create_app())),
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+
+    report = await service.run()
+
+    assert [(result.source, result.outcome) for result in report.results] == [("sessions", "sent")]
+    listed = client.get("/api/snapshots").json()["sources"][1]
+    assert (listed["source"], listed["state"], listed["complete"]) == (
+        "sessions",
+        "reported",
+        False,
+    )
+    assert listed["collected_at"] == stamp(NOW)
+    assert listed["counts"] == {"accounts": 2, "sessions": 2}
+    assert listed["errors"] == [{"target": "ccs", "message": "crew approvals could not be read"}]
+
+
+@pytest.mark.anyio
+async def test_a_refused_snapshot_fails_the_run() -> None:
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(422, json={"detail": "no"})
+
+    service = CollectorService(
+        loader=StaticLoader(),
+        sources=(build_source(clock=FixedClock(), runner=HostRunner(answer(listing(row())))),),
+        sender=HttpSnapshotSender(transport=httpx2.MockTransport(refuse)),
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    report = await service.run()
+    assert not report.ok
+    assert "HTTP 422" in (report.results[0].detail or "")
+
+
+# --- the [sessions] section of the config file
 
 
 def test_the_committed_example_has_a_valid_sessions_section() -> None:
     config = TomlConfigLoader(EXAMPLE_CONFIG).load()
+    nothing = {"name": None, "repo": None, "account": None, "branch": None}
     assert config.sessions.model_dump(mode="json") == {
+        "command": "ccs",
         "attach": [
-            {"epic": "acme/rocket#1", "repo": "acme/launchpad", "branch": "survey/*", "name": None},
-            {"epic": "acme/rocket#1", "repo": None, "branch": None, "name": "guidance-*"},
-        ]
+            {**nothing, "epic": "acme/rocket#1", "repo": "acme/launchpad", "branch": "survey/*"},
+            {**nothing, "epic": "acme/rocket#1", "name": "guidance-*"},
+            {**nothing, "epic": "acme/rocket#4", "account": "a2"},
+        ],
     }
 
 
 def test_the_sessions_section_is_optional(tmp_path: Path) -> None:
     file = tmp_path / "collector.toml"
     file.write_text(MINIMAL_CONFIG)
-    assert TomlConfigLoader(file).load().sessions.attach == ()
+    assert TomlConfigLoader(file).load().sessions == SessionsConfig(command="ccs", attach=())
 
 
 @pytest.mark.parametrize(
     ("section", "problem"),
     [
         ('[[sessions.attach]]\nepic = "acme/rocket"\nname = "x"', "sessions.attach.0.epic"),
-        ('[[sessions.attach]]\nepic = "acme/rocket#1"', "at least one of repo, branch"),
+        ('[[sessions.attach]]\nepic = "acme/rocket#1"', "at least one of name, repo, account"),
+        ('[[sessions.attach]]\nepic = "acme/rocket#1"\nrepo = "rocket"', "sessions.attach.0.repo"),
+        ('[[sessions.attach]]\nepic = "acme/rocket#1"\nname = ""', "sessions.attach.0.name"),
+        ('[sessions]\ncommand = ""', "sessions.command"),
         ("[sessions]\nunknown = 1", "sessions.unknown: Extra inputs are not permitted"),
     ],
 )
@@ -87,6 +906,6 @@ def test_an_invalid_sessions_section_is_a_clear_error(
 
 
 def test_an_attach_rule_needs_a_matcher() -> None:
-    assert AttachRule(epic="acme/rocket#1", branch="feat/*").repo is None
-    with pytest.raises(ValidationError, match="at least one of repo, branch or name"):
+    assert AttachRule(epic="acme/rocket#1", account="a1").repo is None
+    with pytest.raises(ValidationError, match="at least one of name, repo, account or branch"):
         AttachRule(epic="acme/rocket#1")

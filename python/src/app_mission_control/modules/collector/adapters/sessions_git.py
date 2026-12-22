@@ -1,0 +1,98 @@
+"""What git says of a session's working directory: its GitHub repo and its branch.
+
+Two read-only git commands per directory, through the command runner. Every way this can fail (the
+directory is gone, is not a checkout, has no GitHub remote, git is missing or hangs) answers with
+nulls, never an error: most ended sessions' directories no longer exist. The path goes to git and
+nowhere else.
+"""
+
+import re
+from pathlib import Path
+from typing import NamedTuple
+
+from app_mission_control.modules.collector.ports.outbound import (
+    CommandError,
+    CommandRunner,
+)
+
+GIT_TIMEOUT_S = 10.0
+_NAME = r"[A-Za-z0-9_.-]+"
+# https://github.com/o/r(.git), with or without a user; git@github.com:o/r(.git);
+# ssh://git@github.com/o/r(.git); git://github.com/o/r(.git). Only owner and name are kept: a
+# credential in the URL never leaves this function.
+_GITHUB_REMOTE = re.compile(
+    r"^(?:https?://(?:[^@/\s]+@)?github\.com/|(?:ssh://)?git@github\.com[:/]|git://github\.com/)"
+    rf"(?P<owner>{_NAME})/(?P<name>{_NAME}?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
+class Checkout(NamedTuple):
+    """What a working directory is a checkout of; both None when it is not one."""
+
+    repo: str | None
+    branch: str | None
+
+
+NO_CHECKOUT = Checkout(repo=None, branch=None)
+
+
+def github_repo(remote_url: str) -> str | None:
+    """``owner/name`` from a GitHub remote URL, or None when it is not one."""
+    match = _GITHUB_REMOTE.match(remote_url.strip())
+    return f"{match['owner']}/{match['name']}" if match else None
+
+
+def directory_name(directory: str | None) -> str:
+    """The directory's own name, never its path; ``?`` (as the tool shows it) when it has none."""
+    name = Path(directory).name if directory else ""
+    return name if name and name not in {".", ".."} and "\\" not in name else "?"
+
+
+class GitInspector:
+    """Reads repo and branch from working directories, each directory once per collection."""
+
+    def __init__(self, runner: CommandRunner) -> None:
+        self._runner = runner
+        self._seen: dict[str, Checkout] = {}
+
+    async def inspect(self, directory: str | None) -> Checkout:
+        """The checkout at ``directory``.
+
+        Returns:
+            Its GitHub repo and current branch. Both None when the directory is gone, is not a
+            checkout or has no GitHub ``origin``; the branch alone is None on a detached head.
+        """
+        if not directory:
+            return NO_CHECKOUT
+        if directory not in self._seen:
+            self._seen[directory] = await self._read(directory)
+        return self._seen[directory]
+
+    async def _read(self, directory: str) -> Checkout:
+        if not _is_directory(directory):
+            return NO_CHECKOUT
+        remote = await self._git(directory, "remote", "get-url", "origin")
+        repo = github_repo(remote) if remote else None
+        if repo is None:
+            return NO_CHECKOUT
+        branch = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
+        return Checkout(repo=repo, branch=branch or None)
+
+    async def _git(self, directory: str, *args: str) -> str | None:
+        """One git command's output, stripped; None when it failed in any way."""
+        try:
+            result = await self._runner.run(
+                ("git", "-C", directory, *args), timeout_s=GIT_TIMEOUT_S
+            )
+        except CommandError:
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _is_directory(directory: str) -> bool:
+    path = Path(directory)
+    try:
+        return path.is_absolute() and path.is_dir()
+    except OSError:
+        return False

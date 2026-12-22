@@ -40,8 +40,28 @@ config's `[github]` section) and `tests/modules/collector/test_github.py`.
 
 ### sessions (stream S3)
 
-Its files: `adapters/sessions.py` (a placeholder that fails loudly), `domain/sessions_config.py`
-(the config's `[sessions]` section) and `tests/modules/collector/test_sessions.py`.
+Its files: `adapters/sessions.py` (the source), `adapters/sessions_ccs.py` (what the `ccs` tool
+prints, read through an allowlist), `adapters/sessions_git.py` (repo and branch of a working
+directory), `domain/sessions_config.py` (the config's `[sessions]` section: the tool's command and
+the attach rules) and `tests/modules/collector/test_sessions.py`.
+
+- It runs two read-only commands, `ccs list --json --all` and `ccs crew pending --json` (checked
+  against ccs 0.40.0), and never one that starts, stops, messages or approves anything.
+- Design D8: a session is built only from the fields `CcsSession` names. The tool's prompt text
+  (`last`, `escalation`, an approval's `request`) is never read, and a working directory is sent
+  as its name (`repo_dir`), never its path. An error's message never quotes the tool, whose
+  messages can hold host paths: the detail is logged on the host.
+- What the tool has and the contract does not: its states `waiting` (sent as `idle` with `waiting`
+  true), `shell` (`idle`) and `starting` (`busy`); a row whose state is `unknown`, or that cannot
+  be read, is left out and counted in `errors`. It has no end time: `ended_at` is the last update
+  of a session that is not live. Its remote-control dash and `?` are `none`. A name that is empty
+  or only the session's id is null. Lineage is a row's `crew.parent`.
+- `repo` and `branch` come from git in the working directory (`remote get-url origin`, then
+  `symbolic-ref`), once per directory and only for sessions that are sent; a directory that is
+  gone, is not a checkout or has no GitHub `origin` gives nulls, a detached head no branch.
+- It always answers with a collection, never `SourceError`: when `ccs` is missing or fails the
+  snapshot is empty and partial with the reason in `errors`
+  ([issue 6](https://github.com/Richard-Lynch/app-mission-control/issues/6)).
 
 ## Shared pieces
 

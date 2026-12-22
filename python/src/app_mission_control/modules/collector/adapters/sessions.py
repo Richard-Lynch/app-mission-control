@@ -1,27 +1,85 @@
-"""The ``sessions`` source. A placeholder until stream S3, the sessions collector, fills it in.
+"""The ``sessions`` source: agent sessions and teams from the host's ``ccs`` command line.
 
-That stream replaces this file (and adds what it needs beside it): ``module.py`` calls
-``build_source`` with the clock and the command runner, so nothing else has to change.
+One ``ccs list --json --all`` (every account's sessions, with crew lineage) and one ``ccs crew
+pending --json`` (open approvals): both read-only, and nothing here ever starts, stops or messages
+a session. Each session is built from an allowlist of the tool's fields (``sessions_ccs.py``,
+design D8); ``repo`` and ``branch`` come from git in its working directory (``sessions_git.py``),
+looked up only for the sessions that are sent. Whatever could not be read makes the snapshot
+partial, with the reason in ``errors``; a reason never quotes the tool, whose messages may hold
+host paths (the detail is logged on the host instead).
 """
 
+from datetime import datetime, timedelta
 from typing import Literal
 
+import structlog
+from pydantic import ValidationError
+
+from app_mission_control.modules.collector.adapters.sessions_ccs import (
+    LIST_ARGS,
+    PENDING_ARGS,
+    CcsListing,
+    CcsSession,
+    parse_listing,
+    parse_pending,
+    parse_session,
+    row_account,
+    second,
+    source_accounts,
+    unread_sources,
+)
+from app_mission_control.modules.collector.adapters.sessions_git import (
+    GitInspector,
+    directory_name,
+)
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    CommandResult,
+)
+from app_mission_control.modules.collector.domain.sessions_config import (
+    SessionsConfig,
 )
 from app_mission_control.modules.collector.ports.outbound import (
+    CommandError,
     CommandRunner,
     SnapshotSource,
-    SourceError,
 )
 from app_mission_control.modules.common.ports.outbound import (
     Clock,
 )
+from app_mission_control.modules.snapshots.ports.models import (
+    LIVE_STATES,
+    SessionAccount,
+    SessionRecord,
+    SessionsData,
+    SnapshotError,
+)
+
+ENDED_WINDOW = timedelta(days=7)
+"""How long an ended session is still sent (design section 4.2)."""
+LIST_TIMEOUT_S = 120.0
+PENDING_TIMEOUT_S = 30.0
+TOOL = "ccs"
+"""The ``target`` of an error that is the tool's, not one account's."""
+DEFAULT_ACCOUNT = "default"
+"""The account of every session on a host with a single, unnamed account."""
+
+
+class _Problems:
+    """What could not be read this cycle: the snapshot's ``errors``, in the order found."""
+
+    def __init__(self) -> None:
+        self.errors: list[SnapshotError] = []
+
+    def add(self, target: str | None, message: str) -> None:
+        error = SnapshotError(target=target or TOOL, message=message)
+        if error not in self.errors:
+            self.errors.append(error)
 
 
 class SessionsSource:
-    """Implements ``SnapshotSource`` for ``sessions``: not yet."""
+    """Implements ``SnapshotSource`` for ``sessions``."""
 
     name: Literal["sessions"] = "sessions"
 
@@ -30,14 +88,156 @@ class SessionsSource:
         self._runner = runner
 
     async def collect(self, config: CollectorConfig) -> Collection | None:
-        """Fail loudly: a run must never look as if it collected.
+        """Gather every account's sessions once.
 
-        Raises:
-            SourceError: Always, until the source is implemented.
+        Returns:
+            The live sessions and those that ended in the last 7 days. It is always a collection:
+            when the tool is missing or fails, an empty one that is not ``complete`` and says why.
         """
-        del config
-        msg = "the sessions source is not implemented yet"
-        raise SourceError(msg)
+        settings = config.sessions
+        now = self._clock.now().replace(microsecond=0)
+        problems = _Problems()
+        listing = await self._listing(settings.command, problems)
+        if listing is None:
+            return _collection([], [], problems)
+        rows = _rows(listing, problems)
+        accounts = sorted({_account(row) for row in rows} | source_accounts(listing.sources))
+        sendable = [row for row in rows if _is_sent(row, now, problems)]
+        pending = await self._pending(settings.command, problems) if sendable else {}
+        git = GitInspector(self._runner)
+        sessions: list[SessionRecord] = []
+        for row in sendable:
+            try:
+                sessions.append(await _record(row, settings, git, pending))
+            except ValidationError as error:  # the contract refused it: leave it out, and say so
+                structlog.get_logger(__name__).warning(
+                    "session_left_out", session_id=row.session_id, problems=error.error_count()
+                )
+                problems.add(_account(row), "a session the contract does not allow was left out")
+        sessions.sort(key=lambda session: (session.started_at, session.session_id))
+        return _collection(accounts, sessions, problems)
+
+    async def _listing(self, command: str, problems: _Problems) -> CcsListing | None:
+        """The tool's listing; None, with the reason in ``problems``, when there is none."""
+        result = await self._run((command, *LIST_ARGS), LIST_TIMEOUT_S)
+        if result is None:
+            problems.add(TOOL, "ccs could not be run: is it installed and on PATH?")
+            return None
+        listing = parse_listing(result.stdout)
+        if listing is None:
+            problems.add(TOOL, f"ccs list gave no readable answer (exit code {result.returncode})")
+            return None
+        for account, what in unread_sources(listing.sources):
+            problems.add(account, f"{what} could not be read")
+        if result.returncode != 0 and not problems.errors:
+            problems.add(TOOL, f"ccs list exited with code {result.returncode}")
+        return listing
+
+    async def _pending(self, command: str, problems: _Problems) -> dict[str, int] | None:
+        """Open approvals per session id; None, with the reason in ``problems``, when unread."""
+        result = await self._run((command, *PENDING_ARGS), PENDING_TIMEOUT_S)
+        counts = None if result is None or result.returncode != 0 else parse_pending(result.stdout)
+        if counts is None:
+            problems.add(TOOL, "crew approvals could not be read")
+        return counts
+
+    async def _run(self, argv: tuple[str, ...], timeout_s: float) -> CommandResult | None:
+        """One tool command's answer; None when it gave none. The detail is logged, not sent."""
+        log = structlog.get_logger(__name__).bind(source=self.name, command=" ".join(argv[1:]))
+        try:
+            result = await self._runner.run(argv, timeout_s=timeout_s)
+        except CommandError as error:
+            log.warning("sessions_command_failed", detail=str(error))
+            return None
+        if result.returncode != 0:
+            log.warning(
+                "sessions_command_exited",
+                returncode=result.returncode,
+                detail=result.stderr.strip()[-500:],
+            )
+        return result
+
+
+def _collection(
+    accounts: list[str], sessions: list[SessionRecord], problems: _Problems
+) -> Collection:
+    return Collection(
+        data=SessionsData(
+            accounts=[SessionAccount(name=name) for name in accounts], sessions=sessions
+        ),
+        complete=not problems.errors,
+        errors=tuple(problems.errors),
+    )
+
+
+def _rows(listing: CcsListing, problems: _Problems) -> list[CcsSession]:
+    """Every row that reads as a session; the others are counted in ``problems`` per account."""
+    rows: list[CcsSession] = []
+    unread: dict[str | None, int] = {}
+    for raw in listing.sessions:
+        row = parse_session(raw)
+        if row is None:
+            account = row_account(raw)
+            unread[account] = unread.get(account, 0) + 1
+        else:
+            rows.append(row)
+    for account, count in unread.items():
+        problems.add(account, f"{count} session(s) could not be read and were left out")
+    return rows
+
+
+def _account(row: CcsSession) -> str:
+    return row.account or DEFAULT_ACCOUNT
+
+
+def _ended_at(row: CcsSession) -> datetime | None:
+    """When a session that is not live was last updated (the tool has no end time)."""
+    return second(row.updated_at or row.started_at)
+
+
+def _is_sent(row: CcsSession, now: datetime, problems: _Problems) -> bool:
+    """Live sessions always; ended ones inside the window. One with no date at all cannot be."""
+    if (row.started_at or row.updated_at) is None:
+        problems.add(_account(row), "a session with no start time was left out")
+        return False
+    if row.contract_state in LIVE_STATES:
+        return True
+    ended = _ended_at(row)
+    return ended is not None and now - ended <= ENDED_WINDOW
+
+
+async def _record(
+    row: CcsSession, settings: SessionsConfig, git: GitInspector, pending: dict[str, int] | None
+) -> SessionRecord:
+    """The contract's session, from the allowlisted row, git and the host's attach rules."""
+    checkout = await git.inspect(row.cwd)
+    name, account = row.shown_name, _account(row)
+    live = row.contract_state in LIVE_STATES
+    return SessionRecord.model_validate(
+        {
+            "session_id": row.session_id,
+            "name": name,
+            "account": account,
+            "kind": row.kind,
+            "state": row.contract_state,
+            "backend": row.backend,
+            "repo": checkout.repo,
+            "repo_dir": directory_name(row.cwd),
+            "branch": checkout.branch,
+            "worktree": row.worktree,
+            "parent_session_id": row.parent,
+            "attached_to": settings.attached_to(
+                name=name, repo=checkout.repo, account=account, branch=checkout.branch
+            ),
+            "remote_control": row.remote_control,
+            "pending_approvals": None if pending is None else pending.get(row.session_id, 0),
+            "waiting": row.waiting,
+            "started_at": second(row.started_at or row.updated_at),
+            "last_agent_at": second(row.last_agent_at),
+            "last_user_at": second(row.last_user_at),
+            "ended_at": None if live else _ended_at(row),
+        }
+    )
 
 
 def build_source(*, clock: Clock, runner: CommandRunner) -> SnapshotSource:

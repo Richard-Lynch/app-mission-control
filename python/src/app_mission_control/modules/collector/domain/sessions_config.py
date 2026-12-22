@@ -1,9 +1,10 @@
-"""The ``[sessions]`` section of the collector's config file.
+"""The ``[sessions]`` section of the collector's config file, and how an attach rule matches.
 
-This file is the sessions collector stream's (S3): it adds the options its source needs here, and
-nothing else in ``domain/`` changes.
+This file is the sessions collector stream's (S3). The rules name real repos, accounts and epics,
+so they stay in the host's config file (design D10): only their result, ``attached_to``, travels.
 """
 
+from fnmatch import fnmatchcase
 from typing import Annotated, Self
 
 from pydantic import Field, model_validator
@@ -17,25 +18,69 @@ from app_mission_control.modules.snapshots.ports.models import (
 )
 
 Glob = Annotated[str, Field(min_length=1)]
+Name = Annotated[str, Field(min_length=1)]
 
 
 class AttachRule(Model):
     """Sessions matching every matcher given are attached to ``epic`` (D6, ``attached_to``)."""
 
     epic: ItemRef
-    repo: RepoRef | None = Field(default=None, description="The session's repo is this one.")
-    branch: Glob | None = Field(default=None, description="The session's branch matches (glob).")
-    name: Glob | None = Field(default=None, description="The session's name matches (glob).")
+    name: Glob | None = Field(
+        default=None, description="The session's name matches (glob, case-sensitive)."
+    )
+    repo: RepoRef | None = Field(
+        default=None, description="The session's repo (owner/name, from its git remote) is this."
+    )
+    account: Name | None = Field(default=None, description="The session's account is this one.")
+    branch: Glob | None = Field(
+        default=None, description="The session's branch matches (glob, case-sensitive)."
+    )
 
     @model_validator(mode="after")
     def _matches_something(self) -> Self:
-        if self.repo is None and self.branch is None and self.name is None:
-            msg = "an attach rule needs at least one of repo, branch or name"
+        if all(m is None for m in (self.name, self.repo, self.account, self.branch)):
+            msg = "an attach rule needs at least one of name, repo, account or branch"
             raise ValueError(msg)
         return self
 
+    def matches(
+        self, *, name: str | None, repo: str | None, account: str, branch: str | None
+    ) -> bool:
+        """Whether a session with these values meets every matcher this rule gives.
+
+        A matcher on a value the session does not have (no name, no repo, no branch) fails.
+        """
+        return (
+            _globbed(self.name, name)
+            and (self.repo is None or self.repo == repo)
+            and (self.account is None or self.account == account)
+            and _globbed(self.branch, branch)
+        )
+
+
+def _globbed(pattern: str | None, value: str | None) -> bool:
+    if pattern is None:
+        return True
+    return value is not None and fnmatchcase(value, pattern)
+
 
 class SessionsConfig(Model):
-    """What the sessions source does with what it finds (the sessions collector stream owns how)."""
+    """What the sessions source runs and what it does with what it finds."""
 
+    command: Name = Field(
+        default="ccs",
+        description=(
+            "The agent-sessions command line: a name on PATH, or a path when a scheduler's PATH "
+            "does not have it. It stays on the host."
+        ),
+    )
     attach: tuple[AttachRule, ...] = Field(default=(), description="First match wins.")
+
+    def attached_to(
+        self, *, name: str | None, repo: str | None, account: str, branch: str | None
+    ) -> str | None:
+        """The epic of the first rule the session matches, or None when no rule does."""
+        for rule in self.attach:
+            if rule.matches(name=name, repo=repo, account=account, branch=branch):
+                return rule.epic
+        return None
