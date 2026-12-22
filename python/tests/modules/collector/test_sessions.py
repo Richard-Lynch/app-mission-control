@@ -181,6 +181,12 @@ class HostRunner:
         return scripted
 
 
+def git_read(directory: Path, *args: str) -> tuple[str, ...]:
+    """A git command as the source runs one: in ``directory``, unable to execute anything."""
+    safe = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+    return ("git", "-C", str(directory), *safe, *args)
+
+
 def make_directory(directory: Path) -> Path:
     directory.mkdir(parents=True)
     return directory
@@ -477,8 +483,8 @@ async def test_each_directory_is_inspected_once_and_only_for_sessions_that_are_s
     # Two read-only git commands for the one directory that exists and is sent; none for the
     # ended session outside the window, none for the directory that is gone.
     assert runner.commands[2:] == [
-        ("git", "-C", str(shared), "remote", "get-url", "origin"),
-        ("git", "-C", str(shared), "symbolic-ref", "--short", "-q", "HEAD"),
+        git_read(shared, "remote", "get-url", "origin"),
+        git_read(shared, "symbolic-ref", "--short", "-q", "HEAD"),
     ]
 
 
@@ -551,6 +557,20 @@ def test_the_first_matching_attach_rule_wins_and_no_match_is_null() -> None:
     assert attached(repo="acme/launchpad") is None
     assert attached() is None
     assert SessionsConfig().attached_to(name="x", repo=None, account="a1", branch=None) is None
+
+
+def test_an_attach_rules_repo_matches_whatever_its_case() -> None:
+    """GitHub owner and repo names are case-insensitive; names, branches and accounts are not."""
+    config = SessionsConfig(
+        attach=(
+            AttachRule(epic="acme/rocket#2", repo="Acme/Rocket"),
+            AttachRule(epic="acme/rocket#3", account="A2"),
+        )
+    )
+    for repo in ("acme/rocket", "ACME/ROCKET", "Acme/Rocket"):
+        attached = config.attached_to(name=None, repo=repo, account="a1", branch=None)
+        assert attached == "acme/rocket#2"
+    assert config.attached_to(name=None, repo="acme/rockets", account="a2", branch=None) is None
 
 
 @pytest.mark.anyio
@@ -642,9 +662,40 @@ async def test_a_tool_that_cannot_be_read_at_all_sends_nothing_and_fails_the_run
 
 
 @pytest.mark.anyio
-async def test_a_tool_that_answers_with_nothing_readable_in_it_still_sends_a_partial() -> None:
-    """The other side of the line: it ran and listed, so what it says is sent, marked partial."""
-    sources = {"claude agents --json [a1]": "cannot read: /home/tester/.claude"}
+@pytest.mark.parametrize(
+    "sources",
+    [
+        {"claude agents --json [a1]": "cannot read: /home/tester/.claude"},
+        {"claude agents --json [a1]": "cannot read: x", "claude agents --json [a2]": "failed"},
+        {"claude agents --json": "cannot read: x", "process table": "ok"},
+    ],
+)
+async def test_every_account_unreadable_and_no_rows_sends_nothing_and_fails_the_run(
+    sources: dict[str, str],
+) -> None:
+    """The tool answered, but with no account's sessions: that is no listing at all (D3)."""
+    runner = HostRunner(answer(listing(sources=sources), returncode=2))
+    sender = RecordingSender()
+    source = build_source(clock=FixedClock(), runner=runner)
+    service = CollectorService(
+        loader=StaticLoader(),
+        sources=(source,),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    report = await service.run()
+    assert (report.ok, sender.sent) == (False, [])
+    assert "no account's sessions could be read" in (report.results[0].detail or "")
+    assert "/" not in (report.results[0].detail or "")
+    with pytest.raises(SourceError, match="no account's sessions could be read"):
+        await source.collect(CONFIG)
+
+
+@pytest.mark.anyio
+async def test_one_account_unreadable_and_no_rows_still_sends_a_partial() -> None:
+    """The other side of the line: one account was read (and is empty), so that is sent."""
+    sources = {"claude agents --json [a1]": "cannot read: x", "claude agents --json [a2]": "ok"}
     runner = HostRunner(answer(listing(sources=sources), returncode=2))
     sender = RecordingSender()
     service = CollectorService(
@@ -660,7 +711,62 @@ async def test_a_tool_that_answers_with_nothing_readable_in_it_still_sends_a_par
     assert [error.model_dump() for error in snapshot.errors] == [
         {"target": "a1", "message": "claude agents --json could not be read"}
     ]
-    assert snapshot.data.model_dump() == {"accounts": [{"name": "a1"}], "sessions": []}
+    assert snapshot.data.model_dump() == {
+        "accounts": [{"name": "a1"}, {"name": "a2"}],
+        "sessions": [],
+    }
+
+
+@pytest.mark.anyio
+async def test_a_hostile_source_key_never_becomes_a_message_a_target_or_an_account() -> None:
+    """Source keys are tool output (D8): only known labels and safe account names are sent."""
+    sources = {
+        "claude agents --json [a1]": "ok",
+        "/home/tester/secret-project/state.json": "cannot read: x",
+        "tmux:private-server-name": "cannot read: x",
+        "transcripts [/home/tester/.claude-private]": "cannot read: x",
+        "subagents [name with spaces and a prompt]": "cannot read: x",
+        "/home/tester/odd [a1]": "cannot read: x",
+        "transcripts [a3]": "cannot read: x",
+    }
+    collection = await collect(HostRunner(answer(listing(row(), sources=sources), returncode=2)))
+    body = collection.model_dump_json()
+    for leaked in ("/home", "tester", "secret-project", "private", "prompt", "odd"):
+        assert leaked not in body
+    assert sorted((error.target, error.message) for error in collection.errors) == [
+        ("a1", "a source could not be read"),
+        ("a3", "transcripts could not be read"),
+        ("ccs", "a source could not be read"),
+        ("ccs", "a tmux server could not be read"),
+        ("ccs", "subagents could not be read"),
+        ("ccs", "transcripts could not be read"),
+    ]
+    # a3 is a safe name the tool's sources give; the unsafe ones are no account at all.
+    assert collection.data.model_dump()["accounts"] == [{"name": "a1"}, {"name": "a3"}]
+
+
+@pytest.mark.anyio
+async def test_an_unsafe_account_on_an_unreadable_row_is_not_named() -> None:
+    rows = [row(), row("bad", account="/home/tester/.claude-x", state="unknown")]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "ccs", "message": "1 session(s) could not be read and were left out"}
+    ]
+    assert "/home" not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("field", ["started_at", "updated_at", "last_agent_at", "last_user_at"])
+@pytest.mark.parametrize("moment", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+async def test_a_timestamp_that_cannot_be_utc_costs_its_row_not_the_run(
+    field: str, moment: str
+) -> None:
+    rows = [row(), row("extreme", **{field: moment}), ended(CHILD, timedelta(hours=1))]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert {session.session_id for session in sent(collection)} == {LEAD, CHILD}
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a1", "message": "1 session(s) could not be read and were left out"}
+    ]
 
 
 @pytest.mark.anyio
@@ -840,9 +946,36 @@ async def test_only_read_only_commands_are_run(tmp_path: Path) -> None:
     assert runner.commands == [
         LIST,
         PENDING,
-        ("git", "-C", str(work), "remote", "get-url", "origin"),
-        ("git", "-C", str(work), "symbolic-ref", "--short", "-q", "HEAD"),
+        git_read(work, "remote", "get-url", "origin"),
+        git_read(work, "symbolic-ref", "--short", "-q", "HEAD"),
     ]
+
+
+@pytest.mark.anyio
+async def test_git_runs_with_config_that_executes_nothing_from_the_directory(
+    tmp_path: Path,
+) -> None:
+    """A session's directory is untrusted: its repo config must not get to run a program."""
+    work = await checkout(tmp_path / "rocket", remote="https://github.com/acme/rocket")
+    await git(work, "config", "core.fsmonitor", "/bin/false")
+    await git(work, "config", "core.hooksPath", str(tmp_path / "hooks"))
+    runner = HostRunner(answer(listing(row(cwd=str(work)))))
+    (session,) = sent(await collect(runner))
+    assert (session.repo, session.branch) == ("acme/rocket", "main")
+    git_commands = [command for command in runner.commands if command[0] == "git"]
+    assert len(git_commands) == 2
+    for command in git_commands:
+        assert command[:7] == (
+            "git",
+            "-C",
+            str(work),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        )
+        # Only subcommands that read refs and config, never the index or the work tree.
+        assert command[7] in {"remote", "symbolic-ref"}
 
 
 # --- sent to the app with the shared loader and sender

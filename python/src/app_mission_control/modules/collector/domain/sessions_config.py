@@ -29,7 +29,7 @@ class AttachRule(Model):
         default=None, description="The session's name matches (glob, case-sensitive)."
     )
     repo: RepoRef | None = Field(
-        default=None, description="The session's repo (owner/name, from its git remote) is this."
+        default=None, description="The session's repo (owner/name, from git) is this, in any case."
     )
     account: Name | None = Field(default=None, description="The session's account is this one.")
     branch: Glob | None = Field(
@@ -52,10 +52,17 @@ class AttachRule(Model):
         """
         return (
             _globbed(self.name, name)
-            and (self.repo is None or self.repo == repo)
+            and _same_repo(self.repo, repo)
             and (self.account is None or self.account == account)
             and _globbed(self.branch, branch)
         )
+
+
+def _same_repo(wanted: str | None, repo: str | None) -> bool:
+    """Whether ``repo`` is the one wanted: GitHub owner and repo names ignore case."""
+    if wanted is None:
+        return True
+    return repo is not None and wanted.casefold() == repo.casefold()
 
 
 def _globbed(pattern: str | None, value: str | None) -> bool:

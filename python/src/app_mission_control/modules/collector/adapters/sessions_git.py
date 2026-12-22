@@ -16,6 +16,13 @@ from app_mission_control.modules.collector.ports.outbound import (
 )
 
 GIT_TIMEOUT_S = 10.0
+# A session's directory is untrusted: its repo config must never get git to run a program. These
+# override the two settings that name one (a filesystem monitor, a hooks directory). The two
+# subcommands used read only refs and config. NEVER add one that reads the index or the work tree
+# (status, diff, add, checkout...): those are what run a monitor, filters and hooks. The shared
+# command runner passes no environment, so GIT_OPTIONAL_LOCKS=0 cannot be set here; neither
+# subcommand takes a lock.
+SAFE_CONFIG = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 _NAME = r"[A-Za-z0-9_.-]+"
 # https://github.com/o/r(.git), with or without a user; git@github.com:o/r(.git);
 # ssh://git@github.com/o/r(.git); git://github.com/o/r(.git). Only owner and name are kept: a
@@ -83,7 +90,7 @@ class GitInspector:
         """One git command's output, stripped; None when it failed in any way."""
         try:
             result = await self._runner.run(
-                ("git", "-C", directory, *args), timeout_s=GIT_TIMEOUT_S
+                ("git", "-C", directory, *SAFE_CONFIG, *args), timeout_s=GIT_TIMEOUT_S
             )
         except CommandError:
             return None

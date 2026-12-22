@@ -29,8 +29,8 @@ command = "ccs"
 # Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.
 # The first rule that matches wins; a session no rule matches is attached by its branch or its
 # crew lineage, or listed as unattached. Matchers, at least one per rule: name and branch
-# (case-sensitive globs), repo (owner/name, from the git remote of the session's working
-# directory) and account (exact). The rules stay on this host: only the epic they pick is sent.
+# (case-sensitive globs), repo (owner/name in any case, from the git remote of the session's
+# working directory) and account (exact). The rules stay on this host: only the epic they pick is sent.
 [[sessions.attach]]
 epic = "acme/rocket#1"
 repo = "acme/launchpad"

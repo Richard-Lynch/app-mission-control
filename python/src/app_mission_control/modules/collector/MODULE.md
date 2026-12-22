@@ -49,8 +49,11 @@ the attach rules) and `tests/modules/collector/test_sessions.py`.
   against ccs 0.40.0), and never one that starts, stops, messages or approves anything.
 - Design D8: a session is built only from the fields `CcsSession` names. The tool's prompt text
   (`last`, `escalation`, an approval's `request`) is never read, and a working directory is sent
-  as its name (`repo_dir`), never its path. An error's message never quotes the tool, whose
-  messages can hold host paths: the detail is logged on the host.
+  as its name (`repo_dir`), never its path. An error's message is fixed words only: never the
+  tool's messages nor a name it gives a source outside a fixed vocabulary, since either can hold
+  a host path (the detail is logged on the host). An account is named only when a session row
+  names it or it is a plain short name. Git runs with config that cannot execute a program from
+  the directory, and only subcommands that read refs and config.
 - What the tool has and the contract does not: its states `waiting` (sent as `idle` with `waiting`
   true), `shell` (`idle`) and `starting` (`busy`); a row whose state is `unknown`, or that cannot
   be read, is left out and counted in `errors`. It has no end time: `ended_at` is the last update
@@ -59,8 +62,8 @@ the attach rules) and `tests/modules/collector/test_sessions.py`.
 - `repo` and `branch` come from git in the working directory (`remote get-url origin`, then
   `symbolic-ref`), once per directory and only for sessions that are sent; a directory that is
   gone, is not a checkout or has no GitHub `origin` gives nulls, a detached head no branch.
-- Design D3: when `ccs` cannot be run or prints no listing it raises `SourceError` and nothing is
-  sent, so the app keeps its last snapshot, which goes stale, and the run exits 1. When `ccs`
+- Design D3: when `ccs` cannot be run, prints no listing, or lists no rows because every
+  account's session list failed, it raises `SourceError` and nothing is sent, so the app keeps its last snapshot, which goes stale, and the run exits 1. When `ccs`
   answers but an account, some rows or the approvals cannot be read, what was read is sent with
   `complete: false` and the reason in `errors`.
 
