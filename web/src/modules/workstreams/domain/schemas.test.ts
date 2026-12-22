@@ -1,12 +1,60 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
+import { z } from 'zod';
 
 import overview from '../../../../../contract/examples/read-overview.json';
-import { Overview, Timestamp } from './schemas.ts';
+import sessions from '../../../../../contract/examples/read-sessions.json';
+import workstream from '../../../../../contract/examples/read-workstream.json';
+import {
+  Milestones,
+  Overview,
+  Pulls,
+  Sessions,
+  Timestamp,
+  Unattached,
+  Workstream,
+} from './schemas.ts';
 
-test('the committed overview example parses', () => {
+// Every read example that is committed, found by name: a new `read-*.json` with no schema here
+// fails the first test below instead of going unparsed.
+const committed = import.meta.glob<unknown>('../../../../../contract/examples/read-*.json', {
+  eager: true,
+  import: 'default',
+});
+const examples = Object.entries(committed).map(
+  ([path, body]) => [path.replace(/^.*\//, ''), body] as const,
+);
+
+const schemas: Record<string, z.ZodType> = {
+  'read-overview.json': Overview,
+  'read-workstream.json': Workstream,
+  'read-sessions.json': Sessions,
+  'read-milestones.json': Milestones,
+  'read-pulls.json': Pulls,
+};
+
+describe('the committed examples', () => {
+  test('there is one per endpoint, and a schema for each', () => {
+    expect(examples.map(([name]) => name).sort()).toEqual(Object.keys(schemas).sort());
+  });
+
+  test.each(examples)('%s parses, and nothing is dropped', (name, body) => {
+    expect(schemas[name]?.parse(body)).toEqual(body);
+  });
+
+  test.each(examples)('%s is refused with an unknown field', (name, body) => {
+    const fields = z.record(z.string(), z.unknown()).parse(body);
+    expect(schemas[name]?.safeParse({ ...fields, extra: 1 }).success).toBe(false);
+  });
+});
+
+test('the overview example says what the design says it shows', () => {
   const parsed = Overview.parse(overview);
   expect(parsed.counts.workstreams).toBe(1);
   expect(parsed.freshness.sessions?.complete).toBe(false);
+  expect(parsed.attention.map((item) => item.severity)).toEqual([
+    ...Array<string>(3).fill('act'),
+    ...Array<string>(4).fill('watch'),
+  ]);
 });
 
 test('a source that never reported is null, not missing', () => {
@@ -32,6 +80,44 @@ test('a timestamp is UTC to the second, as the contract has it', () => {
   }
 });
 
-test('an unknown field is refused', () => {
-  expect(Overview.safeParse({ ...overview, extra: 1 }).success).toBe(false);
+test('a timestamp with a fraction of a second is refused wherever it sits', () => {
+  const [card] = overview.workstreams;
+  const fractional = {
+    ...overview,
+    workstreams: [{ ...card, last_activity_at: '2026-01-01T11:58:00.000Z' }],
+  };
+  expect(Overview.safeParse(fractional).success).toBe(false);
+});
+
+test('unattached sessions with no repo are a row whose repo is null (G8)', () => {
+  const row = { repo: null, open_issues: 0, open_pulls: 0, live_sessions: 2 };
+  expect(Unattached.parse(row).repo).toBeNull();
+  expect(Overview.parse({ ...overview, unattached: [row] }).unattached).toEqual([row]);
+});
+
+test('the trees are parsed all the way down', () => {
+  const [, lead] = sessions.teams;
+  const deep = {
+    ...sessions,
+    teams: [{ ...lead, children: [{ ...lead?.children[0], state: 'sleeping' }] }],
+  };
+  expect(Sessions.safeParse(deep).success).toBe(false);
+
+  const [child] = workstream.tree.children;
+  const tree = { ...workstream.tree, children: [{ ...child, children: [{ ref: 'nope' }] }] };
+  expect(Workstream.safeParse({ ...workstream, tree }).success).toBe(false);
+});
+
+test('a url that is not on github.com is refused (D12)', () => {
+  const [card] = overview.workstreams;
+  const elsewhere = { ...overview, workstreams: [{ ...card, url: 'https://example.com/x' }] };
+  expect(Overview.safeParse(elsewhere).success).toBe(false);
+});
+
+test('a session directory is a name, never a path', () => {
+  const [session] = workstream.sessions;
+  for (const repo_dir of ['a/b', '..', '.']) {
+    const moved = { ...workstream, sessions: [{ ...session, repo_dir }] };
+    expect(Workstream.safeParse(moved).success, repo_dir).toBe(false);
+  }
 });
