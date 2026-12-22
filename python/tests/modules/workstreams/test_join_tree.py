@@ -130,6 +130,24 @@ def test_no_issue_is_both_ready_and_blocked() -> None:
     assert ready_refs(three_levels()).isdisjoint(blocked)
 
 
+def test_an_open_issue_that_blocks_itself_is_blocked_and_never_ready() -> None:
+    issues = [
+        issue(EPIC, sub_issues_total=2),
+        issue("acme/rocket#2", parent=EPIC, blocked_by=["acme/rocket#2"]),
+        issue("acme/rocket#3", parent=EPIC, state="closed", blocked_by=["acme/rocket#3"]),
+    ]
+    model = joined(issues=issues)
+    assert (model.cards[0].blocked, model.cards[0].ready) == (1, 0)
+    assert ready_refs(issues) == set()
+    nodes = {node.ref: node for node in flat(model.trees[EPIC])}
+    assert [b.model_dump() for b in nodes["acme/rocket#2"].blocked_by] == [
+        {"ref": "acme/rocket#2", "open": True}
+    ]
+    assert [b.model_dump() for b in nodes["acme/rocket#3"].blocked_by] == [
+        {"ref": "acme/rocket#3", "open": False}
+    ]
+
+
 def test_an_open_pull_draft_or_not_takes_an_issue_out_of_ready() -> None:
     """G3."""
     issues = [
