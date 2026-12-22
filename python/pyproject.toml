@@ -1,0 +1,62 @@
+# managed by template-core, 3-way merged on `make update`: [project] (its dependencies and scripts)
+# and [tool.deptry] are this project's to edit; the dev/docs groups, [build-system] and [tool.uv]
+# are the template's. Tool settings live in their own files: ruff.base.toml + ruff.toml,
+# pyrefly.base.toml + pyrefly.toml, pytest.toml (+ tests/conftest.py), .coveragerc.toml.
+[project]
+name = "app-mission-control"
+version = "0.1.0"
+description = "One screen over workstreams, agent sessions and teams, issues, milestones and PRs"
+readme = "README.md"
+requires-python = "==3.14.*"
+dependencies = [
+  "fastapi>=0.165",
+  "fastmcp>=4.2",
+  "httpx2>=2.16",
+  "logfire>=6.0",
+  "pydantic-settings>=2.16",
+  "pydantic>=2.14",
+  "starlette>=1.10",
+  "structlog>=26.1",
+  "typer>=0.29",
+  "uvicorn>=0.54",
+]
+
+[project.scripts]
+app-mission-control = "app_mission_control.cli:app"
+
+[dependency-groups]
+dev = [
+  "ast-grep-cli>=0.51",
+  "deptry>=0.25",
+  "dirty-equals>=0.11",
+  "hypothesis>=6.170",
+  "import-linter>=2.17",
+  "inline-snapshot>=0.37",
+  "pyrefly>=1.5",
+  "pytest>=9.2",
+  "pytest-cov>=7.1",
+  "pytest-randomly>=5.1",
+  "pytest-xdist>=3.8",
+  "ruff>=0.17",
+  "time-machine>=3.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.13"
+exclude-newer = "7 days" # cooldown; equals renovate minimumReleaseAge (D2)
+preview-features = ["audit-command"] # `make audit`: uv marks `uv audit` experimental
+
+[tool.uv.build-backend]
+module-name = "app_mission_control"
+
+[tool.inline-snapshot]
+# `--inline-snapshot=fix|create` writes code Ruff already accepts.
+format-command = "ruff format --stdin-filename {filename}"
+
+# Yours (seeded content): what deptry may treat as first-party or ignore.
+[tool.deptry]
+known_first_party = ["app_mission_control"]

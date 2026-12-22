@@ -1,0 +1,40 @@
+// The hello module's page: it talks to the app only through its port.
+import type { SubmitEvent } from 'react';
+import { useState } from 'react';
+
+import { describe } from '../../../common/errors.ts';
+import type { HelloApi } from '../ports/HelloApi.ts';
+
+export function HelloPage({ api }: { api: HelloApi }) {
+  const [text, setText] = useState('hello');
+  const [reply, setReply] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function send(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    try {
+      setReply((await api.echo(text)).text);
+    } catch (failure) {
+      setReply(null);
+      setError(describe(failure));
+    }
+  }
+
+  return (
+    <form onSubmit={(event) => void send(event)}>
+      <label>
+        Text{' '}
+        <input
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value);
+          }}
+        />
+      </label>
+      <button type="submit">Echo</button>
+      {reply !== null && <output>{reply}</output>}
+      {error !== null && <p role="alert">{error}</p>}
+    </form>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "app-mission-control": {
+      "command": "sh",
+      "args": ["-c", "exec python3 \"$(git rev-parse --show-toplevel)/tools/dev.py\" mcp"]
+    }
+  }
+}

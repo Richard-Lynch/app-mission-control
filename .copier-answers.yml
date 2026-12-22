@@ -1,0 +1,20 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v2.1.0
+_src_path: gh:Richard-Lynch/template-core
+description: One screen over workstreams, agent sessions and teams, issues, milestones
+    and PRs
+features: []
+has_docs: false
+interfaces:
+- rest
+- mcp
+- cli
+kind: app
+package_name: app_mission_control
+project_name: app-mission-control
+python_example: true
+python_version: '3.14'
+stacks:
+- python
+- web
+web_example: true
