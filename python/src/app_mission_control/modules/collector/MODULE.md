@@ -40,8 +40,32 @@ config's `[github]` section) and `tests/modules/collector/test_github.py`.
 
 ### sessions (stream S3)
 
-Its files: `adapters/sessions.py` (a placeholder that fails loudly), `domain/sessions_config.py`
-(the config's `[sessions]` section) and `tests/modules/collector/test_sessions.py`.
+Its files: `adapters/sessions.py` (the source), `adapters/sessions_ccs.py` (what the `ccs` tool
+prints, read through an allowlist), `adapters/sessions_git.py` (repo and branch of a working
+directory), `domain/sessions_config.py` (the config's `[sessions]` section: the tool's command and
+the attach rules) and `tests/modules/collector/test_sessions.py`.
+
+- It runs two read-only commands, `ccs list --json --all` and `ccs crew pending --json` (checked
+  against ccs 0.40.0), and never one that starts, stops, messages or approves anything.
+- Design D8: a session is built only from the fields `CcsSession` names. The tool's prompt text
+  (`last`, `escalation`, an approval's `request`) is never read, and a working directory is sent
+  as its name (`repo_dir`), never its path. An error's message is fixed words only: never the
+  tool's messages nor a name it gives a source outside a fixed vocabulary, since either can hold
+  a host path (the detail is logged on the host). An account is named only when a session row
+  names it or it is a plain short name. Git runs with config that cannot execute a program from
+  the directory, and only subcommands that read refs and config.
+- What the tool has and the contract does not: its states `waiting` (sent as `idle` with `waiting`
+  true), `shell` (`idle`) and `starting` (`busy`); a row whose state is `unknown`, or that cannot
+  be read, is left out and counted in `errors`. It has no end time: `ended_at` is the last update
+  of a session that is not live. Its remote-control dash and `?` are `none`. A name that is empty
+  or only the session's id is null. Lineage is a row's `crew.parent`.
+- `repo` and `branch` come from git in the working directory (`remote get-url origin`, then
+  `symbolic-ref`), once per directory and only for sessions that are sent; a directory that is
+  gone, is not a checkout or has no GitHub `origin` gives nulls, a detached head no branch.
+- Design D3: when `ccs` cannot be run, prints no listing, or lists no rows because every
+  account's session list failed, it raises `SourceError` and nothing is sent, so the app keeps its last snapshot, which goes stale, and the run exits 1. When `ccs`
+  answers but an account, some rows or the approvals cannot be read, what was read is sent with
+  `complete: false` and the reason in `errors`.
 
 ## Shared pieces
 

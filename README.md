@@ -61,7 +61,16 @@ error that names the file.
 
 - `github`: a placeholder until its stream lands; it is reported as failed and sends nothing.
 
-- `sessions`: a placeholder until its stream lands; it is reported as failed and sends nothing.
+- `sessions`: `make collect ARGS="--source sessions"` reads every account's agent sessions from
+  `ccs` (agent-sessions; two read-only commands, `ccs list --json --all` and `ccs crew pending
+  --json`) and sends the live ones and those that ended in the last 7 days, with crew lineage, and
+  the GitHub repo and branch that git reports in each session's working directory. Only metadata
+  leaves the host: no prompt or reply text and no path (a directory is sent as its name). The
+  `[sessions]` attach rules of the config pick a session's epic by its name, repo, account or
+  branch. When an account, some sessions or the approvals cannot be read, what was read is still
+  sent, marked partial, with the reason in its `errors`. When `ccs` is missing or gives no
+  listing at all, nothing is sent and the source is reported as failed: the app keeps the last
+  snapshot, which goes stale.
 
 ## Develop
 
