@@ -52,6 +52,17 @@ Where the design leaves a case open, this is what the join does:
 | Sessions whose parents form a cycle                                       | The earliest is listed as a root, so every session appears exactly once         |
 | A cycle of issue parents, or a parent not in the snapshot                 | Those issues are in no workstream (R8 for the open ones); the walk ends         |
 | An item listed twice in a snapshot                                        | Joined once                                                                     |
+| A ref whose number has thousands of digits                                | Ordered as a number by its digits, never parsed as an `int`                     |
+
+### How deep a response nests
+
+A snapshot does not bound how deep parents chain; a response does. An issue tree nests at most
+**100 levels** below its epic, and a team at most 100 below its root (`MAX_DEPTH` in
+`domain/order.py`): a serialiser refuses a document nested past a few hundred levels, and the
+endpoint would fail. An issue or session that would sit deeper is answered as a child of its last
+nested ancestor (the one at level 99), after that ancestor's own children and nearest first, with no
+children of its own. Nothing is dropped: it is still counted in progress, ready, blocked and the
+session counts, and a session still names its real `parent_session_id`.
 
 ## Shape
 

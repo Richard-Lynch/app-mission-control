@@ -59,29 +59,34 @@ def assemble[K: Hashable, N](
     make: Callable[[K, list[N]], N],
     seen: set[K],
 ) -> N:
-    """Build the tree under ``root`` bottom-up, without recursion.
+    """Build the tree under ``root`` bottom-up, without recursion, nested ``MAX_DEPTH`` at most.
 
     A key already in ``seen`` is never visited again, so a cycle or a key listed twice cannot hang
     the walk or put a node in two places; ``seen`` is updated with every key visited.
+
+    A serialiser refuses a document nested past a few hundred levels, so the tree stops nesting at
+    ``MAX_DEPTH`` below the root. A node that would sit deeper is made a child of its last nested
+    ancestor (the one at ``MAX_DEPTH - 1``) instead, after that ancestor's own children and
+    nearest first: every node is still in the tree exactly once, with no children of its own.
 
     Returns:
         The node ``make`` built for ``root``, holding every node below it.
     """
     seen.add(root)
-    order: list[tuple[K, list[K]]] = []
-    queue = [root]
+    shown: dict[K, list[K]] = {root: []}
+    # Each entry: a key, its depth, and the key whose children its own children are shown as.
+    queue: list[tuple[K, int, K]] = [(root, 0, root)]
     position = 0
     while position < len(queue):
-        key = queue[position]
+        key, depth, holder = queue[position]
         position += 1
-        children: list[K] = []
         for child in children_of(key):
             if child not in seen:
                 seen.add(child)
-                children.append(child)
-        order.append((key, children))
-        queue.extend(children)
+                shown[child] = []
+                shown[holder].append(child)
+                queue.append((child, depth + 1, child if depth + 1 < MAX_DEPTH else holder))
     built: dict[K, N] = {}
-    for key, children in reversed(order):
-        built[key] = make(key, [built[child] for child in children])
+    for key, _, _ in reversed(queue):
+        built[key] = make(key, [built[child] for child in shown[key]])
     return built[root]
