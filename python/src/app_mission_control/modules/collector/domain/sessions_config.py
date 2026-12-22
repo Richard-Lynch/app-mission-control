@@ -7,7 +7,7 @@ so they stay in the host's config file (design D10): only their result, ``attach
 from fnmatch import fnmatchcase
 from typing import Annotated, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, PositiveInt, model_validator
 
 from app_mission_control.modules.collector.domain.base import (
     Model,
@@ -80,6 +80,10 @@ class SessionsConfig(Model):
             "The agent-sessions command line: a name on PATH, or a path when a scheduler's PATH "
             "does not have it. It stays on the host."
         ),
+    )
+    interval_s: PositiveInt = Field(
+        default=60,
+        description="Seconds between sessions collections under --watch: local and cheap.",
     )
     attach: tuple[AttachRule, ...] = Field(default=(), description="First match wins.")
 

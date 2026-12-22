@@ -18,7 +18,12 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
 
 - `<app> collector run [--source github|sessions] [--watch] [--config FILE]`: collect once from
   each source and PUT each snapshot to the app; prints what happened to each source as JSON and
-  exits 1 when one failed or the app refused a snapshot.
+  exits 1 when one failed or the app refused a snapshot. With `--watch` each source repeats on
+  the `interval_s` of its own config section (GitHub 900 s by default, sessions 60 s), each on a
+  clock of its own (`adapters/cli.py`): a cycle is one line of JSON naming its source, a slow or
+  failed cycle of one source never delays the other, and it runs until interrupted. GitHub's is
+  the slow clock because a cycle spends the rate limit everything else on the host's `gh`
+  sign-in shares (D14).
 - `<app> collector config [--config FILE]`: check the config file and print it as read.
 
 ## What each source stream fills in
@@ -38,7 +43,7 @@ over fake sources and name no real one.
 Its files: `adapters/github.py` (the source: one cycle, as D14 orders it), `adapters/github_queries.py`
 (the GraphQL documents, every one a `query`), `adapters/github_wire.py` (what `gh` answers, and how
 each node becomes the contract's shape), `domain/github_config.py` (the config's `[github]`
-section: `owners`, `repos`, `rate_limit_floor`) and, under `tests/modules/collector/`,
+section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/modules/collector/`,
 `test_github.py`, `github_fake.py` (a `gh` double that answers by what is asked) and
 `github_responses.json` (answers in the live API's shape, with invented names).
 
@@ -64,8 +69,8 @@ section: `owners`, `repos`, `rate_limit_floor`) and, under `tests/modules/collec
 
 Its files: `adapters/sessions.py` (the source), `adapters/sessions_ccs.py` (what the `ccs` tool
 prints, read through an allowlist), `adapters/sessions_git.py` (repo and branch of a working
-directory), `domain/sessions_config.py` (the config's `[sessions]` section: the tool's command and
-the attach rules) and `tests/modules/collector/test_sessions.py`.
+directory), `domain/sessions_config.py` (the config's `[sessions]` section: the tool's command, its
+`interval_s` and the attach rules) and `tests/modules/collector/test_sessions.py`.
 
 - It runs two read-only commands, `ccs list --json --all` and `ccs crew pending --json` (checked
   against ccs 0.40.0), and never one that starts, stops, messages or approves anything.
@@ -96,6 +101,10 @@ the attach rules) and `tests/modules/collector/test_sessions.py`.
   (`settings.py`), or `--config`. `docs/collector.example.toml` is an invented one. A missing or
   invalid file is a `ConfigError` whose message names the file and every problem; the commands
   print it and exit 2.
+- Where the app is: the file's `app_url`, else `APP_MISSION_CONTROL_COLLECTOR_APP_URL`
+  (`settings.py`), which `make collect` sets to the local run's address from `LOCAL_PORT` in
+  `project.mk`, the one place that port is defined. The package itself assumes no address: with
+  neither, the config is invalid (`app_url: Field required`).
 - Sender (`adapters/http.py`): one `PUT <app_url>/api/snapshots/<source>` as JSON. Any answer but
   a 2xx raises: `SnapshotRejectedError` (the app refused it; the status and its reason) or
   `AppUnreachableError` (no answer, or a 5xx).

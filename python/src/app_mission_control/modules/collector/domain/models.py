@@ -5,7 +5,7 @@ The snapshots it builds are the snapshot contract's (the ``snapshots`` module's 
 
 from typing import Literal
 
-from pydantic import Field, HttpUrl, PositiveInt
+from pydantic import Field, HttpUrl
 
 from app_mission_control.modules.collector.domain.base import (
     Model,
@@ -30,12 +30,18 @@ from app_mission_control.modules.snapshots.ports.models import (
 class CollectorConfig(Model):
     """The collector's config file."""
 
-    app_url: HttpUrl = Field(description="Where the app is: snapshots go to <app_url>/api/...")
-    interval_s: PositiveInt = Field(
-        default=300, description="Seconds between collections under --watch."
+    app_url: HttpUrl = Field(
+        description=(
+            "Where the app is: snapshots go to <app_url>/api/... A file that leaves it out gets "
+            "APP_MISSION_CONTROL_COLLECTOR_APP_URL, which `make collect` sets to the local run."
+        )
     )
     github: GithubConfig = Field(default_factory=GithubConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
+
+    def interval_s(self, source: SourceName) -> int:
+        """Seconds between two collections of ``source`` under --watch: each has its own."""
+        return self.github.interval_s if source == "github" else self.sessions.interval_s
 
 
 # What a source's tool answered, what a source hands back, and what a run reports.

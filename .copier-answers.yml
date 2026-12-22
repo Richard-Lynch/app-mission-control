@@ -12,9 +12,9 @@ interfaces:
 kind: app
 package_name: app_mission_control
 project_name: app-mission-control
-python_example: true
+python_example: false
 python_version: '3.14'
 stacks:
 - python
 - web
-web_example: true
+web_example: false

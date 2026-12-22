@@ -5,16 +5,21 @@
 # APP_MISSION_CONTROL_COLLECTOR_CONFIG) reads another file; `app-mission-control collector config`
 # checks it and prints what the collector read.
 
-# Where the app is: the local run's loopback address. Snapshots go to <app_url>/api/snapshots/...
-app_url = "http://127.0.0.1:8000"
-
-# Seconds between collections under `make collect-watch`.
-interval_s = 300
+# Where the app is: snapshots go to <app_url>/api/snapshots/... Leave it out to send to the local
+# run: `make collect` hands over its address (http://127.0.0.1:<LOCAL_PORT of project.mk>), so the
+# collector and `make local-up` always agree. Name it only to send somewhere else.
+# app_url = "http://127.0.0.1:8642"
 
 # One block per source below: each source's options are its own, and all of them are optional.
+# Under `make collect-watch` each source repeats on its own interval_s, side by side: a slow or
+# failed collection of one never delays the other.
 
 # --- github: what the GitHub source scans, through the host's signed-in `gh` (read-only).
 [github]
+# Seconds between GitHub collections under `make collect-watch`. 900 is the default: a cycle over
+# a busy owner costs a few hundred rate-limit points and minutes, and the hourly budget is shared
+# with everything else that uses `gh` on this host, so this is the slow clock.
+interval_s = 900
 # Every repo of these owners is scanned...
 owners = ["acme"]
 # ...and these repos besides.
@@ -29,6 +34,9 @@ rate_limit_floor = 1000
 # The agent-sessions command line. A name on PATH, or its full path when whatever schedules the
 # collector has a shorter PATH than your shell.
 command = "ccs"
+# Seconds between sessions collections under `make collect-watch`. 60 is the default: the listing
+# is local and cheap, and sessions change by the minute.
+interval_s = 60
 
 # Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.
 # The first rule that matches wins; a session no rule matches is attached by its branch or its

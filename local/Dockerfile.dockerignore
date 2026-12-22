@@ -1,0 +1,3 @@
+# What local/Dockerfile's build may read of the checkout: the built web app and nothing else.
+*
+!web/dist

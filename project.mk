@@ -5,28 +5,52 @@
 # - most targets go inside the `ifeq` below: on the host, the bridge re-runs them in the devcontainer;
 # - a target that must run on the host (it needs your git or gh credentials, or Docker as you) goes
 #   outside it, listed in HOST_TARGETS.
-#
-# HOST_TARGETS += release
-# .PHONY: release
-# release: ## host: tag and push a release: VERSION=v1.2.3
-# 	python3 tools/dev.py dk release tag $(VERSION)
+
+# The local run (design D13): the one definition of its port. `make local-up` publishes the app
+# there, on loopback only, and `make collect` sends to it, so the two always agree. Another port:
+# LOCAL_PORT=9000 in the environment, or on the command line of both (`make local-up
+# LOCAL_PORT=9000`, `make collect LOCAL_PORT=9000`).
+LOCAL_PORT ?= 8642
+LOCAL_URL := http://127.0.0.1:$(LOCAL_PORT)
+LOCAL_COMPOSE := LOCAL_PORT="$(LOCAL_PORT)" docker compose --file local/compose.yaml
+
+# On the host: the port is yours to choose (the bridge passes no such variable into the
+# devcontainer), and the containers are this machine's, not this checkout's: one local run, one
+# volume, whichever checkout starts it. Only the web app's build runs in the devcontainer, where
+# node is.
+HOST_TARGETS += local-up local-down
+.PHONY: local-up local-down
+local-up: ## host: build and start the local run (the API and the built web app, loopback only) and print its URL: [LOCAL_PORT=8642]
+	@python3 tools/dev.py run make web-build
+	@$(LOCAL_COMPOSE) up --build --detach --wait
+	@echo "mission control: $(LOCAL_URL) (send it data with \`make collect\`; stop it with \`make local-down\`)"
+local-down: ## host: stop the local run; its volume, and so the last snapshots, are kept
+	@$(LOCAL_COMPOSE) down
 
 # The collector runs on the host (design section 2): its sources are the host's signed-in `gh` and
 # `ccs`. `uv run` gives it this package at python/uv.lock's versions, in an environment of its own
 # outside the checkout. The devcontainer's environment is /opt/venv inside the container, and no
 # python/.venv is ever made, so the two never touch. --locked fails rather than rewrite uv.lock.
-COLLECTOR_VENV ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/app-mission-control/collector-venv
-COLLECTOR := UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
+# The environment is this checkout's alone (its name ends in a checksum of the checkout's path):
+# the package is installed editable, so two checkouts sharing one would each run the other's code.
+# A config file that names no `app_url` sends to the local run above.
+COLLECTOR_VENV ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/app-mission-control/collector-venv-$(shell printf %s "$(CURDIR)" | cksum | cut -d " " -f 1)
+COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$(LOCAL_URL)" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
 
 HOST_TARGETS += collect collect-watch
 .PHONY: collect collect-watch
 collect: ## host: collect one snapshot per source and send each to the app: [ARGS="--source github"]
 	@$(COLLECTOR) run $(ARGS)
-collect-watch: ## host: the same, repeated every interval_s of the collector's config: [ARGS=...]
+collect-watch: ## host: the same, repeated, each source on the interval_s of its own config section: [ARGS=...]
 	@$(COLLECTOR) run --watch $(ARGS)
 
 ifeq ($(IN_DEVCONTAINER),1)
-# .PHONY: seed
-# seed: ## load example data
-# 	uv --directory python run python -m mypackage.seed
+.PHONY: e2e
+e2e: web-build ## end-to-end: build and start the local run's image, send the example snapshots, check the views' API, the web app and the request guard
+	python3 local/e2e.py
+
+# CI's required `make smoke` check (the python workflow, the template's) builds the production
+# image and probes it. The end-to-end test goes with it: the workflow files are the template's,
+# and this is the hook a project has into them.
+smoke: e2e
 endif

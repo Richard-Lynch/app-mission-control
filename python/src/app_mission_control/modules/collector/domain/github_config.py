@@ -6,7 +6,7 @@ nothing else in ``domain/`` changes.
 
 from typing import Annotated
 
-from pydantic import Field, NonNegativeInt
+from pydantic import Field, NonNegativeInt, PositiveInt
 
 from app_mission_control.modules.collector.domain.base import (
     Model,
@@ -27,6 +27,13 @@ class GithubConfig(Model):
 
     owners: tuple[Owner, ...] = Field(default=(), description="Every repo of these owners.")
     repos: tuple[RepoRef, ...] = Field(default=(), description="These repos, besides the owners'.")
+    interval_s: PositiveInt = Field(
+        default=900,
+        description=(
+            "Seconds between GitHub collections under --watch. A cycle costs rate-limit points "
+            "that everything else using the host's gh sign-in shares, so it is the slow clock."
+        ),
+    )
     rate_limit_floor: NonNegativeInt = Field(
         default=1000,
         description=(

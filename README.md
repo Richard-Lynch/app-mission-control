@@ -10,6 +10,56 @@ Generated from [template-core](https://github.com/Richard-Lynch/template-core):
 
 The design, the contract and the delivery plan: [docs/design/mission-control-v1.md](docs/design/mission-control-v1.md).
 
+## What it is
+
+A dashboard, read mostly on a phone, that answers without opening GitHub or a terminal: which
+workstreams are in flight and how far along, what needs you or is stuck, which agent sessions and
+teams are running and on what, where each milestone is, and which pull requests are green, red or
+waiting. It is read-only: it never changes an issue, a PR or a session.
+
+## Run it
+
+Host needs: docker (with compose), python3, node (for the devcontainer CLI) and `uv`; for real
+data, the `gh` and `ccs` command lines, signed in.
+
+```bash
+make local-up        # build and start it; prints http://127.0.0.1:8642
+make collect         # send it one snapshot per source (GitHub, sessions) from this host
+make collect-watch   # the same, repeated: GitHub every 15 minutes, sessions every minute
+make local-down      # stop it; the last snapshots are kept
+```
+
+| Step | What happens |
+| --- | --- |
+| `make local-up` | Builds the web app, builds the production image with it inside, and starts one container that serves the API and the web app from one address: <http://127.0.0.1:8642>. The first run also builds this checkout's devcontainer, which takes a few minutes. |
+| Configure | Copy [docs/collector.example.toml](docs/collector.example.toml) to `~/.config/app-mission-control/collector.toml` and name the GitHub owners or repos to scan. That file names real repos, so it lives on the host, outside git. See [Collector](#collector-on-the-host). |
+| `make collect` | Runs both collectors once on the host, where `gh` and `ccs` are signed in, and sends what they gather to the app. Reload the page. |
+| `make collect-watch` | Keeps collecting until interrupted, each source on its own interval, and keeps going when a round fails. Nothing is installed to run it permanently: that is a Mac configuration change, tracked separately. |
+| `make local-down` | Stops and removes the container. The snapshots stay in a Docker volume (`app-mission-control-local_snapshots`), so the next `make local-up` shows them again, with their age. |
+
+**The address.** The port is 8642 unless you set `LOCAL_PORT` (in the environment, or
+`make local-up LOCAL_PORT=9000` with the same on `make collect`). It is defined once, in
+`project.mk`, and the collector sends there by default, so the two agree. The local run belongs
+to the machine, not to a checkout: whichever checkout starts it, it is the same container, port
+and volume.
+
+**Loopback only.** The port is published on `127.0.0.1` and nowhere else: nothing off this machine
+can reach it, and there is no login in front of it, so do not publish it more widely. The app also
+answers only to its own origin (`127.0.0.1:8642` and `localhost:8642`): a request with another
+`Host`, or an `Origin` from another site or port, is refused, and no CORS header is ever sent.
+
+**What the app holds, and what it does not.**
+
+| It holds | It never holds |
+| --- | --- |
+| The latest snapshot of each source, and only the latest: a new one replaces the old one whole. No history. | Credentials. The container has no token and no access to GitHub or to the host: the collector on the host does the reading and pushes the result in. |
+| Metadata only: repos, milestones, issues and pull requests (titles, states, labels, links, check and review state), and agent sessions (name, account, state, repo, branch, lineage, times). | Prompt text, replies or transcripts of any session, and host paths: a working directory is sent as its name only. |
+
+`make e2e` checks all of this against the built image with invented data (it runs with
+`make smoke`, which CI requires): every view's API answers, the web app is served, a foreign
+`Host` or `Origin` is refused, the port is loopback only, the container's environment names no
+credential, and the snapshots survive a restart.
+
 ## How it fits together
 
 A collector on the host builds one snapshot per source (GitHub through `gh`, agent sessions through
@@ -26,8 +76,11 @@ The contract is code: the pydantic models of those two modules, with one invente
 snapshot source and per read endpoint in [contract/examples/](contract/PURPOSE.md) that the python
 and the web tests both read. Every request passes the request guard
 (`python/src/app_mission_control/guard.py`): the app answers only to the hosts in
-`APP_MISSION_CONTROL_ALLOWED_HOSTS` (default: `127.0.0.1` and `localhost`), refuses a foreign
-`Origin`, takes writes as JSON only, and never sends a CORS header.
+`APP_MISSION_CONTROL_ALLOWED_HOSTS` (default: `127.0.0.1` and `localhost` on any port, for the dev
+servers; the local run pins its own port), refuses a foreign `Origin`, takes writes as JSON only,
+and never sends a CORS header. The local run is `local/` ([local/PURPOSE.md](local/PURPOSE.md)):
+the production image of `python/Dockerfile` with the built web app added, which the app serves
+itself from `APP_MISSION_CONTROL_WEB_DIR`.
 
 ## Collector (on the host)
 
@@ -37,25 +90,46 @@ only `uv`, which every template-core repo already needs:
 ```bash
 make collect ARGS=--help   # what it takes; the first run builds its environment
 make collect               # one snapshot per source, sent to the app
-make collect-watch         # the same, every interval_s of the config
+make collect-watch         # the same, repeated, each source on its own interval
+make collect ARGS="--source sessions"   # one source only
 ```
 
-Underneath, that is one command, run from the checkout's root:
+Underneath, that is one command, run from the checkout's root (`project.mk` has it exactly):
 
 ```bash
-UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/app-mission-control/collector-venv" \
+APP_MISSION_CONTROL_COLLECTOR_APP_URL=http://127.0.0.1:8642 \
+UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/app-mission-control/collector-venv-<checkout>" \
   uv run --project python --locked --no-dev app-mission-control collector run --help
 ```
 
 It installs this package at `python/uv.lock`'s versions into an environment of its own, outside the
 checkout, so the devcontainer's environment (`/opt/venv`, inside the container) is never touched
-and no `python/.venv` appears; `--locked` fails rather than rewrite `uv.lock`.
+and no `python/.venv` appears; `--locked` fails rather than rewrite `uv.lock`. The environment is
+one per checkout (its name ends in a checksum of the checkout's path), so two checkouts or
+worktrees never run each other's code.
 
-Its config is a TOML file on the host, outside git, because it names real owners and repos:
+**Config.** A TOML file on the host, outside git, because it names real owners and repos:
 `~/.config/app-mission-control/collector.toml` (or `APP_MISSION_CONTROL_COLLECTOR_CONFIG`, or
-`--config`). Copy [docs/collector.example.toml](docs/collector.example.toml), an invented one, and
-check yours with `uv run ... app-mission-control collector config`. A missing or invalid file is an
-error that names the file.
+`make collect ARGS="--config <file>"`). Copy [docs/collector.example.toml](docs/collector.example.toml),
+an invented one; every key is optional. A missing or invalid file is an error that names the file
+and every problem in it.
+
+| Key | What it sets | Default |
+| --- | --- | --- |
+| `app_url` | where snapshots are sent | the local run (`make collect` hands over `http://127.0.0.1:<LOCAL_PORT>`) |
+| `[github] owners`, `repos` | every repo of these owners, and these repos besides | none: the GitHub source then fails, saying so |
+| `[github] interval_s` | seconds between GitHub collections under `make collect-watch` | 900 |
+| `[github] rate_limit_floor` | rate-limit points left alone for everything else that uses `gh` | 1000 |
+| `[sessions] command` | the agent-sessions command line | `ccs` |
+| `[sessions] interval_s` | seconds between sessions collections under `make collect-watch` | 60 |
+| `[[sessions.attach]]` | rules that attach a session to an epic by name, repo, account or branch | none |
+
+**Intervals.** Under `make collect-watch` the two sources run side by side, each on its own clock,
+and print one line of JSON per collection. GitHub's is the slow one: a collection over a busy owner
+costs a few hundred of the 5,000 rate-limit points an hour that everything using `gh` on the host
+shares, and takes minutes. A slow or failed collection of one source never delays the other, and
+the watch keeps going whatever a round reports. The app marks a source stale when its snapshot is
+older than 15 minutes, 30 for GitHub.
 
 `make collect` exits 1 when a source failed. What each source does, one entry per source:
 
@@ -96,7 +170,8 @@ make clean      # remove all this checkout made in Docker (`make down` keeps the
 make serve      # dev server (REST /api, OpenAPI /docs, MCP /mcp); `make urls` prints its address
 make module NAME=notes  # add a module: its interfaces, tests and MODULE.md, registered
 make deps       # each module's declared and actual dependencies (`make deps-sync` updates them)
-make smoke      # build the prod image and probe it
+make smoke      # build the prod image and probe it, then the end-to-end test (`make e2e`)
+make e2e        # the local run's image, end to end, with the invented example snapshots
 make web-test   # the web app's tests (its dev server runs whenever the devcontainer does)
 make urls       # host addresses of the dev servers (ports are Docker-assigned per checkout)
 ```

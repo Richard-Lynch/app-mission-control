@@ -3,9 +3,10 @@
 It runs on the host, where the sources' tools are signed in: ``make collect`` (``project.mk``).
 """
 
-import time
+import asyncio
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn, Protocol
 
 import typer
 
@@ -17,6 +18,7 @@ from app_mission_control.modules.collector.ports.outbound import (
     ConfigError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
+    SOURCES,
     SourceName,
 )
 
@@ -30,7 +32,14 @@ ConfigOption = Annotated[
 ]
 
 
-def build_cli(use_cases: CollectorUseCases) -> typer.Typer:
+class Sleep(Protocol):
+    """How a watch waits between two cycles: ``asyncio.sleep``, or a test's own."""
+
+    async def __call__(self, seconds: float, /) -> None:
+        """Wait ``seconds``."""
+
+
+def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typer.Typer:
     """Create the commands, delegating every call to ``use_cases``."""
     cli = typer.Typer(no_args_is_help=True)
 
@@ -54,29 +63,70 @@ def build_cli(use_cases: CollectorUseCases) -> typer.Typer:
             ),
         ] = None,
         watch: Annotated[
-            bool, typer.Option(help="Repeat, every interval_s seconds of the config.")
+            bool,
+            typer.Option(
+                help="Repeat: each source every interval_s seconds of its own config section."
+            ),
         ] = False,
     ) -> None:
         """Collect one snapshot per source and send each to the app; print what happened (JSON).
 
-        Exits 1 when a source failed or the app refused a snapshot. With --watch it reports each
-        cycle on its own line and keeps going whatever happens, until interrupted.
+        Exits 1 when a source failed or the app refused a snapshot. With --watch each source
+        repeats on its own interval (`[github] interval_s`, `[sessions] interval_s`), side by
+        side: a cycle is one line naming its source, and a slow or failed one never delays the
+        other. It keeps going whatever a cycle reports, until interrupted.
         """
         try:
-            interval_s = run_command(use_cases.config(config)).interval_s
-            while True:
-                report = run_command(use_cases.run(config, source))
-                typer.echo(report.model_dump_json())
-                if not watch:
-                    raise typer.Exit(0 if report.ok else 1)
-                time.sleep(interval_s)
+            if watch:
+                run_command(_watch(use_cases, sleep, config, source or SOURCES))
+                return
+            report = run_command(use_cases.run(config, source))
         except ConfigError as error:
             _usage(error)
+        typer.echo(report.model_dump_json())
+        raise typer.Exit(0 if report.ok else 1)
 
     return cli
 
 
-def _usage(error: ConfigError) -> None:
+async def _watch(
+    use_cases: CollectorUseCases,
+    sleep: Sleep,
+    config: Path | None,
+    sources: Sequence[SourceName],
+) -> None:
+    """Every chosen source on a clock of its own, so a slow one never delays another.
+
+    Raises:
+        ConfigError: The config file is missing or invalid at the start: nothing is watched.
+    """
+    settings = await use_cases.config(config)
+    async with asyncio.TaskGroup() as clocks:
+        for source in sources:
+            clocks.create_task(
+                _watch_source(use_cases, sleep, config, source, settings.interval_s(source))
+            )
+
+
+async def _watch_source(
+    use_cases: CollectorUseCases,
+    sleep: Sleep,
+    config: Path | None,
+    source: SourceName,
+    interval_s: int,
+) -> None:
+    """One source's clock: collect, report on a line, wait its interval, until interrupted."""
+    while True:
+        try:
+            report = await use_cases.run(config, [source])
+        except ConfigError as error:  # the file broke under the watch: say so and keep going
+            typer.echo(str(error), err=True)
+        else:
+            typer.echo(report.model_dump_json())
+        await sleep(interval_s)
+
+
+def _usage(error: ConfigError) -> NoReturn:
     """Say what is wrong with the config file and exit 2."""
     typer.echo(str(error), err=True)
     raise typer.Exit(2) from error

@@ -35,7 +35,10 @@ def build_module(
     """Build the module over the latest ``snapshots`` (``registry.py`` calls this)."""
     settings = settings if settings is not None else WorkstreamsSettings()
     service = WorkstreamsService(
-        snapshots=snapshots, clock=SystemClock(), stale_after_s=settings.stale_after_s
+        snapshots=snapshots,
+        clock=SystemClock(),
+        stale_after_s=settings.stale_after_s,
+        github_stale_after_s=settings.github_stale_after_s,
     )
     return Module(
         name=NAME,
