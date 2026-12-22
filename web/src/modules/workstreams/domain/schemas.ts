@@ -1,10 +1,10 @@
 // The workstreams module's data (domain): zod schemas, the one source of each type. Framework-free:
 // it imports zod and nothing else (eslint.base.js).
 //
-// The contract is the python half's models (modules/workstreams/domain/models.py, design section 5)
-// and the examples in contract/examples/, which schemas.test.ts parses with these schemas. This is
-// the scaffolding: freshness and the overview's counts are exact; the web stream adds the shapes of
-// the lists below and of the other four endpoints here.
+// The contract is the python half's models (modules/workstreams/domain/models.py and the snapshot
+// models they build on, design sections 4 and 5) and the examples in contract/examples/, which
+// schemas.test.ts parses with these schemas. Every object is strict, as the models forbid unknown
+// fields: a shape that drifts fails here, loudly, instead of rendering half a page.
 import { z } from 'zod';
 
 /**
@@ -13,11 +13,24 @@ import { z } from 'zod';
  */
 export const Timestamp = z.iso.datetime({ precision: 0 });
 
+const count = z.int().nonnegative();
+const text = z.string().min(1);
+
+/** A repo: `owner/name`. */
+export const RepoRef = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
+/** An issue or a PR: `owner/name#number`. */
+export const ItemRef = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*$/);
+/** Design D12: the only URLs the app renders as links. */
+export const GithubUrl = z
+  .string()
+  .max(2048)
+  .regex(/^https:\/\/github\.com\/\S*$/);
+
 export const SnapshotError = z.strictObject({ target: z.string(), message: z.string() });
 
 export const SourceFreshness = z.strictObject({
   collected_at: Timestamp,
-  age_s: z.int().nonnegative(),
+  age_s: count,
   stale: z.boolean(),
   complete: z.boolean(),
   errors: z.array(SnapshotError),
@@ -31,22 +44,237 @@ export const Freshness = z.strictObject({
 });
 export type Freshness = z.infer<typeof Freshness>;
 
+export const SOURCES = ['github', 'sessions'] as const;
+export type SourceName = (typeof SOURCES)[number];
+
+// Attention items.
+
+export const AttentionRule = z.enum([
+  'stale-source',
+  'partial-source',
+  'pr-failing',
+  'pr-ready',
+  'session-waiting',
+  'session-failed',
+  'issue-ready',
+  'issue-orphan',
+]);
+export type AttentionRule = z.infer<typeof AttentionRule>;
+
+export const Severity = z.enum(['act', 'watch']);
+export type Severity = z.infer<typeof Severity>;
+
+export const AttentionItem = z.strictObject({
+  rule: AttentionRule,
+  severity: Severity,
+  title: z.string(),
+  /** An issue or PR ref, `session:<session_id>` or `source:<name>`. */
+  ref: z
+    .string()
+    .regex(
+      /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+|source:(?:github|sessions))$/,
+    ),
+  url: GithubUrl.nullable(),
+  workstream: ItemRef.nullable(),
+});
+export type AttentionItem = z.infer<typeof AttentionItem>;
+
+// The overview, A1.
+
+export const Card = z.strictObject({
+  id: ItemRef,
+  title: z.string(),
+  url: GithubUrl,
+  repo: RepoRef,
+  progress: z.strictObject({ total: count, completed: count }),
+  open_pulls: count,
+  failing_pulls: count,
+  sessions: z.strictObject({ busy: count, idle: count, ended: count }),
+  ready: count,
+  blocked: count,
+  last_activity_at: Timestamp,
+  attention: z.strictObject({ act: count, watch: count }),
+});
+export type Card = z.infer<typeof Card>;
+
 export const Counts = z.strictObject({
-  workstreams: z.int().nonnegative(),
-  open_issues: z.int().nonnegative(),
-  open_pulls: z.int().nonnegative(),
-  live_sessions: z.int().nonnegative(),
-  attention_act: z.int().nonnegative(),
-  attention_watch: z.int().nonnegative(),
+  workstreams: count,
+  open_issues: count,
+  open_pulls: count,
+  live_sessions: count,
+  attention_act: count,
+  attention_watch: count,
 });
 export type Counts = z.infer<typeof Counts>;
+
+/** What one repo has in no workstream; `repo` is null for live sessions with no repo (G8). */
+export const Unattached = z.strictObject({
+  repo: RepoRef.nullable(),
+  open_issues: count,
+  open_pulls: count,
+  live_sessions: count,
+});
+export type Unattached = z.infer<typeof Unattached>;
 
 /** A1, GET /api/workstreams/overview: the python half's `OverviewResponse`. */
 export const Overview = z.strictObject({
   freshness: Freshness,
   counts: Counts,
-  attention: z.array(z.unknown()),
-  workstreams: z.array(z.unknown()),
-  unattached: z.array(z.unknown()),
+  attention: z.array(AttentionItem),
+  workstreams: z.array(Card),
+  unattached: z.array(Unattached),
 });
 export type Overview = z.infer<typeof Overview>;
+
+// One workstream, A2.
+
+export const IssueState = z.enum(['open', 'closed']);
+
+export const Blocker = z.strictObject({ ref: ItemRef, open: z.boolean() });
+export type Blocker = z.infer<typeof Blocker>;
+
+const issueFields = {
+  ref: ItemRef,
+  title: z.string(),
+  state: IssueState,
+  state_reason: z.enum(['completed', 'not_planned', 'duplicate', 'reopened']).nullable(),
+  url: GithubUrl,
+  labels: z.array(z.string()),
+  milestone: z
+    .strictObject({ repo: RepoRef, number: z.int().positive(), title: z.string() })
+    .nullable(),
+  blocked_by: z.array(Blocker),
+  /** The PRs that close it (refs). */
+  pulls: z.array(ItemRef),
+  /** Ids of the sessions on the head branch of a PR that closes it. */
+  sessions: z.array(text),
+};
+export type IssueNode = z.infer<z.ZodObject<typeof issueFields>> & { children: IssueNode[] };
+/** An issue in a workstream's tree, with its sub-issues in issue-number order. */
+export const IssueNode: z.ZodType<IssueNode> = z.strictObject({
+  ...issueFields,
+  get children() {
+    return z.array(IssueNode);
+  },
+});
+
+export const ChecksState = z.enum(['passing', 'failing', 'pending', 'none']);
+export type ChecksState = z.infer<typeof ChecksState>;
+export const ReviewDecision = z.enum(['approved', 'changes_requested', 'review_required']);
+export type ReviewDecision = z.infer<typeof ReviewDecision>;
+
+/** A PR (section 4.1), placed in its workstream. */
+export const Pull = z.strictObject({
+  ref: ItemRef,
+  title: z.string(),
+  state: z.enum(['open', 'merged', 'closed']),
+  draft: z.boolean(),
+  url: GithubUrl,
+  head_ref: text,
+  base_ref: text,
+  author: text,
+  closes: z.array(ItemRef),
+  review_decision: ReviewDecision.nullable(),
+  checks: z.strictObject({ state: ChecksState, failing: z.array(text) }),
+  merge_state: z.enum([
+    'clean',
+    'blocked',
+    'behind',
+    'dirty',
+    'unstable',
+    'has_hooks',
+    'draft',
+    'unknown',
+  ]),
+  created_at: Timestamp,
+  updated_at: Timestamp,
+  merged_at: Timestamp.nullable(),
+  workstream: ItemRef.nullable(),
+  sessions: z.array(text),
+});
+export type Pull = z.infer<typeof Pull>;
+
+export const SessionState = z.enum(['busy', 'idle', 'stopped', 'failed', 'dead']);
+export type SessionState = z.infer<typeof SessionState>;
+
+const sessionFields = {
+  session_id: text,
+  name: text.nullable(),
+  account: text,
+  kind: z.enum(['background', 'interactive', 'transcript', 'record']),
+  state: SessionState,
+  backend: z.enum(['bg', 'tmux', 'ext']).nullable(),
+  repo: RepoRef.nullable(),
+  /** The working directory's name, never a path. */
+  repo_dir: z
+    .string()
+    .regex(/^[^/\\]+$/)
+    .refine((name) => name !== '.' && name !== '..'),
+  branch: text.nullable(),
+  worktree: z.boolean(),
+  parent_session_id: text.nullable(),
+  remote_control: z.enum(['ok', 'down', 'none']),
+  /** Null when the approvals could not be read: unknown, never zero. */
+  pending_approvals: count.nullable(),
+  waiting: z.boolean(),
+  started_at: Timestamp,
+  last_agent_at: Timestamp.nullable(),
+  last_user_at: Timestamp.nullable(),
+  ended_at: Timestamp.nullable(),
+  last_activity_at: Timestamp,
+  workstream: ItemRef.nullable(),
+  attach_reason: z.enum(['explicit', 'branch', 'lineage']).nullable(),
+};
+/** A session (section 4.2 without `attached_to`), placed in its workstream (D6). */
+export const Session = z.strictObject(sessionFields);
+export type Session = z.infer<typeof Session>;
+
+export type SessionNode = Session & { children: SessionNode[] };
+/** A session and the sessions it started, by `started_at`. */
+export const SessionNode: z.ZodType<SessionNode> = z.strictObject({
+  ...sessionFields,
+  get children() {
+    return z.array(SessionNode);
+  },
+});
+
+/** A milestone (section 4.1) and the workstreams with an issue in it. */
+export const Milestone = z.strictObject({
+  repo: RepoRef,
+  number: z.int().positive(),
+  title: z.string(),
+  state: IssueState,
+  due_on: Timestamp.nullable(),
+  open_issues: count,
+  closed_issues: count,
+  url: GithubUrl,
+  workstreams: z.array(ItemRef),
+});
+export type Milestone = z.infer<typeof Milestone>;
+
+/** A2, GET /api/workstreams/items/{owner}/{repo}/{number}: `WorkstreamResponse`. */
+export const Workstream = z.strictObject({
+  freshness: Freshness,
+  workstream: Card,
+  tree: IssueNode,
+  pulls: z.array(Pull),
+  sessions: z.array(Session),
+  milestones: z.array(Milestone),
+  attention: z.array(AttentionItem),
+});
+export type Workstream = z.infer<typeof Workstream>;
+
+/** A3, GET /api/workstreams/sessions: `SessionsResponse`, a forest by lineage. */
+export const Sessions = z.strictObject({ freshness: Freshness, teams: z.array(SessionNode) });
+export type Sessions = z.infer<typeof Sessions>;
+
+/** A4, GET /api/workstreams/milestones: `MilestonesResponse`. */
+export const Milestones = z.strictObject({
+  freshness: Freshness,
+  milestones: z.array(Milestone),
+});
+export type Milestones = z.infer<typeof Milestones>;
+
+/** A5, GET /api/workstreams/pulls: `PullsResponse`. */
+export const Pulls = z.strictObject({ freshness: Freshness, pulls: z.array(Pull) });
+export type Pulls = z.infer<typeof Pulls>;

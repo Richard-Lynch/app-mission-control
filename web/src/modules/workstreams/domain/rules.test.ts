@@ -1,0 +1,231 @@
+import { describe, expect, test } from 'vitest';
+
+import pullsExample from '../../../../../contract/examples/read-pulls.json';
+import sessionsExample from '../../../../../contract/examples/read-sessions.json';
+import workstreamExample from '../../../../../contract/examples/read-workstream.json';
+import {
+  SESSION_FILTERS,
+  answeredAt,
+  countMatches,
+  doubts,
+  emptyText,
+  filterTeams,
+  flattenIssues,
+  flattenTeams,
+  formatDate,
+  formatDuration,
+  groupPulls,
+  healthOf,
+  isLive,
+  isSessionFilter,
+  plural,
+  pullGroup,
+  refFromPath,
+  refPath,
+  secondsSince,
+  unhealthy,
+} from './rules.ts';
+import { nth } from '../test/fakeWorkstreamsApi.ts';
+import type { Pull, SourceFreshness } from './schemas.ts';
+import { Pulls, SessionState, Sessions, Workstream } from './schemas.ts';
+
+const current: SourceFreshness = {
+  collected_at: '2026-01-01T12:00:00Z',
+  age_s: 60,
+  stale: false,
+  complete: true,
+  errors: [],
+};
+const partial = { ...current, complete: false };
+const stale = { ...current, stale: true };
+
+describe('health', () => {
+  test('never, stale, partial, current', () => {
+    expect(healthOf(null)).toBe('never');
+    expect(healthOf(stale)).toBe('stale');
+    expect(healthOf(partial)).toBe('partial');
+    expect(healthOf(current)).toBe('current');
+  });
+
+  test('stale outranks partial', () => {
+    expect(healthOf({ ...stale, complete: false })).toBe('stale');
+  });
+
+  test('only the sources that are not current are unhealthy', () => {
+    expect(unhealthy({ github: current, sessions: current })).toEqual([]);
+    expect(unhealthy({ github: stale, sessions: null })).toEqual([
+      { source: 'github', health: 'stale' },
+      { source: 'sessions', health: 'never' },
+    ]);
+    expect(unhealthy({ github: current, sessions: partial }, ['github'])).toEqual([]);
+  });
+
+  test('doubts are said in words', () => {
+    expect(doubts({ github: partial, sessions: null }, ['github', 'sessions'])).toEqual([
+      'GitHub data is partial',
+      'Sessions has never reported',
+    ]);
+  });
+
+  test('an empty list is only called empty when its sources are current', () => {
+    expect(emptyText('None.', { github: current, sessions: null }, ['github'])).toBe('None.');
+    expect(emptyText('None.', { github: stale, sessions: null }, ['github', 'sessions'])).toBe(
+      'None. But GitHub data is stale and Sessions has never reported, so this may not be all.',
+    );
+  });
+});
+
+describe('time', () => {
+  test("the app's clock when it answered is collected_at plus age_s", () => {
+    const noon = Date.parse('2026-01-01T12:01:00Z');
+    expect(answeredAt({ github: current, sessions: null })).toBe(noon);
+    expect(answeredAt({ github: null, sessions: { ...current, age_s: 0 } })).toBe(noon - 60_000);
+    expect(answeredAt({ github: null, sessions: null })).toBeNull();
+  });
+
+  test('seconds since a timestamp never go below zero', () => {
+    const at = '2026-01-01T12:00:00Z';
+    expect(secondsSince(at, Date.parse(at) + 90_500)).toBe(90);
+    expect(secondsSince(at, Date.parse(at) - 5000)).toBe(0);
+  });
+
+  test.each([
+    [0, '0 s'],
+    [59, '59 s'],
+    [60, '1 min'],
+    [3599, '59 min'],
+    [3600, '1 h'],
+    [86_399, '23 h'],
+    [86_400, '1 d'],
+    [86_400 * 12, '12 d'],
+  ])('%d seconds reads as %s', (seconds, text) => {
+    expect(formatDuration(seconds)).toBe(text);
+  });
+
+  test('a date is the UTC day', () => {
+    expect(formatDate('2026-02-01T00:00:00Z')).toBe('2026-02-01');
+  });
+});
+
+test('plural', () => {
+  expect(plural(1, 'issue')).toBe('1 issue');
+  expect(plural(0, 'issue')).toBe('0 issues');
+  expect(plural(2, 'branch', 'branches')).toBe('2 branches');
+});
+
+describe('sessions', () => {
+  const { teams } = Sessions.parse(sessionsExample);
+
+  test('live is busy or idle', () => {
+    expect(SessionState.options.filter(isLive)).toEqual(['busy', 'idle']);
+  });
+
+  test('a filter is one of the known words', () => {
+    expect(SESSION_FILTERS.every(isSessionFilter)).toBe(true);
+    expect(isSessionFilter('sleeping')).toBe(false);
+  });
+
+  test('the forest flattens parents first', () => {
+    expect(flattenTeams(teams).map((session) => session.name)).toEqual([
+      'survey-fuel-lines',
+      'guidance-lead',
+      'guidance-tests',
+      null,
+    ]);
+  });
+
+  test.each([
+    ['all', 4],
+    ['live', 3],
+    ['busy', 1],
+    ['idle', 2],
+    ['ended', 1],
+    ['failed', 1],
+  ] as const)('the %s filter matches %d', (filter, matches) => {
+    expect(countMatches(filterTeams(teams, filter, null))).toBe(matches);
+  });
+
+  test('a dead session is among the failed', () => {
+    const dead = teams.map((session) =>
+      session.state === 'failed' ? { ...session, state: 'dead' as const } : session,
+    );
+    expect(countMatches(filterTeams(dead, 'failed', null))).toBe(1);
+  });
+
+  test('a matching child keeps its parent, marked as outside the filters', () => {
+    const shown = filterTeams(teams, 'idle', 'a1');
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ matches: false, session: { name: 'guidance-lead' } });
+    expect(shown[0]?.children[0]).toMatchObject({
+      matches: true,
+      session: { name: 'guidance-tests' },
+    });
+    expect(countMatches(shown)).toBe(1);
+  });
+
+  test('the account filter', () => {
+    expect(countMatches(filterTeams(teams, 'all', 'a2'))).toBe(2);
+    expect(filterTeams(teams, 'all', 'nobody')).toEqual([]);
+  });
+});
+
+test('issues flatten with the epic first', () => {
+  const { tree } = Workstream.parse(workstreamExample);
+  expect(flattenIssues(tree).map((issue) => issue.ref)).toEqual([
+    'acme/rocket#1',
+    'acme/rocket#2',
+    'acme/rocket#3',
+    'acme/rocket#4',
+    'acme/launchpad#8',
+  ]);
+});
+
+describe('pull request groups', () => {
+  const { pulls } = Pulls.parse(pullsExample);
+  const [failing, ready, merged] = [nth(pulls, 0), nth(pulls, 1), nth(pulls, 2)];
+  const open: Pull = {
+    ...ready,
+    review_decision: null,
+    merge_state: 'blocked',
+    checks: { state: 'passing', failing: [] },
+  };
+
+  test('the examples: one failing, one ready, one merged', () => {
+    expect(pulls.map(pullGroup)).toEqual(['failing', 'ready', 'done']);
+    expect(groupPulls(pulls)).toEqual([
+      { group: 'failing', pulls: [failing] },
+      { group: 'ready', pulls: [ready] },
+      { group: 'done', pulls: [merged] },
+    ]);
+  });
+
+  test.each<[string, Partial<Pull>, string]>([
+    [
+      'a draft with failing checks',
+      { draft: true, checks: { state: 'failing', failing: ['x'] } },
+      'failing',
+    ],
+    ['changes requested', { review_decision: 'changes_requested' }, 'changes'],
+    ['a draft', { draft: true, merge_state: 'draft' }, 'draft'],
+    ['clean', { merge_state: 'clean' }, 'ready'],
+    ['review required', { review_decision: 'review_required' }, 'review'],
+    ['checks running', { checks: { state: 'pending', failing: [] } }, 'pending'],
+    ['nothing more to say', {}, 'open'],
+    ['closed without merging', { state: 'closed' }, 'done'],
+  ])('%s', (_, change, group) => {
+    expect(pullGroup({ ...open, ...change })).toBe(group);
+  });
+
+  test('no pulls, no groups', () => {
+    expect(groupPulls([])).toEqual([]);
+  });
+});
+
+test('a workstream id and its path', () => {
+  expect(refPath('acme/rocket#1')).toBe('acme/rocket/1');
+  expect(refFromPath('acme/rocket/1')).toBe('acme/rocket#1');
+  expect(refFromPath('acme.co/rocket_2/120')).toBe('acme.co/rocket_2#120');
+  for (const wrong of ['acme/rocket', 'acme/rocket/0', 'acme/rocket/x', 'a/b/c/1', '']) {
+    expect(refFromPath(wrong), wrong).toBeNull();
+  }
+});
