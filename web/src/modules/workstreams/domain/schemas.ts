@@ -7,8 +7,11 @@
 // the lists below and of the other four endpoints here.
 import { z } from 'zod';
 
-/** RFC 3339 in UTC to the second: `2026-01-01T12:00:00Z`. */
-export const Timestamp = z.iso.datetime();
+/**
+ * RFC 3339 in UTC to the second: `2026-01-01T12:00:00Z`. As strict as the contract's `Timestamp`:
+ * no offset, and (precision 0) no fraction of a second.
+ */
+export const Timestamp = z.iso.datetime({ precision: 0 });
 
 export const SnapshotError = z.strictObject({ target: z.string(), message: z.string() });
 

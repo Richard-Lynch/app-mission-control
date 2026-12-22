@@ -21,7 +21,9 @@ TIMESTAMP: TypeAdapter[datetime] = TypeAdapter(Timestamp)
 type Path = tuple[str | int, ...]
 
 ISSUE: Path = ("data", "issues", 0)
-PULL: Path = ("data", "pulls", 0)
+CLOSED_ISSUE: Path = ("data", "issues", 3)
+PULL: Path = ("data", "pulls", 0)  # open, with a failing check
+MERGED_PULL: Path = ("data", "pulls", 2)
 MILESTONE: Path = ("data", "milestones", 0)
 REPO: Path = ("data", "repos", 0)
 LIVE: Path = ("data", "sessions", 0)  # a busy session
@@ -131,6 +133,20 @@ GITHUB_VIOLATIONS: list[tuple[Path, object]] = [
     ((*PULL, "merge_state"), "mergeable"),
     ((*PULL, "merge_state"), None),
     ((*PULL, "merged_at"), "2026-01-01T12:00:00+00:00"),
+    # what the design states of one field against another
+    ((*ISSUE, "closed_at"), "2026-01-01T12:00:00Z"),  # open, so not closed
+    ((*CLOSED_ISSUE, "closed_at"), None),
+    ((*PULL, "checks", "failing"), []),  # failing, so a check is named
+    ((*PULL, "checks"), {"state": "passing", "failing": ["lint"]}),
+    ((*PULL, "checks"), {"state": "pending", "failing": ["lint"]}),
+    ((*PULL, "checks"), {"state": "none", "failing": ["lint"]}),
+    ((*PULL, "merged_at"), "2026-01-01T12:00:00Z"),  # open, so not merged
+    ((*MERGED_PULL, "merged_at"), None),
+    ((*MERGED_PULL, "state"), "closed"),  # closed without merging has no merged_at
+    # an empty string is never a value
+    ((*ISSUE, "labels"), [""]),
+    ((*ISSUE, "assignees"), [""]),
+    ((*PULL, "checks", "failing"), [""]),
 ]
 
 SESSIONS_VIOLATIONS: list[tuple[Path, object]] = [
@@ -140,6 +156,9 @@ SESSIONS_VIOLATIONS: list[tuple[Path, object]] = [
     (("data", "accounts", 0, "name"), ""),
     (("data", "transcripts"), []),
     ((*LIVE, "session_id"), ""),
+    ((*LIVE, "name"), ""),
+    ((*LIVE, "branch"), ""),
+    ((*LIVE, "parent_session_id"), ""),
     ((*LIVE, "session_id"), None),
     ((*LIVE, "account"), None),
     ((*LIVE, "kind"), "daemon"),
@@ -254,6 +273,10 @@ def test_a_timestamp_is_ascii_digits(value: str) -> None:
     assert TIMESTAMP_PATTERN.fullmatch(value) is None
     with pytest.raises(ValidationError):
         TIMESTAMP.validate_python(value)
+
+
+def test_a_pr_closed_without_merging_has_no_merged_at() -> None:
+    SNAPSHOT.validate_python(changed(example("snapshot-github"), (*PULL, "state"), "closed"))
 
 
 def test_a_repo_dir_names_a_directory() -> None:

@@ -127,7 +127,12 @@ GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unsta
 `draft` or `unknown`; it is what says a PR can merge now, whatever the review rules are.
 `blocked_by` lists refs; a blocker outside the snapshot counts as open. A PR's `author` is a login
 and never empty: when GitHub reports no author (the account was deleted), the collector sends the
-placeholder `ghost`, the name GitHub itself shows for it. Issues:
+placeholder `ghost`, the name GitHub itself shows for it. The models hold a snapshot to what one
+field says of another, and reject it otherwise: `closed_at` is set exactly when an issue is `closed`,
+`merged_at` exactly when a PR is `merged`, and `checks.failing` is non-empty exactly when
+`checks.state` is `failing`. A value that is absent is null, never an empty string: a label, an
+assignee, a check's name, and in section 4.2 a session's `name`, `branch` and `parent_session_id`,
+are non-empty when given. Issues:
 every open issue, and closed ones that are a descendant of an open workstream's epic or closed in the last 14 days.
 PRs: every open one, and those merged or closed in the last 14 days.
 

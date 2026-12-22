@@ -141,16 +141,23 @@ class GithubIssue(Contract):
     state: Literal["open", "closed"]
     state_reason: Literal["completed", "not_planned", "duplicate", "reopened"] | None
     url: GithubUrl
-    labels: list[str]
+    labels: list[Text]
     milestone: PositiveInt | None = Field(description="A milestone number in the issue's repo.")
-    assignees: list[str]
+    assignees: list[Text]
     parent: ItemRef | None
     sub_issues_total: NonNegativeInt = Field(description="Direct children (D5).")
     sub_issues_completed: NonNegativeInt = Field(description="Direct children that are closed.")
     blocked_by: list[ItemRef] = Field(description="A blocker outside the snapshot counts as open.")
     created_at: Timestamp
     updated_at: Timestamp
-    closed_at: Timestamp | None
+    closed_at: Timestamp | None = Field(description="Set exactly when the issue is closed.")
+
+    @model_validator(mode="after")
+    def _closed_at_exactly_when_closed(self) -> Self:
+        if (self.state == "closed") != (self.closed_at is not None):
+            msg = "closed_at must be set when the issue is closed and null otherwise"
+            raise ValueError(msg)
+        return self
 
 
 class PullChecks(Contract):
@@ -160,7 +167,16 @@ class PullChecks(Contract):
             "cancelled or skipped check alone is not a failure."
         )
     )
-    failing: list[str] = Field(description="The names of the failing checks.")
+    failing: list[Text] = Field(
+        description="The names of the failing checks: empty unless the state is failing."
+    )
+
+    @model_validator(mode="after")
+    def _failing_named_exactly_when_failing(self) -> Self:
+        if (self.state == "failing") != bool(self.failing):
+            msg = "failing must name a check when the state is failing and be empty otherwise"
+            raise ValueError(msg)
+        return self
 
 
 class GithubPull(Contract):
@@ -180,7 +196,14 @@ class GithubPull(Contract):
     ] = Field(description="GitHub's merge state, lower-cased: clean means it can merge now.")
     created_at: Timestamp
     updated_at: Timestamp
-    merged_at: Timestamp | None
+    merged_at: Timestamp | None = Field(description="Set exactly when the PR is merged.")
+
+    @model_validator(mode="after")
+    def _merged_at_exactly_when_merged(self) -> Self:
+        if (self.state == "merged") != (self.merged_at is not None):
+            msg = "merged_at must be set when the PR is merged and null otherwise"
+            raise ValueError(msg)
+        return self
 
 
 class GithubData(Contract):
@@ -206,7 +229,7 @@ class SessionFields(Contract):
     """The section 4.2 fields every view of a session carries (all but ``attached_to``)."""
 
     session_id: Text
-    name: str | None = Field(description="Null for an unnamed session.")
+    name: Text | None = Field(description="Null for an unnamed session, never empty.")
     account: Text
     kind: Literal["background", "interactive", "transcript", "record"]
     state: SessionState = Field(description="Live means busy or idle.")
@@ -220,9 +243,9 @@ class SessionFields(Contract):
     repo_dir: Annotated[str, Field(min_length=1, pattern=DIRECTORY_NAME_PATTERN)] = Field(
         description="The working directory's name, never a path (nor . or ..)."
     )
-    branch: str | None = Field(description="Null as for repo, or when the head is detached.")
+    branch: Text | None = Field(description="Null as for repo, or when the head is detached.")
     worktree: bool
-    parent_session_id: str | None = Field(description="Crew lineage; null for a root.")
+    parent_session_id: Text | None = Field(description="Crew lineage; null for a root.")
     remote_control: Literal["ok", "down", "none"]
     pending_approvals: NonNegativeInt | None = Field(
         description="Open crew approvals for the session; null when they cannot be read."
