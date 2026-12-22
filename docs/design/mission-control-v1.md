@@ -125,7 +125,9 @@ cancelled or skipped check alone is not a failure), and `failing` names those ch
 `review_decision` is `approved`, `changes_requested`, `review_required` or null. `merge_state` is
 GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unstable`, `has_hooks`,
 `draft` or `unknown`; it is what says a PR can merge now, whatever the review rules are.
-`blocked_by` lists refs; a blocker outside the snapshot counts as open. Issues:
+`blocked_by` lists refs; a blocker outside the snapshot counts as open. A PR's `author` is a login
+and never empty: when GitHub reports no author (the account was deleted), the collector sends the
+placeholder `ghost`, the name GitHub itself shows for it. Issues:
 every open issue, and closed ones that are a descendant of an open workstream's epic or closed in the last 14 days.
 PRs: every open one, and those merged or closed in the last 14 days.
 
@@ -179,9 +181,9 @@ A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 
 
 | Shape       | Fields                                                                                                   |
 | ----------- | -------------------------------------------------------------------------------------------------------- |
-| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`} over the whole tree below the epic, `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open children with no open blocker, PR or live session), `blocked` (open children with an open blocker), `last_activity_at` (the latest `updated_at` of the epic, its tree and its PRs, and `last_activity_at` of its sessions), `attention` {`act`, `watch`} (its attention items, counted) |
+| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`} over the whole tree below the epic, `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open issues in the tree with no open child, blocker, PR or live session: G1), `blocked` (open issues in the tree with an open blocker: G2), `last_activity_at` (the latest `updated_at` of the epic, its tree and its PRs, and `last_activity_at` of its sessions), `attention` {`act`, `watch`} (its attention items, counted) |
 | `counts`    | `workstreams`, `open_issues`, `open_pulls`, `live_sessions`, `attention_act`, `attention_watch`          |
-| `unattached`| per repo: `repo`, `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); repos with all zeros are omitted |
+| `unattached`| per repo: `repo` (or null), `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); rows with all zeros are omitted. Rows are by `repo`; the row with `repo` null comes last (G8) |
 | IssueNode   | `ref`, `title`, `state`, `state_reason`, `url`, `labels[]`, `milestone` {`repo`, `number`, `title`} or null, `blocked_by[]` {`ref`, `open`}, `pulls[]` (refs), `sessions[]` (session ids), `children[]` (IssueNode, in issue-number order) |
 | Pull        | the section 4.1 fields, plus `workstream` (id or null) and `sessions[]` (ids of sessions on its head branch) |
 | Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user; `started_at` when both are null), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `lineage` or null) |
@@ -193,6 +195,20 @@ are those on the head branch of a PR that closes it. Lists are ordered: attentio
 by `title`; workstreams by `last_activity_at`, newest first; pulls and milestones by repo then number;
 sessions, and the roots of `teams`, by `started_at`. When a stored snapshot is unreadable (section
 4) every endpoint answers 503 with the reason, never empty data.
+
+Where the rules above allow two readings, this is the one that holds:
+
+| ID  | Point                | Reading                                                                                                  |
+| --- | -------------------- | -------------------------------------------------------------------------------------------------------- |
+| G1  | The ready set        | `ready` and R7 count the same issues: every open issue anywhere in the tree below the epic (not only direct children, never the epic) that has no open child, no open blocker (G2), no open PR (G3) and no live session in its `sessions` |
+| G2  | The blocked set      | `blocked` counts every open issue anywhere in the tree below the epic with at least one open blocker, whether or not it has children. A blocker is open when it is an open issue in the snapshot, or is not in the snapshot at all (section 4.1); a closed one in the snapshot is not. No issue is both ready and blocked |
+| G3  | An open PR           | An issue "has an open PR" when a PR whose `state` is `open`, draft or not, lists it in `closes`. `open_pulls` counts open PRs, drafts included; `failing_pulls` counts open PRs, drafts included, whose `checks.state` is `failing`. Only the attention rules R3 and R4 leave drafts out |
+| G4  | Ordering ties        | Every ordering ends in a unique key, so the same data always answers in the same order: attention by severity, `title`, then `ref`; workstreams by `last_activity_at` then `id`; pulls and milestones by repo then number; sessions, `teams` roots and a SessionNode's `children` by `started_at` then `session_id`. Strings compare by code point, with no locale and no case folding; a number in a ref compares as a number |
+| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the repo and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its repo and `head_ref`, attached to it or not |
+| G6  | Which PRs are listed | A5 lists every PR in the GitHub snapshot, whatever its state (the snapshot already holds only the open ones and those merged or closed in the last 14 days). A2's `pulls[]` are those of them that belong to the workstream, whatever their state |
+| G7  | The orphan rule      | R8 fires for an open issue that is in no workstream: it is not a workstream's epic and not in any workstream's tree. That includes an open issue under a closed root, and one whose parent is not in the snapshot |
+| G8  | Unattached, no repo  | A live session in no workstream whose `repo` is null is counted in one `unattached` row whose `repo` is null, with `open_issues` and `open_pulls` 0. That row comes last, after the rows by `repo` |
+| G9  | What age is measured from | `age_s` is the app's clock when it answers minus the snapshot's `collected_at` (not `received_at`), in whole seconds and never below 0; a source is `stale` when `age_s` is greater than its limit. R6's 24 hours are measured from the same clock. The 14-day and 7-day windows of section 4 are the collector's, measured from its `collected_at` |
 
 **The contract is code, landed once.** The first stream commits these response models
 (`python/src/app_mission_control/modules/workstreams/domain/models.py`), and one invented example

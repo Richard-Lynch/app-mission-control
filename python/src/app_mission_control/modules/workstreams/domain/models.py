@@ -118,9 +118,13 @@ class Card(Contract):
     failing_pulls: NonNegativeInt
     sessions: SessionCounts
     ready: NonNegativeInt = Field(
-        description="Open children with no open blocker, PR or live session."
+        description=(
+            "Open issues in the tree with no open child, blocker or PR and no live session (G1)."
+        )
     )
-    blocked: NonNegativeInt = Field(description="Open children with an open blocker.")
+    blocked: NonNegativeInt = Field(
+        description="Open issues in the tree with an open blocker (G2)."
+    )
     last_activity_at: Timestamp
     attention: AttentionCounts
 
@@ -135,9 +139,13 @@ class Counts(Contract):
 
 
 class Unattached(Contract):
-    """What one repo has in no workstream; a repo with all zeros is omitted."""
+    """What one repo has in no workstream; a row with all zeros is omitted."""
 
-    repo: RepoRef
+    repo: RepoRef | None = Field(
+        description=(
+            "Null for the live sessions in no workstream that have no repo: that row comes last."
+        )
+    )
     open_issues: NonNegativeInt
     open_pulls: NonNegativeInt
     live_sessions: NonNegativeInt

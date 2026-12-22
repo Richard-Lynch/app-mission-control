@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app_mission_control.modules.snapshots.ports.models import (
     LIVE_STATES,
@@ -196,6 +196,19 @@ def test_the_overview_counts_what_the_snapshots_hold() -> None:
     assert [u.model_dump() for u in OVERVIEW.unattached] == [
         {"repo": "acme/launchpad", "open_issues": 1, "open_pulls": 1, "live_sessions": 1}
     ]
+
+
+def test_an_unattached_row_may_have_no_repo() -> None:
+    """Live sessions in no workstream and no repo are one row, ``repo`` null (design G8)."""
+    row = {"repo": None, "open_issues": 0, "open_pulls": 0, "live_sessions": 2}
+    document = example("read-overview")
+    rows = document["unattached"]
+    assert isinstance(rows, list)
+    overview = OverviewResponse.model_validate({**document, "unattached": [*rows, row]})
+    assert [u.repo for u in overview.unattached] == ["acme/launchpad", None]
+    assert overview.model_dump(mode="json")["unattached"][-1] == row
+    with pytest.raises(ValidationError):
+        OverviewResponse.model_validate({**document, "unattached": [{**row, "repo": ""}]})
 
 
 def ordered(items: list[AttentionItem]) -> list[AttentionItem]:
