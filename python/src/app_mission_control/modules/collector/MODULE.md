@@ -35,8 +35,29 @@ over fake sources and name no real one.
 
 ### github (stream S2)
 
-Its files: `adapters/github.py` (a placeholder that fails loudly), `domain/github_config.py` (the
-config's `[github]` section) and `tests/modules/collector/test_github.py`.
+Its files: `adapters/github.py` (the source: one cycle, as D14 orders it), `adapters/github_queries.py`
+(the GraphQL documents, every one a `query`), `adapters/github_wire.py` (what `gh` answers, and how
+each node becomes the contract's shape), `domain/github_config.py` (the config's `[github]`
+section: `owners`, `repos`, `rate_limit_floor`) and, under `tests/modules/collector/`,
+`test_github.py`, `github_fake.py` (a `gh` double that answers by what is asked) and
+`github_responses.json` (answers in the live API's shape, with invented names).
+
+- It only reads, through `gh api --hostname github.com` on the host's sign-in: GraphQL queries, a
+  free `GET rate_limit` before each cycle, and a `GET repos/{owner}/{name}` for an empty repo's
+  default branch, which GraphQL does not name.
+- A cycle: skipped (None) below `rate_limit_floor`; then every owner's repos with their open
+  counts; then, for each repo with open items or activity in the last 14 days, its milestones, its
+  open issues and those closed in the window, its open PRs and those merged or closed in the
+  window; then the descendants of each open epic that the scans did not bring (closed before the
+  window, or in a repo not scanned), asked for only where the snapshot holds fewer children than
+  GitHub counts.
+- Every list is paged to its end and held against GitHub's count. A failed query, a count that
+  differs, an item the contract refuses, a nested list cut short and a budget that reaches the
+  floor mid-cycle are each an entry in `errors` (target: the repo or the owner), and the snapshot
+  is partial. `SourceError` only when nothing is configured, `gh` cannot run or is not signed in,
+  or no repo could be listed at all.
+- It logs `github_collected` with the points the cycle cost and the points left, or
+  `github_cycle_skipped`.
 
 ### sessions (stream S3)
 

@@ -1,16 +1,63 @@
-"""The ``github`` source. A placeholder until stream S2, the GitHub collector, fills it in.
+"""The ``github`` source: repos, milestones, issues and PRs through the host's ``gh`` CLI.
 
-That stream replaces this file (and adds what it needs beside it): ``module.py`` calls
-``build_source`` with the clock and the command runner, so nothing else has to change.
+It only reads: every command is ``gh api`` with a GraphQL ``query`` (``github_queries.py``) or a
+REST ``GET``, on the host's existing sign-in. No token is read, passed or logged.
+
+One cycle follows design D14:
+
+1. ``GET /rate_limit``, which costs nothing. Below the floor (``rate_limit_floor``, 1,000 points
+   unless the config says otherwise) the cycle is skipped and nothing is sent.
+2. Counts first: every repo of each configured owner, and each configured repo, with its open
+   counts and its latest activity.
+3. Detail, one repo after another, only for a repo with open items or activity inside the 14-day
+   window: its milestones, its open issues and those closed in the window, its open PRs and those
+   merged or closed in the window.
+4. The closed descendants of every open epic (D5), wherever they are: an epic's children are
+   asked for only when the snapshot does not hold them all yet.
+
+Every list is paged to its end and held against GitHub's own count. A query that fails, a count
+that does not match, an item the contract refuses and a budget that reaches the floor mid-cycle
+each become an entry in ``errors``: the snapshot is then sent as partial (D3), never as a short
+list presented as whole.
 """
 
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import Literal
 
+import structlog
+from pydantic import ValidationError
+
+from app_mission_control.modules.collector.adapters import (
+    github_queries as queries,
+)
+from app_mission_control.modules.collector.adapters.github_wire import (
+    Connection,
+    GraphResponse,
+    IssueNode,
+    MilestoneNode,
+    PullNode,
+    QueryData,
+    RepoNode,
+    RestRateLimit,
+    RestRepo,
+    to_issue,
+    to_milestone,
+    to_pull,
+    to_repo,
+)
+from app_mission_control.modules.collector.domain.github_config import (
+    WINDOW_DAYS,
+    GithubConfig,
+)
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    CommandResult,
 )
 from app_mission_control.modules.collector.ports.outbound import (
+    CommandError,
     CommandRunner,
     SnapshotSource,
     SourceError,
@@ -18,10 +65,68 @@ from app_mission_control.modules.collector.ports.outbound import (
 from app_mission_control.modules.common.ports.outbound import (
     Clock,
 )
+from app_mission_control.modules.snapshots.ports.models import (
+    GithubData,
+    GithubIssue,
+    GithubMilestone,
+    GithubPull,
+    GithubRepo,
+    SnapshotError,
+)
+
+GH_API = ("gh", "api", "--hostname", "github.com")
+"""Every command starts so: github.com whatever the host's default is (D12 allows no other)."""
+REST_GET = (*GH_API, "--method", "GET")
+MESSAGE_LIMIT = 300
+
+type Variables = Mapping[str, str | int]
+
+
+class GhQueryError(SourceError):
+    """One ``gh`` query gave no usable answer: it failed, or what it printed is not the data."""
+
+
+@dataclasses.dataclass
+class _Cycle:
+    """What one collection cycle has spent and could not read."""
+
+    floor: int
+    remaining: int
+    spent: int = 0
+    queries: int = 0
+    halted: str | None = None
+    errors: list[SnapshotError] = dataclasses.field(default_factory=list)
+
+    def error(self, target: str, message: str) -> None:
+        """Record what could not be read: the snapshot is then partial."""
+        entry = SnapshotError(target=target, message=message)
+        if entry not in self.errors:
+            self.errors.append(entry)
+
+    def charge(self, cost: int, remaining: int) -> None:
+        """Count what a query cost; at the floor, no further query is sent this cycle."""
+        self.spent += cost
+        self.remaining = remaining
+        if remaining < self.floor:
+            self.halt(f"{remaining} points are left, below the floor of {self.floor}")
+
+    def halt(self, reason: str) -> None:
+        if self.halted is None:
+            self.halted = f"rate limit: {reason}; not collected this cycle"
+
+
+@dataclasses.dataclass(frozen=True)
+class _Ask:
+    """One list to read: whose it is (the target of its errors), its name, and its query."""
+
+    target: str
+    what: str
+    query: str
+    variables: Variables
 
 
 class GithubSource:
-    """Implements ``SnapshotSource`` for ``github``: not yet."""
+    """Implements ``SnapshotSource`` for ``github`` over the command runner."""
 
     name: Literal["github"] = "github"
 
@@ -30,14 +135,403 @@ class GithubSource:
         self._runner = runner
 
     async def collect(self, config: CollectorConfig) -> Collection | None:
-        """Fail loudly: a run must never look as if it collected.
+        """One cycle: counts first, then the detail of each active repo, one after another.
+
+        Returns:
+            What was gathered, partial when ``errors`` is not empty; None, to send nothing, when
+            the rate limit is below the floor before the cycle starts (D14).
 
         Raises:
-            SourceError: Always, until the source is implemented.
+            SourceError: Nothing is configured to scan, ``gh`` cannot be run or is not signed in,
+                or no repo at all could be listed.
         """
-        del config
-        msg = "the github source is not implemented yet"
-        raise SourceError(msg)
+        settings = config.github
+        if not settings.owners and not settings.repos:
+            msg = "nothing to scan: set owners or repos in the config's [github] section"
+            raise SourceError(msg)
+        log = structlog.get_logger(__name__).bind(source=self.name)
+        remaining = await self._budget()
+        if remaining < settings.rate_limit_floor:
+            log.warning(
+                "github_cycle_skipped",
+                rate_limit_remaining=remaining,
+                rate_limit_floor=settings.rate_limit_floor,
+            )
+            return None
+        cycle = _Cycle(floor=settings.rate_limit_floor, remaining=remaining)
+        since = (self._clock.now() - timedelta(days=WINDOW_DAYS)).replace(microsecond=0)
+
+        listed = await self._listed(cycle, settings)
+        if not listed and cycle.errors:
+            raise SourceError("; ".join(f"{e.target}: {e.message}" for e in cycle.errors))
+        repos: list[GithubRepo] = []
+        milestones: list[GithubMilestone] = []
+        issues: dict[str, GithubIssue] = {}
+        pulls: dict[str, GithubPull] = {}
+        detailed = 0
+        for repo in sorted(listed):
+            node = listed[repo]
+            active = node.active(since)
+            branch = await self._default_branch(cycle, node, look_up=active)
+            if branch is None:
+                continue  # an empty repo with nothing in it, or one whose look-up failed (told)
+            try:
+                repos.append(to_repo(node, branch))
+            except ValidationError as error:
+                cycle.error(repo, f"repo: {_problems(error)}")
+                continue
+            if not active:
+                continue
+            if cycle.halted is not None:
+                cycle.error(repo, cycle.halted)
+                continue
+            detailed += 1
+            milestones += await self._milestones(cycle, repo)
+            issues.update({issue.ref: issue for issue in await self._issues(cycle, repo, since)})
+            pulls.update({pull.ref: pull for pull in await self._pulls(cycle, repo, since)})
+        await self._descendants(cycle, issues)
+
+        log.info(
+            "github_collected",
+            repos=len(repos),
+            repos_detailed=detailed,
+            issues=len(issues),
+            pulls=len(pulls),
+            queries=cycle.queries,
+            rate_limit_cost=cycle.spent,
+            rate_limit_remaining=cycle.remaining,
+            errors=len(cycle.errors),
+        )
+        data = GithubData(
+            repos=repos,
+            milestones=milestones,
+            issues=sorted(issues.values(), key=lambda issue: _order(issue.ref)),
+            pulls=sorted(pulls.values(), key=lambda pull: _order(pull.ref)),
+        )
+        return Collection(data=data, complete=not cycle.errors, errors=tuple(cycle.errors))
+
+    # --- D14, step by step
+
+    async def _budget(self) -> int:
+        """The GraphQL points left, from ``GET /rate_limit`` (which spends none).
+
+        Raises:
+            SourceError: ``gh`` cannot be run, is not signed in, or answered something else.
+        """
+        try:
+            result = await self._runner.run([*REST_GET, "rate_limit"])
+        except CommandError as error:
+            msg = f"gh cannot be run: {error}"
+            raise SourceError(msg) from error
+        if result.returncode != 0:
+            msg = f"gh api rate_limit failed: {_brief(result.stderr) or 'no reason given'}"
+            raise SourceError(msg)
+        try:
+            return RestRateLimit.model_validate_json(result.stdout).resources.graphql.remaining
+        except ValidationError as error:
+            msg = f"gh api rate_limit answered something else: {_problems(error)}"
+            raise SourceError(msg) from error
+
+    async def _listed(self, cycle: _Cycle, settings: GithubConfig) -> dict[str, RepoNode]:
+        """Every repo to consider, by ``owner/name``, with its counts (the cheap first pass)."""
+        listed: dict[str, RepoNode] = {}
+        for owner in settings.owners:
+            ask = _Ask(owner, "repos", queries.OWNER_REPOS, {"owner": owner})
+            nodes = await self._pages(cycle, ask, _owner_repos)
+            listed.update({node.name_with_owner: node for node in nodes})
+        known = {repo.lower() for repo in listed}
+        for repo in settings.repos:
+            if repo.lower() in known:
+                continue
+            try:
+                data = await self._graphql(cycle, queries.REPO_COUNTS, _repo_variables(repo))
+            except GhQueryError as error:
+                cycle.error(repo, f"repo: {error}")
+                continue
+            if data.repo is None:
+                cycle.error(repo, "repo: not found")
+                continue
+            listed[data.repo.name_with_owner] = data.repo
+            known.add(data.repo.name_with_owner.lower())
+        return listed
+
+    async def _default_branch(self, cycle: _Cycle, node: RepoNode, *, look_up: bool) -> str | None:
+        """The repo's default branch; None leaves the repo out.
+
+        GraphQL names no default branch for an empty repo. One with open items or activity is
+        asked for over REST, which does; an idle one is left out, as there is nothing to show.
+        """
+        if node.default_branch_ref is not None:
+            return node.default_branch_ref.name
+        if not look_up:
+            return None
+        repo = node.name_with_owner
+        try:
+            result = await self._run([*REST_GET, f"repos/{repo}"])
+        except GhQueryError as error:
+            cycle.error(repo, f"default branch: {error}")
+            return None
+        if result.returncode != 0:
+            reason = _brief(result.stderr) or f"gh exited {result.returncode}"
+            cycle.error(repo, f"default branch: {reason}")
+            return None
+        try:
+            return RestRepo.model_validate_json(result.stdout).default_branch
+        except ValidationError as error:
+            cycle.error(repo, f"default branch: {_problems(error)}")
+            return None
+
+    async def _milestones(self, cycle: _Cycle, repo: str) -> list[GithubMilestone]:
+        ask = _Ask(repo, "milestones", queries.MILESTONES, _repo_variables(repo))
+        nodes = await self._pages(cycle, ask, _milestones)
+        built: list[GithubMilestone] = []
+        for node in nodes:
+            try:
+                built.append(to_milestone(repo, node))
+            except ValidationError as error:
+                cycle.error(repo, f"milestone {node.number}: {_problems(error)}")
+        return built
+
+    async def _issues(self, cycle: _Cycle, repo: str, since: datetime) -> list[GithubIssue]:
+        """Every open issue of ``repo``, and those closed inside the window."""
+        variables = _repo_variables(repo)
+        opened = await self._pages(
+            cycle, _Ask(repo, "open issues", queries.OPEN_ISSUES, variables), _issues
+        )
+        window = {**variables, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        closed = await self._pages(
+            cycle, _Ask(repo, "closed issues", queries.CLOSED_ISSUES, window), _issues
+        )
+        recent = [node for node in closed if node.closed_at is not None and node.closed_at >= since]
+        return _built_issues(cycle, repo, [*opened, *recent])
+
+    async def _pulls(self, cycle: _Cycle, repo: str, since: datetime) -> list[GithubPull]:
+        """Every open PR of ``repo``, and those merged or closed inside the window."""
+        variables = _repo_variables(repo)
+        opened = await self._pages(
+            cycle, _Ask(repo, "open PRs", queries.OPEN_PULLS, variables), _pulls
+        )
+        ended = await self._pages(
+            cycle,
+            _Ask(repo, "merged and closed PRs", queries.RECENT_PULLS, variables),
+            _pulls,
+            # Latest update first: nothing after the first one updated before the window can
+            # have been merged or closed inside it.
+            go_on=lambda node: node.updated_at >= since,
+        )
+        recent = [node for node in ended if node.ended_at is not None and node.ended_at >= since]
+        built: list[GithubPull] = []
+        for node in [*opened, *recent]:
+            try:
+                built.append(to_pull(node))
+            except ValidationError as error:
+                cycle.error(repo, f"PR #{node.number}: {_problems(error)}")
+                continue
+            if node.cut_short:
+                cycle.error(repo, f"PR #{node.number}: more {_listing(node.cut_short)} than sent")
+        return built
+
+    async def _descendants(self, cycle: _Cycle, issues: dict[str, GithubIssue]) -> None:
+        """Add the descendants of every open epic that the repo scans did not bring (D5).
+
+        An epic is an open issue with sub-issues and no parent; its tree is walked from the top.
+        A node's children are asked for only when fewer of them are in the snapshot than GitHub
+        counts: those missing are the ones closed before the window, or in a repo not scanned.
+        """
+        queue = sorted(
+            (
+                ref
+                for ref, issue in issues.items()
+                if issue.state == "open" and issue.parent is None and issue.sub_issues_total
+            ),
+            key=_order,
+        )
+        seen: set[str] = set()
+        while queue:
+            ref = queue.pop(0)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            held = sum(1 for issue in issues.values() if issue.parent == ref)
+            if held < issues[ref].sub_issues_total:
+                repo, _, number = ref.partition("#")
+                ask = _Ask(
+                    repo,
+                    f"sub-issues of #{number}",
+                    queries.SUB_ISSUES,
+                    {**_repo_variables(repo), "number": int(number)},
+                )
+                nodes = await self._pages(cycle, ask, _sub_issues)
+                for child in _built_issues(cycle, repo, nodes):
+                    issues.setdefault(child.ref, child)
+            queue += sorted(
+                (
+                    child.ref
+                    for child in issues.values()
+                    if child.parent == ref and child.sub_issues_total
+                ),
+                key=_order,
+            )
+
+    # --- gh
+
+    async def _pages[T](
+        self,
+        cycle: _Cycle,
+        ask: _Ask,
+        pick: Callable[[QueryData], Connection[T] | None],
+        *,
+        go_on: Callable[[T], bool] | None = None,
+    ) -> list[T]:
+        """Every node of one list, page after page to its end.
+
+        A page that fails, a list that is not there and a total that differs from GitHub's count
+        each become an error against the list's target; what was read before it is still handed
+        back. ``go_on`` ends an ordered list early, at the first node it refuses.
+        """
+        target, what, variables = ask.target, ask.what, ask.variables
+        found: list[T] = []
+        after: str | None = None
+        while True:
+            try:
+                data = await self._graphql(
+                    cycle, ask.query, variables if after is None else {**variables, "after": after}
+                )
+            except GhQueryError as error:
+                cycle.error(target, f"{what}: {error}")
+                break
+            connection = pick(data)
+            if connection is None:
+                cycle.error(target, f"{what}: not found")
+                break
+            found += connection.found
+            if go_on is not None and not all(go_on(node) for node in connection.found):
+                break
+            info = connection.page_info
+            cursor = None if info is None or not info.has_next_page else info.end_cursor
+            if cursor is None or cursor == after:
+                if connection.total_count != len(found):
+                    cycle.error(
+                        target,
+                        f"{what}: GitHub counted {connection.total_count}, sent {len(found)}",
+                    )
+                break
+            after = cursor
+        return found
+
+    async def _graphql(self, cycle: _Cycle, query: str, variables: Variables) -> QueryData:
+        """One GraphQL query through ``gh api graphql``; what it cost is counted.
+
+        Raises:
+            GhQueryError: The budget is at the floor, ``gh`` failed, or the answer carries
+                ``errors`` or is not the data asked for.
+        """
+        if cycle.halted is not None:
+            raise GhQueryError(cycle.halted)
+        argv = [*GH_API, "graphql", "-f", f"query={query}"]
+        for key, value in variables.items():
+            # -f sends a string as it is; -F is only for numbers (it would read "@x" as a file).
+            argv += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+        result = await self._run(argv)
+        cycle.queries += 1
+        try:
+            response = GraphResponse.model_validate_json(result.stdout)
+        except ValidationError as error:
+            if result.returncode == 0:
+                msg = f"an answer that is not the data asked for: {_problems(error)}"
+                raise GhQueryError(msg) from error
+            response = GraphResponse()
+        data = response.data
+        if data is not None and data.rate_limit is not None:
+            cycle.charge(data.rate_limit.cost, data.rate_limit.remaining)
+        if result.returncode == 0 and data is not None and not response.errors:
+            return data
+        reason = (
+            "; ".join(error.message for error in response.errors)
+            or _brief(result.stderr)
+            or f"gh exited {result.returncode} with no data"
+        )
+        if "rate limit" in reason.lower() or any(
+            error.type == "RATE_LIMITED" for error in response.errors
+        ):
+            cycle.halt("GitHub refused a query")
+        raise GhQueryError(_brief(reason))
+
+    async def _run(self, argv: Sequence[str]) -> CommandResult:
+        """Run one ``gh`` command.
+
+        Raises:
+            GhQueryError: It could not be started, or did not finish in time.
+        """
+        try:
+            return await self._runner.run(argv)
+        except CommandError as error:
+            raise GhQueryError(str(error)) from error
+
+
+def _built_issues(cycle: _Cycle, target: str, nodes: Sequence[IssueNode]) -> list[GithubIssue]:
+    """The contract's issues; one it refuses, or one with a list cut short, is an error."""
+    built: list[GithubIssue] = []
+    for node in nodes:
+        try:
+            built.append(to_issue(node))
+        except ValidationError as error:
+            cycle.error(target, f"issue {node.ref}: {_problems(error)}")
+            continue
+        if node.cut_short:
+            cycle.error(target, f"issue {node.ref}: more {_listing(node.cut_short)} than sent")
+    return built
+
+
+def _owner_repos(data: QueryData) -> Connection[RepoNode] | None:
+    return None if data.repository_owner is None else data.repository_owner.repositories
+
+
+def _milestones(data: QueryData) -> Connection[MilestoneNode] | None:
+    return None if data.repository is None else data.repository.milestones
+
+
+def _issues(data: QueryData) -> Connection[IssueNode] | None:
+    return None if data.repository is None else data.repository.issues
+
+
+def _pulls(data: QueryData) -> Connection[PullNode] | None:
+    return None if data.repository is None else data.repository.pull_requests
+
+
+def _sub_issues(data: QueryData) -> Connection[IssueNode] | None:
+    if data.repository is None or data.repository.issue is None:
+        return None
+    return data.repository.issue.sub_issues
+
+
+def _repo_variables(repo: str) -> dict[str, str | int]:
+    owner, _, name = repo.partition("/")
+    return {"owner": owner, "name": name}
+
+
+def _order(ref: str) -> tuple[str, int]:
+    """Sort key of an item ref: by repo, then by number as a number."""
+    repo, _, number = ref.partition("#")
+    return repo, int(number)
+
+
+def _listing(names: Sequence[str]) -> str:
+    return " and ".join(names)
+
+
+def _brief(text: str) -> str:
+    """The first line of what a command said, cut to a length fit for an error entry."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[0][:MESSAGE_LIMIT] if lines else ""
+
+
+def _problems(error: ValidationError) -> str:
+    """What a model refused, by field, without the values it was given."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc']) or 'value'}: {problem['msg']}"
+        for problem in error.errors()
+    )[:MESSAGE_LIMIT]
 
 
 def build_source(*, clock: Clock, runner: CommandRunner) -> SnapshotSource:

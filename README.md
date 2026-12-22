@@ -59,7 +59,16 @@ error that names the file.
 
 `make collect` exits 1 when a source failed. What each source does, one entry per source:
 
-- `github`: a placeholder until its stream lands; it is reported as failed and sends nothing.
+- `github`: `make collect ARGS="--source github"`. It needs the `gh` CLI signed in on the host and
+  nothing else, and it only reads (GraphQL queries and REST GETs through `gh api`; no token is
+  read, passed on or logged). For the owners and repos in the config's `[github]` section it sends
+  repos, milestones, issues and PRs as design section 4.1 scopes them. It lists every repo with
+  its open counts first and details only those with open items or activity in the last 14 days,
+  one after another (D14). GitHub's rate limit is shared with everything else that uses `gh`: a
+  cycle that starts below `rate_limit_floor` (1,000 points) is reported as skipped and sends
+  nothing, and what a cycle cost is logged (`github_collected`). A query that fails, or a list
+  shorter than GitHub counted, is named in the snapshot's `errors` and the snapshot is sent as
+  partial; the run exits 1 only when nothing could be collected or the app did not store it.
 
 - `sessions`: a placeholder until its stream lands; it is reported as failed and sends nothing.
 

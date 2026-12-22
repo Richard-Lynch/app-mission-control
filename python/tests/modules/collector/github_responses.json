@@ -1,0 +1,502 @@
+{
+  "GET rate_limit": {
+    "resources": {
+      "core": { "limit": 5000, "used": 12, "remaining": 4988, "reset": 1767326400 },
+      "graphql": { "limit": 5000, "used": 240, "remaining": 4760, "reset": 1767326400 }
+    }
+  },
+  "OwnerRepos acme": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4757 },
+      "repositoryOwner": {
+        "repositories": {
+          "totalCount": 2,
+          "pageInfo": { "hasNextPage": true, "endCursor": "cursor-repos-1" },
+          "nodes": [
+            {
+              "nameWithOwner": "acme/launchpad",
+              "url": "https://github.com/acme/launchpad",
+              "isPrivate": true,
+              "pushedAt": "2025-12-31T16:00:00Z",
+              "defaultBranchRef": { "name": "main" },
+              "openIssues": { "totalCount": 2 },
+              "openPulls": { "totalCount": 1 },
+              "latestIssue": { "nodes": [{ "updatedAt": "2025-12-31T09:00:00Z" }] },
+              "latestPull": { "nodes": [{ "updatedAt": "2025-12-31T16:00:00Z" }] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "OwnerRepos acme after=cursor-repos-1": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4754 },
+      "repositoryOwner": {
+        "repositories": {
+          "totalCount": 2,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-repos-2" },
+          "nodes": [
+            {
+              "nameWithOwner": "acme/rocket",
+              "url": "https://github.com/acme/rocket",
+              "isPrivate": false,
+              "pushedAt": "2026-01-01T11:45:00Z",
+              "defaultBranchRef": { "name": "main" },
+              "openIssues": { "totalCount": 3 },
+              "openPulls": { "totalCount": 1 },
+              "latestIssue": { "nodes": [{ "updatedAt": "2026-01-01T11:00:00Z" }] },
+              "latestPull": { "nodes": [{ "updatedAt": "2026-01-01T11:45:00Z" }] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Milestones acme/launchpad": {
+    "data": {
+      "rateLimit": { "cost": 1, "remaining": 4753 },
+      "repository": {
+        "milestones": {
+          "totalCount": 1,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-milestones-1" },
+          "nodes": [
+            {
+              "number": 1,
+              "title": "Pad refit",
+              "state": "OPEN",
+              "dueOn": null,
+              "url": "https://github.com/acme/launchpad/milestone/1",
+              "openIssues": { "totalCount": 1 },
+              "closedIssues": { "totalCount": 0 }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "OpenIssues acme/launchpad": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4750 },
+      "repository": {
+        "issues": {
+          "totalCount": 2,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-issues-2" },
+          "nodes": [
+            {
+              "number": 7,
+              "title": "Repaint the gantry",
+              "state": "OPEN",
+              "stateReason": null,
+              "url": "https://github.com/acme/launchpad/issues/7",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2025-12-28T12:00:00Z",
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/launchpad" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:chore" }] },
+              "milestone": { "number": 1 },
+              "assignees": { "totalCount": 0, "nodes": [] },
+              "parent": null,
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            },
+            {
+              "number": 8,
+              "title": "Fuel line checks",
+              "state": "OPEN",
+              "stateReason": null,
+              "url": "https://github.com/acme/launchpad/issues/8",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2025-12-31T09:00:00Z",
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/launchpad" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:build" }] },
+              "milestone": null,
+              "assignees": { "totalCount": 0, "nodes": [] },
+              "parent": { "number": 1, "repository": { "nameWithOwner": "acme/rocket" } },
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "ClosedIssues acme/launchpad": {
+    "data": {
+      "rateLimit": { "cost": 1, "remaining": 4749 },
+      "repository": {
+        "issues": {
+          "totalCount": 0,
+          "pageInfo": { "hasNextPage": false, "endCursor": null },
+          "nodes": []
+        }
+      }
+    }
+  },
+  "OpenPulls acme/launchpad": {
+    "data": {
+      "rateLimit": { "cost": 2, "remaining": 4747 },
+      "repository": {
+        "pullRequests": {
+          "totalCount": 1,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-pulls-1" },
+          "nodes": [
+            {
+              "number": 9,
+              "title": "Gantry paint spec",
+              "state": "OPEN",
+              "isDraft": false,
+              "url": "https://github.com/acme/launchpad/pull/9",
+              "headRefName": "docs/paint-spec",
+              "baseRefName": "main",
+              "createdAt": "2025-12-28T13:00:00Z",
+              "updatedAt": "2025-12-31T16:00:00Z",
+              "mergedAt": null,
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/launchpad" },
+              "author": { "login": "grace-example" },
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeStateStatus": "BLOCKED",
+              "closingIssuesReferences": {
+                "totalCount": 1,
+                "nodes": [{ "number": 7, "repository": { "nameWithOwner": "acme/launchpad" } }]
+              },
+              "statusCheckRollup": {
+                "contexts": {
+                  "totalCount": 5,
+                  "nodes": [
+                    {
+                      "__typename": "CheckRun",
+                      "name": "changes",
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS"
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "lint",
+                      "status": "COMPLETED",
+                      "conclusion": "FAILURE"
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "test",
+                      "status": "COMPLETED",
+                      "conclusion": "CANCELLED"
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "deploy preview",
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED"
+                    },
+                    { "__typename": "StatusContext", "context": "licence", "state": "SUCCESS" }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "RecentPulls acme/launchpad": {
+    "data": {
+      "rateLimit": { "cost": 1, "remaining": 4746 },
+      "repository": {
+        "pullRequests": {
+          "totalCount": 0,
+          "pageInfo": { "hasNextPage": false, "endCursor": null },
+          "nodes": []
+        }
+      }
+    }
+  },
+  "Milestones acme/rocket": {
+    "data": {
+      "rateLimit": { "cost": 1, "remaining": 4745 },
+      "repository": {
+        "milestones": {
+          "totalCount": 1,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-milestones-1" },
+          "nodes": [
+            {
+              "number": 1,
+              "title": "First flight",
+              "state": "OPEN",
+              "dueOn": "2026-02-01T00:00:00Z",
+              "url": "https://github.com/acme/rocket/milestone/1",
+              "openIssues": { "totalCount": 2 },
+              "closedIssues": { "totalCount": 1 }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "OpenIssues acme/rocket": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4742 },
+      "repository": {
+        "issues": {
+          "totalCount": 3,
+          "pageInfo": { "hasNextPage": true, "endCursor": "cursor-issues-2" },
+          "nodes": [
+            {
+              "number": 1,
+              "title": "Epic: first flight",
+              "state": "OPEN",
+              "stateReason": null,
+              "url": "https://github.com/acme/rocket/issues/1",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2026-01-01T09:00:00Z",
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:epic" }] },
+              "milestone": null,
+              "assignees": { "totalCount": 0, "nodes": [] },
+              "parent": null,
+              "subIssuesSummary": { "total": 4, "completed": 1 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            },
+            {
+              "number": 3,
+              "title": "Build the guidance loop",
+              "state": "OPEN",
+              "stateReason": null,
+              "url": "https://github.com/acme/rocket/issues/3",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2026-01-01T11:00:00Z",
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:build" }] },
+              "milestone": { "number": 1 },
+              "assignees": { "totalCount": 1, "nodes": [{ "login": "ada-example" }] },
+              "parent": { "number": 1, "repository": { "nameWithOwner": "acme/rocket" } },
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "OpenIssues acme/rocket after=cursor-issues-2": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4739 },
+      "repository": {
+        "issues": {
+          "totalCount": 3,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-issues-3" },
+          "nodes": [
+            {
+              "number": 4,
+              "title": "Flight test",
+              "state": "OPEN",
+              "stateReason": null,
+              "url": "https://github.com/acme/rocket/issues/4",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2025-12-30T15:00:00Z",
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:build" }] },
+              "milestone": { "number": 1 },
+              "assignees": { "totalCount": 0, "nodes": [] },
+              "parent": { "number": 1, "repository": { "nameWithOwner": "acme/rocket" } },
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": {
+                "totalCount": 1,
+                "nodes": [{ "number": 3, "repository": { "nameWithOwner": "acme/rocket" } }]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "ClosedIssues acme/rocket": {
+    "data": {
+      "rateLimit": { "cost": 3, "remaining": 4736 },
+      "repository": {
+        "issues": {
+          "totalCount": 2,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-issues-2" },
+          "nodes": [
+            {
+              "number": 2,
+              "title": "Design the guidance loop",
+              "state": "CLOSED",
+              "stateReason": "COMPLETED",
+              "url": "https://github.com/acme/rocket/issues/2",
+              "createdAt": "2025-12-01T09:00:00Z",
+              "updatedAt": "2025-12-20T10:00:00Z",
+              "closedAt": "2025-12-20T10:00:00Z",
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "labels": { "totalCount": 1, "nodes": [{ "name": "kind:design" }] },
+              "milestone": { "number": 1 },
+              "assignees": { "totalCount": 1, "nodes": [{ "login": "ada-example" }] },
+              "parent": { "number": 1, "repository": { "nameWithOwner": "acme/rocket" } },
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            },
+            {
+              "number": 10,
+              "title": "Pick a launch window",
+              "state": "CLOSED",
+              "stateReason": "NOT_PLANNED",
+              "url": "https://github.com/acme/rocket/issues/10",
+              "createdAt": "2025-10-01T09:00:00Z",
+              "updatedAt": "2025-12-30T08:00:00Z",
+              "closedAt": "2025-11-01T09:00:00Z",
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "labels": { "totalCount": 0, "nodes": [] },
+              "milestone": null,
+              "assignees": { "totalCount": 0, "nodes": [] },
+              "parent": null,
+              "subIssuesSummary": { "total": 0, "completed": 0 },
+              "blockedBy": { "totalCount": 0, "nodes": [] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "OpenPulls acme/rocket": {
+    "data": {
+      "rateLimit": { "cost": 2, "remaining": 4734 },
+      "repository": {
+        "pullRequests": {
+          "totalCount": 1,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-pulls-1" },
+          "nodes": [
+            {
+              "number": 5,
+              "title": "Guidance loop",
+              "state": "OPEN",
+              "isDraft": false,
+              "url": "https://github.com/acme/rocket/pull/5",
+              "headRefName": "feat/guidance-loop",
+              "baseRefName": "main",
+              "createdAt": "2025-12-29T09:00:00Z",
+              "updatedAt": "2026-01-01T11:45:00Z",
+              "mergedAt": null,
+              "closedAt": null,
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "author": { "login": "ada-example" },
+              "reviewDecision": "APPROVED",
+              "mergeStateStatus": "CLEAN",
+              "closingIssuesReferences": {
+                "totalCount": 1,
+                "nodes": [{ "number": 3, "repository": { "nameWithOwner": "acme/rocket" } }]
+              },
+              "statusCheckRollup": {
+                "contexts": {
+                  "totalCount": 2,
+                  "nodes": [
+                    {
+                      "__typename": "CheckRun",
+                      "name": "lint",
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS"
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "deploy preview",
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "RecentPulls acme/rocket": {
+    "data": {
+      "rateLimit": { "cost": 2, "remaining": 4732 },
+      "repository": {
+        "pullRequests": {
+          "totalCount": 40,
+          "pageInfo": { "hasNextPage": true, "endCursor": "cursor-pulls-3" },
+          "nodes": [
+            {
+              "number": 11,
+              "title": "Telemetry spike",
+              "state": "CLOSED",
+              "isDraft": false,
+              "url": "https://github.com/acme/rocket/pull/11",
+              "headRefName": "spike/telemetry",
+              "baseRefName": "main",
+              "createdAt": "2025-11-10T09:00:00Z",
+              "updatedAt": "2025-12-25T09:00:00Z",
+              "mergedAt": null,
+              "closedAt": "2025-11-20T09:00:00Z",
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "author": { "login": "grace-example" },
+              "reviewDecision": null,
+              "mergeStateStatus": "UNKNOWN",
+              "closingIssuesReferences": { "totalCount": 0, "nodes": [] },
+              "statusCheckRollup": null
+            },
+            {
+              "number": 6,
+              "title": "Guidance design notes",
+              "state": "MERGED",
+              "isDraft": false,
+              "url": "https://github.com/acme/rocket/pull/6",
+              "headRefName": "docs/guidance-design",
+              "baseRefName": "main",
+              "createdAt": "2025-12-15T09:00:00Z",
+              "updatedAt": "2025-12-20T10:00:00Z",
+              "mergedAt": "2025-12-20T10:00:00Z",
+              "closedAt": "2025-12-20T10:00:00Z",
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "author": { "login": "ada-example" },
+              "reviewDecision": "APPROVED",
+              "mergeStateStatus": "UNKNOWN",
+              "closingIssuesReferences": {
+                "totalCount": 1,
+                "nodes": [{ "number": 2, "repository": { "nameWithOwner": "acme/rocket" } }]
+              },
+              "statusCheckRollup": {
+                "contexts": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "__typename": "CheckRun",
+                      "name": "lint",
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "number": 12,
+              "title": "Bump the fuel gauge library",
+              "state": "MERGED",
+              "isDraft": false,
+              "url": "https://github.com/acme/rocket/pull/12",
+              "headRefName": "chore/fuel-gauge",
+              "baseRefName": "main",
+              "createdAt": "2025-12-09T09:00:00Z",
+              "updatedAt": "2025-12-10T09:00:00Z",
+              "mergedAt": "2025-12-10T09:00:00Z",
+              "closedAt": "2025-12-10T09:00:00Z",
+              "repository": { "nameWithOwner": "acme/rocket" },
+              "author": { "login": "ada-example" },
+              "reviewDecision": "APPROVED",
+              "mergeStateStatus": "UNKNOWN",
+              "closingIssuesReferences": { "totalCount": 0, "nodes": [] },
+              "statusCheckRollup": null
+            }
+          ]
+        }
+      }
+    }
+  }
+}
