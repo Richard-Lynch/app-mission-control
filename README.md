@@ -67,8 +67,10 @@ error that names the file.
   the GitHub repo and branch that git reports in each session's working directory. Only metadata
   leaves the host: no prompt or reply text and no path (a directory is sent as its name). The
   `[sessions]` attach rules of the config pick a session's epic by its name, repo, account or
-  branch. When `ccs` is missing or fails, or an account or the approvals cannot be read, the
-  snapshot is still sent, marked partial, with the reason in its `errors`.
+  branch. When an account, some sessions or the approvals cannot be read, what was read is still
+  sent, marked partial, with the reason in its `errors`. When `ccs` is missing or gives no
+  listing at all, nothing is sent and the source is reported as failed: the app keeps the last
+  snapshot, which goes stale.
 
 ## Develop
 

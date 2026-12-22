@@ -4,9 +4,11 @@ One ``ccs list --json --all`` (every account's sessions, with crew lineage) and 
 pending --json`` (open approvals): both read-only, and nothing here ever starts, stops or messages
 a session. Each session is built from an allowlist of the tool's fields (``sessions_ccs.py``,
 design D8); ``repo`` and ``branch`` come from git in its working directory (``sessions_git.py``),
-looked up only for the sessions that are sent. Whatever could not be read makes the snapshot
-partial, with the reason in ``errors``; a reason never quotes the tool, whose messages may hold
-host paths (the detail is logged on the host instead).
+looked up only for the sessions that are sent. When the tool cannot be run or gives no listing,
+nothing is sent and the source fails (the app keeps its last snapshot, which goes stale). When it
+answers but part could not be read, the snapshot is partial with the reason in ``errors``; a
+reason never quotes the tool, whose messages may hold host paths (the detail is logged on the
+host instead).
 """
 
 from datetime import datetime, timedelta
@@ -44,6 +46,7 @@ from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     CommandRunner,
     SnapshotSource,
+    SourceError,
 )
 from app_mission_control.modules.common.ports.outbound import (
     Clock,
@@ -91,15 +94,17 @@ class SessionsSource:
         """Gather every account's sessions once.
 
         Returns:
-            The live sessions and those that ended in the last 7 days. It is always a collection:
-            when the tool is missing or fails, an empty one that is not ``complete`` and says why.
+            The live sessions and those that ended in the last 7 days; not ``complete``, with the
+            reason in ``errors``, when the tool answered but part of it could not be read.
+
+        Raises:
+            SourceError: The tool could not be run or gave no listing: nothing is sent, so the
+                app keeps its last snapshot, which goes stale, instead of an empty list (D3).
         """
         settings = config.sessions
         now = self._clock.now().replace(microsecond=0)
         problems = _Problems()
         listing = await self._listing(settings.command, problems)
-        if listing is None:
-            return _collection([], [], problems)
         rows = _rows(listing, problems)
         accounts = sorted({_account(row) for row in rows} | source_accounts(listing.sources))
         sendable = [row for row in rows if _is_sent(row, now, problems)]
@@ -117,16 +122,20 @@ class SessionsSource:
         sessions.sort(key=lambda session: (session.started_at, session.session_id))
         return _collection(accounts, sessions, problems)
 
-    async def _listing(self, command: str, problems: _Problems) -> CcsListing | None:
-        """The tool's listing; None, with the reason in ``problems``, when there is none."""
+    async def _listing(self, command: str, problems: _Problems) -> CcsListing:
+        """The tool's listing, with what it could not read itself in ``problems``.
+
+        Raises:
+            SourceError: The tool could not be run, or what it printed is not a listing.
+        """
         result = await self._run((command, *LIST_ARGS), LIST_TIMEOUT_S)
         if result is None:
-            problems.add(TOOL, "ccs could not be run: is it installed and on PATH?")
-            return None
+            msg = "ccs could not be run: is it installed and on PATH? (see [sessions] command)"
+            raise SourceError(msg)
         listing = parse_listing(result.stdout)
         if listing is None:
-            problems.add(TOOL, f"ccs list gave no readable answer (exit code {result.returncode})")
-            return None
+            msg = f"ccs list gave no readable answer (exit code {result.returncode})"
+            raise SourceError(msg)
         for account, what in unread_sources(listing.sources):
             problems.add(account, f"{what} could not be read")
         if result.returncode != 0 and not problems.errors:

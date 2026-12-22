@@ -59,9 +59,10 @@ the attach rules) and `tests/modules/collector/test_sessions.py`.
 - `repo` and `branch` come from git in the working directory (`remote get-url origin`, then
   `symbolic-ref`), once per directory and only for sessions that are sent; a directory that is
   gone, is not a checkout or has no GitHub `origin` gives nulls, a detached head no branch.
-- It always answers with a collection, never `SourceError`: when `ccs` is missing or fails the
-  snapshot is empty and partial with the reason in `errors`
-  ([issue 6](https://github.com/Richard-Lynch/app-mission-control/issues/6)).
+- Design D3: when `ccs` cannot be run or prints no listing it raises `SourceError` and nothing is
+  sent, so the app keeps its last snapshot, which goes stale, and the run exits 1. When `ccs`
+  answers but an account, some rows or the approvals cannot be read, what was read is sent with
+  `complete: false` and the reason in `errors`.
 
 ## Shared pieces
 

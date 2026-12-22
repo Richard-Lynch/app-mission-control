@@ -6,6 +6,7 @@ every field the tool reports, including the ones the collector must never send.
 """
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ from app_mission_control.modules.collector.domain.sessions_config import (
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     ConfigError,
+    SourceError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
     SessionRecord,
@@ -599,7 +601,7 @@ async def test_live_sessions_are_always_sent_and_ended_ones_for_seven_days() -> 
     assert collection.complete
 
 
-# --- what cannot be read makes the snapshot partial, and says why (D3)
+# --- a tool that cannot be read at all sends nothing; a partly read one sends a partial (D3)
 
 
 @pytest.mark.anyio
@@ -607,23 +609,58 @@ async def test_live_sessions_are_always_sent_and_ended_ones_for_seven_days() -> 
     ("list_answer", "message"),
     [
         (CommandError("ccs could not be started: [Errno 2] /opt/tools/ccs"), "could not be run"),
+        (CommandError("ccs did not finish in 120 s"), "could not be run"),
         (answer("", 1, "Traceback: /home/tester/.config/cc"), "no readable answer (exit code 1)"),
+        (answer("", 0), "no readable answer (exit code 0)"),
         (answer("not json"), "no readable answer (exit code 0)"),
         (answer('{"sessions": "none"}'), "no readable answer (exit code 0)"),
     ],
 )
-async def test_a_missing_or_failing_tool_sends_an_empty_partial_snapshot(
+async def test_a_tool_that_cannot_be_read_at_all_sends_nothing_and_fails_the_run(
     list_answer: CommandResult | Exception, message: str
 ) -> None:
+    """No empty snapshot replaces the last good one: the app keeps it, and it goes stale."""
     runner = HostRunner(list_answer)
-    collection = await collect(runner)
-    assert collection.complete is False
-    assert collection.data == SessionsData(accounts=[], sessions=[])
-    (error,) = collection.errors
-    assert error.target == "ccs"
-    assert message in error.message
-    assert "/" not in error.message  # the tool's own words, and its paths, stay on the host
+    source = build_source(clock=FixedClock(), runner=runner)
+    with pytest.raises(SourceError, match=re.escape(message)):
+        await source.collect(CONFIG)
     assert runner.commands == [LIST]
+
+    sender = RecordingSender()
+    service = CollectorService(
+        loader=StaticLoader(),
+        sources=(source,),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    report = await service.run()
+    assert (report.ok, sender.sent) == (False, [])
+    (result,) = report.results
+    assert (result.source, result.outcome) == ("sessions", "failed")
+    assert message in (result.detail or "")
+
+
+@pytest.mark.anyio
+async def test_a_tool_that_answers_with_nothing_readable_in_it_still_sends_a_partial() -> None:
+    """The other side of the line: it ran and listed, so what it says is sent, marked partial."""
+    sources = {"claude agents --json [a1]": "cannot read: /home/tester/.claude"}
+    runner = HostRunner(answer(listing(sources=sources), returncode=2))
+    sender = RecordingSender()
+    service = CollectorService(
+        loader=StaticLoader(),
+        sources=(build_source(clock=FixedClock(), runner=runner),),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    assert (await service.run()).ok
+    ((_, snapshot),) = sender.sent
+    assert snapshot.complete is False
+    assert [error.model_dump() for error in snapshot.errors] == [
+        {"target": "a1", "message": "claude agents --json could not be read"}
+    ]
+    assert snapshot.data.model_dump() == {"accounts": [{"name": "a1"}], "sessions": []}
 
 
 @pytest.mark.anyio
