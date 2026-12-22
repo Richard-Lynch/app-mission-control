@@ -8,6 +8,61 @@ Generated from [template-core](https://github.com/Richard-Lynch/template-core):
 (or `make update` takes it locally, and `make drift` says whether you are behind). Start with
 [REPO.md](REPO.md), the map of this repo.
 
+The design, the contract and the delivery plan: [docs/design/mission-control-v1.md](docs/design/mission-control-v1.md).
+
+## How it fits together
+
+A collector on the host builds one snapshot per source (GitHub through `gh`, agent sessions through
+`ccs`) and sends it to the app; the app holds no credentials, keeps the latest snapshot of each
+source, and serves what it joins from them as REST, MCP tools and a web app.
+
+| Module (python)  | What it does                                                             |
+| ---------------- | ------------------------------------------------------------------------ |
+| `snapshots`      | the snapshot contract (schema 1), `PUT /api/snapshots/{source}`, `GET /api/snapshots`, the JSON-file store |
+| `workstreams`    | the read API's contract and its five routes and MCP tools (`/api/workstreams/...`) |
+| `collector`      | the host-side command line: config loader, sources, sender               |
+
+The contract is code: the pydantic models of those two modules, with one invented example per
+snapshot source and per read endpoint in [contract/examples/](contract/PURPOSE.md) that the python
+and the web tests both read. Every request passes the request guard
+(`python/src/app_mission_control/guard.py`): the app answers only to the hosts in
+`APP_MISSION_CONTROL_ALLOWED_HOSTS` (default: `127.0.0.1` and `localhost`), refuses a foreign
+`Origin`, takes writes as JSON only, and never sends a CORS header.
+
+## Collector (on the host)
+
+The collector is the one part that runs on the host, where `gh` and `ccs` are signed in. It needs
+only `uv`, which every template-core repo already needs:
+
+```bash
+make collect ARGS=--help   # what it takes; the first run builds its environment
+make collect               # one snapshot per source, sent to the app
+make collect-watch         # the same, every interval_s of the config
+```
+
+Underneath, that is one command, run from the checkout's root:
+
+```bash
+UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/app-mission-control/collector-venv" \
+  uv run --project python --locked --no-dev app-mission-control collector run --help
+```
+
+It installs this package at `python/uv.lock`'s versions into an environment of its own, outside the
+checkout, so the devcontainer's environment (`/opt/venv`, inside the container) is never touched
+and no `python/.venv` appears; `--locked` fails rather than rewrite `uv.lock`.
+
+Its config is a TOML file on the host, outside git, because it names real owners and repos:
+`~/.config/app-mission-control/collector.toml` (or `APP_MISSION_CONTROL_COLLECTOR_CONFIG`, or
+`--config`). Copy [docs/collector.example.toml](docs/collector.example.toml), an invented one, and
+check yours with `uv run ... app-mission-control collector config`. A missing or invalid file is an
+error that names the file.
+
+`make collect` exits 1 when a source failed. What each source does, one entry per source:
+
+- `github`: a placeholder until its stream lands; it is reported as failed and sends nothing.
+
+- `sessions`: a placeholder until its stream lands; it is reported as failed and sends nothing.
+
 ## Develop
 
 Host needs: docker (with compose), python3 and node (for the devcontainer CLI). Everything else runs

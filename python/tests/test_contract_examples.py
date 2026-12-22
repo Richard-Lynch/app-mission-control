@@ -1,0 +1,238 @@
+"""The committed examples (``contract/examples/``): each is its model, and they agree."""
+
+import json
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from app_mission_control.modules.snapshots.ports.models import (
+    LIVE_STATES,
+    GithubSnapshot,
+    SessionsSnapshot,
+)
+from app_mission_control.modules.workstreams.domain.models import (
+    AttentionItem,
+    IssueNode,
+    MilestonesResponse,
+    OverviewResponse,
+    PullsResponse,
+    SessionNode,
+    SessionsResponse,
+    WorkstreamResponse,
+)
+from tests.conftest import EXAMPLES, example
+
+MODELS: dict[str, type[BaseModel]] = {
+    "snapshot-github": GithubSnapshot,
+    "snapshot-sessions": SessionsSnapshot,
+    "read-overview": OverviewResponse,
+    "read-workstream": WorkstreamResponse,
+    "read-sessions": SessionsResponse,
+    "read-milestones": MilestonesResponse,
+    "read-pulls": PullsResponse,
+}
+NOW = "2026-01-01T12:01:00Z"  # when the read examples were answered (contract/PURPOSE.md)
+EPIC = "acme/rocket#1"
+
+GITHUB = GithubSnapshot.model_validate(example("snapshot-github"))
+SESSIONS = SessionsSnapshot.model_validate(example("snapshot-sessions"))
+OVERVIEW = OverviewResponse.model_validate(example("read-overview"))
+WORKSTREAM = WorkstreamResponse.model_validate(example("read-workstream"))
+TEAMS = SessionsResponse.model_validate(example("read-sessions"))
+MILESTONES = MilestonesResponse.model_validate(example("read-milestones"))
+PULLS = PullsResponse.model_validate(example("read-pulls"))
+
+
+def test_there_is_one_example_per_snapshot_source_and_read_endpoint() -> None:
+    assert sorted(path.name for path in EXAMPLES.iterdir()) == sorted(
+        f"{name}.json" for name in MODELS
+    )
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_each_example_validates_against_its_model_and_round_trips(name: str) -> None:
+    document = example(name)
+    parsed = MODELS[name].model_validate(document)
+    assert json.loads(parsed.model_dump_json()) == document
+
+
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_the_examples_are_invented(name: str) -> None:
+    """D9: only the invented owner, and nothing that looks like a host path."""
+    text = (EXAMPLES / f"{name}.json").read_text()
+    owners = {word.split("/")[0].strip('"') for word in text.split() if "#" in word and "/" in word}
+    assert owners <= {"acme"}
+    for forbidden in ("/Users/", "/home/", "C:\\\\"):
+        assert forbidden not in text
+
+
+def flat(nodes: list[SessionNode]) -> list[SessionNode]:
+    return [found for node in nodes for found in (node, *flat(node.children))]
+
+
+def tree_nodes(node: IssueNode) -> list[IssueNode]:
+    return [node, *(found for child in node.children for found in tree_nodes(child))]
+
+
+def test_every_response_carries_the_snapshots_freshness() -> None:
+    for response in (OVERVIEW, WORKSTREAM, TEAMS, MILESTONES, PULLS):
+        assert response.freshness == OVERVIEW.freshness
+    github, sessions = OVERVIEW.freshness.github, OVERVIEW.freshness.sessions
+    assert github is not None
+    assert sessions is not None
+    for fresh, snapshot, age_s in ((github, GITHUB, 60), (sessions, SESSIONS, 30)):
+        assert fresh.collected_at == snapshot.collected_at
+        assert (fresh.complete, fresh.errors) == (snapshot.complete, snapshot.errors)
+        assert (fresh.age_s, fresh.stale) == (age_s, False)
+
+
+def test_the_pulls_are_the_snapshots_placed() -> None:
+    sent = {pull.ref: pull.model_dump() for pull in GITHUB.data.pulls}
+    answered = {
+        pull.ref: pull.model_dump(exclude={"workstream", "sessions"}) for pull in PULLS.pulls
+    }
+    assert answered == sent
+    assert [pull.ref for pull in PULLS.pulls] == [
+        "acme/launchpad#9",
+        "acme/rocket#5",
+        "acme/rocket#6",
+    ]
+    assert {pull.ref: pull.workstream for pull in PULLS.pulls} == {
+        "acme/launchpad#9": None,
+        "acme/rocket#5": EPIC,
+        "acme/rocket#6": EPIC,
+    }
+    in_workstream = [pull for pull in PULLS.pulls if pull.workstream == EPIC]
+    assert WORKSTREAM.pulls == in_workstream
+
+
+def test_the_sessions_are_the_snapshots_placed() -> None:
+    sent = {
+        session.session_id: session.model_dump(exclude={"attached_to"})
+        for session in SESSIONS.data.sessions
+    }
+    added = {"last_activity_at", "workstream", "attach_reason", "children"}
+    answered = {node.session_id: node.model_dump(exclude=added) for node in flat(TEAMS.teams)}
+    assert answered == sent
+    by_id = {node.session_id: node for node in flat(TEAMS.teams)}
+    for record in SESSIONS.data.sessions:
+        node = by_id[record.session_id]
+        times = [at for at in (record.last_agent_at, record.last_user_at) if at is not None]
+        assert node.last_activity_at == max(times, default=record.started_at)
+        if record.attached_to is not None:
+            assert (node.workstream, node.attach_reason) == (record.attached_to, "explicit")
+        assert (node.workstream is None) == (node.attach_reason is None)
+        for child in node.children:
+            assert child.parent_session_id == node.session_id
+    assert [root.parent_session_id for root in TEAMS.teams] == [None, None, None]
+    assert [root.started_at for root in TEAMS.teams] == sorted(r.started_at for r in TEAMS.teams)
+    assert {node.attach_reason for node in by_id.values()} == {
+        "explicit",
+        "branch",
+        "lineage",
+        None,
+    }
+    attached = [
+        node.model_dump(exclude={"children"}) for node in by_id.values() if node.workstream == EPIC
+    ]
+    assert sorted(attached, key=lambda session: session["started_at"]) == [
+        session.model_dump() for session in WORKSTREAM.sessions
+    ]
+
+
+def test_the_milestones_are_the_snapshots_placed() -> None:
+    sent = [milestone.model_dump() for milestone in GITHUB.data.milestones]
+    assert [m.model_dump(exclude={"workstreams"}) for m in MILESTONES.milestones] == sent
+    assert [(m.repo, m.number, m.workstreams) for m in MILESTONES.milestones] == [
+        ("acme/launchpad", 1, []),
+        ("acme/rocket", 1, [EPIC]),
+    ]
+    assert WORKSTREAM.milestones == [m for m in MILESTONES.milestones if EPIC in m.workstreams]
+
+
+def test_the_tree_is_the_epic_and_every_descendant() -> None:
+    issues = {issue.ref: issue for issue in GITHUB.data.issues}
+    nodes = tree_nodes(WORKSTREAM.tree)
+    assert WORKSTREAM.tree.ref == EPIC
+    descendants = {ref for ref, issue in issues.items() if issue.parent == EPIC}
+    assert {node.ref for node in nodes} == {EPIC, *descendants}
+    closing = {issue: pull.ref for pull in GITHUB.data.pulls for issue in pull.closes}
+    for node in nodes:
+        issue = issues[node.ref]
+        assert (node.title, node.state, node.state_reason, node.url, node.labels) == (
+            issue.title,
+            issue.state,
+            issue.state_reason,
+            issue.url,
+            issue.labels,
+        )
+        assert (node.milestone.number if node.milestone else None) == issue.milestone
+        assert [blocker.ref for blocker in node.blocked_by] == issue.blocked_by
+        assert node.pulls == ([closing[node.ref]] if node.ref in closing else [])
+        numbers = [int(child.ref.rsplit("#", 1)[1]) for child in node.children]
+        assert numbers == sorted(numbers)
+    card = WORKSTREAM.workstream
+    below = [issues[node.ref] for node in nodes[1:]]
+    assert card.progress.model_dump() == {
+        "total": len(below),
+        "completed": sum(issue.state == "closed" for issue in below),
+    }
+    assert (card.id, card.title, card.url) == (EPIC, issues[EPIC].title, issues[EPIC].url)
+
+
+def test_the_overview_counts_what_the_snapshots_hold() -> None:
+    counts = OVERVIEW.counts
+    assert OVERVIEW.workstreams == [WORKSTREAM.workstream]
+    assert counts.workstreams == len(OVERVIEW.workstreams)
+    assert counts.open_issues == sum(issue.state == "open" for issue in GITHUB.data.issues)
+    assert counts.open_pulls == sum(pull.state == "open" for pull in GITHUB.data.pulls)
+    live = [session for session in SESSIONS.data.sessions if session.state in LIVE_STATES]
+    assert counts.live_sessions == len(live)
+    severities = [item.severity for item in OVERVIEW.attention]
+    assert (counts.attention_act, counts.attention_watch) == (
+        severities.count("act"),
+        severities.count("watch"),
+    )
+    assert [u.model_dump() for u in OVERVIEW.unattached] == [
+        {"repo": "acme/launchpad", "open_issues": 1, "open_pulls": 1, "live_sessions": 1}
+    ]
+
+
+def test_an_unattached_row_may_have_no_repo() -> None:
+    """Live sessions in no workstream and no repo are one row, ``repo`` null (design G8)."""
+    row = {"repo": None, "open_issues": 0, "open_pulls": 0, "live_sessions": 2}
+    document = example("read-overview")
+    rows = document["unattached"]
+    assert isinstance(rows, list)
+    overview = OverviewResponse.model_validate({**document, "unattached": [*rows, row]})
+    assert [u.repo for u in overview.unattached] == ["acme/launchpad", None]
+    assert overview.model_dump(mode="json")["unattached"][-1] == row
+    with pytest.raises(ValidationError):
+        OverviewResponse.model_validate({**document, "unattached": [{**row, "repo": ""}]})
+
+
+def ordered(items: list[AttentionItem]) -> list[AttentionItem]:
+    return sorted(items, key=lambda item: (item.severity != "act", item.title))
+
+
+def test_the_attention_lists_agree_and_are_ordered() -> None:
+    assert OVERVIEW.attention == ordered(OVERVIEW.attention)
+    mine = [item for item in OVERVIEW.attention if item.workstream == EPIC]
+    assert WORKSTREAM.attention == mine
+    card = WORKSTREAM.workstream.attention
+    assert (card.act, card.watch) == (
+        sum(item.severity == "act" for item in mine),
+        sum(item.severity == "watch" for item in mine),
+    )
+    assert {item.rule for item in OVERVIEW.attention} == {
+        "partial-source",
+        "pr-failing",
+        "pr-ready",
+        "session-waiting",
+        "session-failed",
+        "issue-ready",
+        "issue-orphan",
+    }
+    urls = {item.ref: item.url for item in OVERVIEW.attention}
+    for ref, url in urls.items():
+        assert (url is None) == ref.startswith(("session:", "source:"))

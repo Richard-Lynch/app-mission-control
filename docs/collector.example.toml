@@ -1,0 +1,34 @@
+# The collector's config: an invented example (design D9, D10).
+#
+# Copy it to ~/.config/app-mission-control/collector.toml on the host and edit it there. That file
+# names real owners and repos, so it stays outside git. `make collect ARGS="--config <path>"` (or
+# APP_MISSION_CONTROL_COLLECTOR_CONFIG) reads another file; `app-mission-control collector config`
+# checks it and prints what the collector read.
+
+# Where the app is: the local run's loopback address. Snapshots go to <app_url>/api/snapshots/...
+app_url = "http://127.0.0.1:8000"
+
+# Seconds between collections under `make collect-watch`.
+interval_s = 300
+
+# One block per source below: each source's options are its own, and all of them are optional.
+
+# --- github: what the GitHub source scans.
+[github]
+# Every repo of these owners is scanned...
+owners = ["acme"]
+# ...and these repos besides.
+repos = ["initech/tps-reports"]
+
+# --- sessions: what the sessions source does with what it finds.
+# Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.
+# The first rule that matches wins; a session no rule matches is attached by its branch or its
+# crew lineage, or listed as unattached. Matchers: repo (exact), branch and name (globs).
+[[sessions.attach]]
+epic = "acme/rocket#1"
+repo = "acme/launchpad"
+branch = "survey/*"
+
+[[sessions.attach]]
+epic = "acme/rocket#1"
+name = "guidance-*"

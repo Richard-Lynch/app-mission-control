@@ -1,0 +1,49 @@
+{
+  "freshness": {
+    "github": {
+      "collected_at": "2026-01-01T12:00:00Z",
+      "age_s": 60,
+      "stale": false,
+      "complete": true,
+      "errors": []
+    },
+    "sessions": {
+      "collected_at": "2026-01-01T12:00:30Z",
+      "age_s": 30,
+      "stale": false,
+      "complete": false,
+      "errors": [
+        {
+          "target": "a2",
+          "message": "crew approvals could not be read"
+        }
+      ]
+    }
+  },
+  "milestones": [
+    {
+      "repo": "acme/launchpad",
+      "number": 1,
+      "title": "Pad refit",
+      "state": "open",
+      "due_on": null,
+      "open_issues": 1,
+      "closed_issues": 0,
+      "url": "https://github.com/acme/launchpad/milestone/1",
+      "workstreams": []
+    },
+    {
+      "repo": "acme/rocket",
+      "number": 1,
+      "title": "First flight",
+      "state": "open",
+      "due_on": "2026-02-01T00:00:00Z",
+      "open_issues": 2,
+      "closed_issues": 1,
+      "url": "https://github.com/acme/rocket/milestone/1",
+      "workstreams": [
+        "acme/rocket#1"
+      ]
+    }
+  ]
+}

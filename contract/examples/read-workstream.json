@@ -1,0 +1,318 @@
+{
+  "freshness": {
+    "github": {
+      "collected_at": "2026-01-01T12:00:00Z",
+      "age_s": 60,
+      "stale": false,
+      "complete": true,
+      "errors": []
+    },
+    "sessions": {
+      "collected_at": "2026-01-01T12:00:30Z",
+      "age_s": 30,
+      "stale": false,
+      "complete": false,
+      "errors": [
+        {
+          "target": "a2",
+          "message": "crew approvals could not be read"
+        }
+      ]
+    }
+  },
+  "workstream": {
+    "id": "acme/rocket#1",
+    "title": "Epic: first flight",
+    "url": "https://github.com/acme/rocket/issues/1",
+    "repo": "acme/rocket",
+    "progress": {
+      "total": 4,
+      "completed": 1
+    },
+    "open_pulls": 1,
+    "failing_pulls": 0,
+    "sessions": {
+      "busy": 1,
+      "idle": 1,
+      "ended": 1
+    },
+    "ready": 1,
+    "blocked": 1,
+    "last_activity_at": "2026-01-01T11:58:00Z",
+    "attention": {
+      "act": 2,
+      "watch": 2
+    }
+  },
+  "tree": {
+    "ref": "acme/rocket#1",
+    "title": "Epic: first flight",
+    "state": "open",
+    "state_reason": null,
+    "url": "https://github.com/acme/rocket/issues/1",
+    "labels": [
+      "kind:epic"
+    ],
+    "milestone": null,
+    "blocked_by": [],
+    "pulls": [],
+    "sessions": [],
+    "children": [
+      {
+        "ref": "acme/rocket#2",
+        "title": "Design the guidance loop",
+        "state": "closed",
+        "state_reason": "completed",
+        "url": "https://github.com/acme/rocket/issues/2",
+        "labels": [
+          "kind:design"
+        ],
+        "milestone": {
+          "repo": "acme/rocket",
+          "number": 1,
+          "title": "First flight"
+        },
+        "blocked_by": [],
+        "pulls": [
+          "acme/rocket#6"
+        ],
+        "sessions": [],
+        "children": []
+      },
+      {
+        "ref": "acme/rocket#3",
+        "title": "Build the guidance loop",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/rocket/issues/3",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": {
+          "repo": "acme/rocket",
+          "number": 1,
+          "title": "First flight"
+        },
+        "blocked_by": [],
+        "pulls": [
+          "acme/rocket#5"
+        ],
+        "sessions": [
+          "11111111-1111-4111-8111-111111111111"
+        ],
+        "children": []
+      },
+      {
+        "ref": "acme/rocket#4",
+        "title": "Flight test",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/rocket/issues/4",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": {
+          "repo": "acme/rocket",
+          "number": 1,
+          "title": "First flight"
+        },
+        "blocked_by": [
+          {
+            "ref": "acme/rocket#3",
+            "open": true
+          }
+        ],
+        "pulls": [],
+        "sessions": [],
+        "children": []
+      },
+      {
+        "ref": "acme/launchpad#8",
+        "title": "Fuel line checks",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/launchpad/issues/8",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": null,
+        "blocked_by": [],
+        "pulls": [],
+        "sessions": [],
+        "children": []
+      }
+    ]
+  },
+  "pulls": [
+    {
+      "ref": "acme/rocket#5",
+      "title": "Guidance loop",
+      "state": "open",
+      "draft": false,
+      "url": "https://github.com/acme/rocket/pull/5",
+      "head_ref": "feat/guidance-loop",
+      "base_ref": "main",
+      "author": "ada-example",
+      "closes": [
+        "acme/rocket#3"
+      ],
+      "review_decision": "approved",
+      "checks": {
+        "state": "passing",
+        "failing": []
+      },
+      "merge_state": "clean",
+      "created_at": "2025-12-29T09:00:00Z",
+      "updated_at": "2026-01-01T11:45:00Z",
+      "merged_at": null,
+      "workstream": "acme/rocket#1",
+      "sessions": [
+        "11111111-1111-4111-8111-111111111111"
+      ]
+    },
+    {
+      "ref": "acme/rocket#6",
+      "title": "Guidance design notes",
+      "state": "merged",
+      "draft": false,
+      "url": "https://github.com/acme/rocket/pull/6",
+      "head_ref": "docs/guidance-design",
+      "base_ref": "main",
+      "author": "ada-example",
+      "closes": [
+        "acme/rocket#2"
+      ],
+      "review_decision": "approved",
+      "checks": {
+        "state": "passing",
+        "failing": []
+      },
+      "merge_state": "unknown",
+      "created_at": "2025-12-15T09:00:00Z",
+      "updated_at": "2025-12-20T10:00:00Z",
+      "merged_at": "2025-12-20T10:00:00Z",
+      "workstream": "acme/rocket#1",
+      "sessions": []
+    }
+  ],
+  "sessions": [
+    {
+      "session_id": "44444444-4444-4444-8444-444444444444",
+      "name": "survey-fuel-lines",
+      "account": "a2",
+      "kind": "background",
+      "state": "failed",
+      "backend": "bg",
+      "repo": "acme/launchpad",
+      "repo_dir": "launchpad-survey",
+      "branch": "survey/fuel-lines",
+      "worktree": true,
+      "parent_session_id": null,
+      "remote_control": "none",
+      "pending_approvals": null,
+      "waiting": false,
+      "started_at": "2026-01-01T06:00:00Z",
+      "last_agent_at": "2026-01-01T06:55:00Z",
+      "last_user_at": "2026-01-01T06:00:00Z",
+      "ended_at": "2026-01-01T07:00:00Z",
+      "last_activity_at": "2026-01-01T06:55:00Z",
+      "workstream": "acme/rocket#1",
+      "attach_reason": "explicit"
+    },
+    {
+      "session_id": "11111111-1111-4111-8111-111111111111",
+      "name": "guidance-lead",
+      "account": "a1",
+      "kind": "background",
+      "state": "busy",
+      "backend": "bg",
+      "repo": "acme/rocket",
+      "repo_dir": "rocket-guidance",
+      "branch": "feat/guidance-loop",
+      "worktree": true,
+      "parent_session_id": null,
+      "remote_control": "ok",
+      "pending_approvals": 1,
+      "waiting": false,
+      "started_at": "2026-01-01T08:00:00Z",
+      "last_agent_at": "2026-01-01T11:58:00Z",
+      "last_user_at": "2026-01-01T08:00:00Z",
+      "ended_at": null,
+      "last_activity_at": "2026-01-01T11:58:00Z",
+      "workstream": "acme/rocket#1",
+      "attach_reason": "branch"
+    },
+    {
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "name": "guidance-tests",
+      "account": "a1",
+      "kind": "background",
+      "state": "idle",
+      "backend": "bg",
+      "repo": null,
+      "repo_dir": "scratch",
+      "branch": null,
+      "worktree": false,
+      "parent_session_id": "11111111-1111-4111-8111-111111111111",
+      "remote_control": "none",
+      "pending_approvals": 0,
+      "waiting": false,
+      "started_at": "2026-01-01T09:00:00Z",
+      "last_agent_at": "2026-01-01T11:30:00Z",
+      "last_user_at": null,
+      "ended_at": null,
+      "last_activity_at": "2026-01-01T11:30:00Z",
+      "workstream": "acme/rocket#1",
+      "attach_reason": "lineage"
+    }
+  ],
+  "milestones": [
+    {
+      "repo": "acme/rocket",
+      "number": 1,
+      "title": "First flight",
+      "state": "open",
+      "due_on": "2026-02-01T00:00:00Z",
+      "open_issues": 2,
+      "closed_issues": 1,
+      "url": "https://github.com/acme/rocket/milestone/1",
+      "workstreams": [
+        "acme/rocket#1"
+      ]
+    }
+  ],
+  "attention": [
+    {
+      "rule": "pr-ready",
+      "severity": "act",
+      "title": "Guidance loop",
+      "ref": "acme/rocket#5",
+      "url": "https://github.com/acme/rocket/pull/5",
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "session-waiting",
+      "severity": "act",
+      "title": "guidance-lead",
+      "ref": "session:11111111-1111-4111-8111-111111111111",
+      "url": null,
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "issue-ready",
+      "severity": "watch",
+      "title": "Fuel line checks",
+      "ref": "acme/launchpad#8",
+      "url": "https://github.com/acme/launchpad/issues/8",
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "session-failed",
+      "severity": "watch",
+      "title": "survey-fuel-lines",
+      "ref": "session:44444444-4444-4444-8444-444444444444",
+      "url": null,
+      "workstream": "acme/rocket#1"
+    }
+  ]
+}

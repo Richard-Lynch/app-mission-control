@@ -39,8 +39,9 @@ so every view is designed mobile-first and works at 360 px wide.
 - **How the collector runs on the host.** It is part of the Python package (a module with CLI
   commands) and runs on the host through `uv run` from `python/`: `uv` is already a host requirement
   of every template-core repo, and it gives the collector the same validated models the app uses.
-  `make collect` and `make collect-watch` are host targets (`HOST_TARGETS` in `project.mk`). Nothing
-  else is installed on the host. The collector finds the app at the URL in its config file.
+  `make collect` and `make collect-watch` are host targets (`HOST_TARGETS` in `project.mk`). They
+  give `uv` an environment of its own outside the checkout, so the devcontainer's is never touched.
+  Nothing else is installed on the host. The collector finds the app at the URL in its config file.
 - The same split serves a hosted deployment later: the app moves, the sessions collector stays on
   the Mac, and a server-side GitHub source can replace the host one behind the same contract.
 
@@ -54,7 +55,7 @@ so every view is designed mobile-first and works at 360 px wide.
 | D4  | No database stack in v1: the store is validated JSON files on a volume behind a port       | Two small documents; a `db` stack can replace the adapter when history is wanted            |
 | D5  | A workstream is an open issue with sub-issues and no parent. Its tree is every descendant, in any repo; a child with children of its own is a sub-tree, never a second workstream. `sub_issues_*` in a snapshot count direct children; the app computes whole-tree progress | Matches how work is already tracked; needs no new bookkeeping |
 | D6  | Sessions attach to work by evidence only, first match wins: an explicit `attached_to` set by the collector from the host's attach rules, then branch → PR → issue → epic, then crew lineage (the nearest attached ancestor); otherwise they are listed as unattached | Guessing from names misleads; unattached is honest and visible. The rules stay on the host (D10); only their result travels |
-| D7  | The app publishes on `127.0.0.1` only. Every request (REST, MCP over HTTP, static) is refused unless its `Host` is in an allowlist from settings (default `127.0.0.1:<port>` and `localhost:<port>`) and it carries no `Origin` outside that allowlist; no CORS headers are ever sent; writes require `Content-Type: application/json` | Local v1 has no login. The Host check is what stops a web page that rebinds its DNS name to loopback from reading the data or forging snapshots; auth in front is a precondition of any hosted deployment |
+| D7  | The app publishes on `127.0.0.1` only. Every request (REST, MCP over HTTP, static) is refused (403) unless its `Host` is in an allowlist from settings and it carries no `Origin` outside that allowlist; no CORS headers are ever sent; writes, and any request of any method that carries a body, require `Content-Type: application/json` (415 otherwise) and a body within the size cap (413); a repeated `Host`, `Origin` or `Content-Length`, or a `Content-Length` that is not ASCII digits, is refused (400). An allowlist entry is a host with or without a port, and without one it allows any port: the default is `127.0.0.1` and `localhost` on any port, because Docker assigns the dev servers' host ports, and the local run (D13) pins its own (`127.0.0.1:<port>`, `localhost:<port>`) | Local v1 has no login. The Host check is what stops a web page that rebinds its DNS name to loopback from reading the data or forging snapshots; auth in front is a precondition of any hosted deployment |
 | D8  | No transcript text, prompts or replies are collected in v1: only metadata                  | Keeps the data low-sensitivity until there is auth                                          |
 | D9  | The repo is public: fixtures, examples, screenshots and tests use invented data only       | Real repo, issue and session names never enter git; real data lives in the volume and `data/` |
 | D10 | Which owners, repos and attach rules to collect is collector config on the host, outside git | Same reason as D9                                                                         |
@@ -80,11 +81,23 @@ so every view is designed mobile-first and works at 360 px wide.
 ```
 
 The app rejects an unknown `schema`, a `source` that differs from the path, and a body that fails
-validation (422, nothing stored), and a body over 20 MB (413). Timestamps are RFC 3339 in UTC to
-the second (`2026-01-01T12:00:00Z`); the collector converts whatever its tools emit. Each entry in
-`errors` names what failed (the repo or the account) and why. `GET /api/snapshots` lists each source with `collected_at`,
-`received_at`, `complete`, `errors` and item counts. References are strings: a repo is
-`owner/name`, an issue or PR is `owner/name#number`.
+validation (422, nothing stored), a content type that is not JSON (415) and a body over 20 MB (413).
+A stored snapshot is answered with `{ "source", "received_at", "counts" }`. Every field is required
+and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
+Timestamps are RFC 3339 in UTC to the second (`2026-01-01T12:00:00Z`); the collector converts
+whatever its tools emit. Each entry in `errors` is `{ "target": "…", "message": "…" }`: what failed
+(the repo or the account) and why. References are strings: a repo is `owner/name`, an issue or PR
+is `owner/name#number`.
+
+`GET /api/snapshots` answers `{ "sources": [...] }`, one entry per source in the order above, each
+`{ "source", "state", "detail", "collected_at", "received_at", "collector", "complete", "errors",
+"counts" }`. `state` is `reported`, `absent` (the source never reported) or `unreadable` (what the
+store holds is corrupt or of another schema; `detail` says what, and it is never shown as absent).
+`counts` is the number of items per list of `data`; unless `reported` it is empty, `errors` is
+empty and the other fields are null.
+
+The models are `python/src/app_mission_control/modules/snapshots/domain/models.py`; an invented
+example of each source's snapshot is in `contract/examples/`.
 
 ### 4.1 `github` data
 
@@ -104,13 +117,22 @@ the second (`2026-01-01T12:00:00Z`); the collector converts whatever its tools e
 }
 ```
 
-`state` for a PR is `open`, `merged` or `closed`. `checks.state` is `passing`, `failing`, `pending`
+`state` for an issue or a milestone is `open` or `closed`; an issue's `state_reason` is `completed`,
+`not_planned`, `duplicate`, `reopened` or null, and its `milestone` is a milestone number in its own
+repo or null. `state` for a PR is `open`, `merged` or `closed`. `checks.state` is `passing`, `failing`, `pending`
 or `none`: it is `failing` only when a check ended in failure, timed out or failed to start (a
 cancelled or skipped check alone is not a failure), and `failing` names those checks.
 `review_decision` is `approved`, `changes_requested`, `review_required` or null. `merge_state` is
 GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unstable`, `has_hooks`,
 `draft` or `unknown`; it is what says a PR can merge now, whatever the review rules are.
-`blocked_by` lists refs; a blocker outside the snapshot counts as open. Issues:
+`blocked_by` lists refs; a blocker outside the snapshot counts as open. A PR's `author` is a login
+and never empty: when GitHub reports no author (the account was deleted), the collector sends the
+placeholder `ghost`, the name GitHub itself shows for it. The models hold a snapshot to what one
+field says of another, and reject it otherwise: `closed_at` is set exactly when an issue is `closed`,
+`merged_at` exactly when a PR is `merged`, and `checks.failing` is non-empty exactly when
+`checks.state` is `failing`. A value that is absent is null, never an empty string: a label, an
+assignee, a check's name, and in section 4.2 a session's `name`, `branch` and `parent_session_id`,
+are non-empty when given. Issues:
 every open issue, and closed ones that are a descendant of an open workstream's epic or closed in the last 14 days.
 PRs: every open one, and those merged or closed in the last 14 days.
 
@@ -133,13 +155,14 @@ PRs: every open one, and those merged or closed in the last 14 days.
 | `kind`              | `background`, `interactive`, `transcript`, `record`; all are sent                                  |
 | `backend`           | `bg`, `tmux`, `ext` or null                                                                        |
 | `name`              | may be null (unnamed sessions)                                                                     |
-| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `repo_dir` is the directory's name, never a path |
+| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `repo_dir` is the directory's name, never a path: a value with a path separator, or `.` or `..`, is rejected |
 | `parent_session_id` | crew lineage; null for a root                                                                      |
 | `attached_to`       | an epic ref set by the host's attach rules (D6), else null                                         |
 | `remote_control`    | `ok`, `down` or `none`                                                                             |
 | `pending_approvals` | open crew approvals for the session; null when they cannot be read                                 |
 | `waiting`           | true when the session is blocked on a permission prompt or a question                              |
-| `ended_at`          | for a session that is not live, when it was last updated; null while live                          |
+| `last_agent_at`, `last_user_at` | when the agent last answered and the user last wrote; each null when that has not happened |
+| `ended_at`          | for a session that is not live, when it was last updated; null while live. A snapshot that breaks either half is rejected |
 
 Live sessions are always sent; ended ones only when `ended_at` is in the last 7 days. The collector
 builds each session from an allowlist of fields: anything else the tool reports, including any field
@@ -163,27 +186,45 @@ A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 
 
 | Shape       | Fields                                                                                                   |
 | ----------- | -------------------------------------------------------------------------------------------------------- |
-| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`} over the whole tree below the epic, `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open children with no open blocker, PR or live session), `blocked` (open children with an open blocker), `last_activity_at`, `attention` {`act`, `watch`} |
+| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`} over the whole tree below the epic, `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open issues in the tree with no open child, blocker, PR or live session: G1), `blocked` (open issues in the tree with an open blocker: G2), `last_activity_at` (the latest `updated_at` of the epic, its tree and its PRs, and `last_activity_at` of its sessions), `attention` {`act`, `watch`} (its attention items, counted) |
 | `counts`    | `workstreams`, `open_issues`, `open_pulls`, `live_sessions`, `attention_act`, `attention_watch`          |
-| `unattached`| per repo: `repo`, `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); repos with all zeros are omitted |
+| `unattached`| per repo: `repo` (or null), `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); rows with all zeros are omitted. Rows are by `repo`; the row with `repo` null comes last (G8) |
 | IssueNode   | `ref`, `title`, `state`, `state_reason`, `url`, `labels[]`, `milestone` {`repo`, `number`, `title`} or null, `blocked_by[]` {`ref`, `open`}, `pulls[]` (refs), `sessions[]` (session ids), `children[]` (IssueNode, in issue-number order) |
 | Pull        | the section 4.1 fields, plus `workstream` (id or null) and `sessions[]` (ids of sessions on its head branch) |
-| Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `lineage` or null) |
+| Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user; `started_at` when both are null), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `lineage` or null) |
 | SessionNode | Session plus `children[]` (SessionNode, by `started_at`)                                                 |
 | Milestone   | the section 4.1 fields, plus `workstreams[]` (ids with an issue in it)                                   |
 
 A PR belongs to the workstream of the first issue it closes that is in one. An issue's `sessions`
 are those on the head branch of a PR that closes it. Lists are ordered: attention `act` first then
-by `title`; workstreams by `last_activity_at`, newest first; pulls and milestones by repo then number.
+by `title`; workstreams by `last_activity_at`, newest first; pulls and milestones by repo then number;
+sessions, and the roots of `teams`, by `started_at`. When a stored snapshot is unreadable (section
+4) every endpoint answers 503 with the reason, never empty data.
 
-**The contract is code, landed once.** The first stream commits these response models, and one
-invented example JSON per endpoint (A1–A5) and per snapshot source, at a path both stacks' tests
-read. The read-model stream must return responses that validate against them; the web stream builds
+Where the rules above allow two readings, this is the one that holds:
+
+| ID  | Point                | Reading                                                                                                  |
+| --- | -------------------- | -------------------------------------------------------------------------------------------------------- |
+| G1  | The ready set        | `ready` and R7 count the same issues: every open issue anywhere in the tree below the epic (not only direct children, never the epic) that has no open child, no open blocker (G2), no open PR (G3) and no live session in its `sessions` |
+| G2  | The blocked set      | `blocked` counts every open issue anywhere in the tree below the epic with at least one open blocker, whether or not it has children. A blocker is open when it is an open issue in the snapshot, or is not in the snapshot at all (section 4.1); a closed one in the snapshot is not. No issue is both ready and blocked |
+| G3  | An open PR           | An issue "has an open PR" when a PR whose `state` is `open`, draft or not, lists it in `closes`. `open_pulls` counts open PRs, drafts included; `failing_pulls` counts open PRs, drafts included, whose `checks.state` is `failing`. Only the attention rules R3 and R4 leave drafts out |
+| G4  | Ordering ties        | Every ordering ends in a unique key, so the same data always answers in the same order: attention by severity, `title`, then `ref`; workstreams by `last_activity_at` then `id`; pulls and milestones by repo then number; sessions, `teams` roots and a SessionNode's `children` by `started_at` then `session_id`. Strings compare by code point, with no locale and no case folding; a number in a ref compares as a number |
+| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the repo and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its repo and `head_ref`, attached to it or not |
+| G6  | Which PRs are listed | A5 lists every PR in the GitHub snapshot, whatever its state (the snapshot already holds only the open ones and those merged or closed in the last 14 days). A2's `pulls[]` are those of them that belong to the workstream, whatever their state |
+| G7  | The orphan rule      | R8 fires for an open issue that is in no workstream: it is not a workstream's epic and not in any workstream's tree. That includes an open issue under a closed root, and one whose parent is not in the snapshot |
+| G8  | Unattached, no repo  | A live session in no workstream whose `repo` is null is counted in one `unattached` row whose `repo` is null, with `open_issues` and `open_pulls` 0. That row comes last, after the rows by `repo` |
+| G9  | What age is measured from | `age_s` is the app's clock when it answers minus the snapshot's `collected_at` (not `received_at`), in whole seconds and never below 0; a source is `stale` when `age_s` is greater than its limit. R6's 24 hours are measured from the same clock. The 14-day and 7-day windows of section 4 are the collector's, measured from its `collected_at` |
+
+**The contract is code, landed once.** The first stream commits these response models
+(`python/src/app_mission_control/modules/workstreams/domain/models.py`), and one invented example
+JSON per endpoint (A1–A5) and per snapshot source in `contract/examples/`, a path both stacks' tests
+read; the read examples are what the API answers for the snapshot examples (`contract/PURPOSE.md`). The read-model stream must return responses that validate against them; the web stream builds
 its schemas and fake from them. A change to a shape is a change to those files, reviewed as such.
 
 An `attention` item is `{ "rule": "…", "severity": "act" | "watch", "title": "…", "ref": "…",
 "url": "…" | null, "workstream": "…" | null }`. `ref` is an issue or PR ref, `session:<session_id>`
-or `source:<name>`; `url` is null for sessions and sources. Rules in v1:
+or `source:<name>`; `url` is null for sessions and sources. `title` is the issue's or PR's title,
+the session's name (its `session_id` when it has none) or the source's name. Rules in v1:
 
 | ID  | Rule                  | Fires when                                                              | Severity |
 | --- | --------------------- | ----------------------------------------------------------------------- | -------- |
@@ -197,7 +238,8 @@ or `source:<name>`; `url` is null for sessions and sources. Rules in v1:
 | R8  | `issue-orphan`        | An open issue is neither an epic nor a child of one                     | watch    |
 
 The same queries are MCP tools (`workstreams_overview`, `workstreams_get`, `workstreams_sessions`,
-`workstreams_milestones`, `workstreams_pulls`) so an agent can ask what a person sees.
+`workstreams_milestones`, `workstreams_pulls`) so an agent can ask what a person sees;
+`workstreams_get` takes the workstream's id as `ref`.
 
 ## 6. Web
 
@@ -223,8 +265,13 @@ defaults. No write actions.
   the volume and so the last snapshots survive.
 - `make collect` runs the collector once on the host; `make collect-watch` repeats it on an
   interval. Scheduling it permanently is a Mac configuration change and is tracked separately.
-- The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a file
-  on the host outside git; the repo ships an invented example.
+- The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
+  file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
+  `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented
+  example, `docs/collector.example.toml`. A missing or invalid file is an error that names it.
+- The app keeps the snapshots in the directory `APP_MISSION_CONTROL_SNAPSHOTS_DIR` names. Its
+  default is `../data/snapshots` from the working directory: the checkout's gitignored `data/` under
+  `make serve`, and `/data/snapshots` in the image, where the local run mounts its volume.
 
 ## 8. Delivery plan
 

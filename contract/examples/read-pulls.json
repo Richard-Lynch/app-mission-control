@@ -1,0 +1,101 @@
+{
+  "freshness": {
+    "github": {
+      "collected_at": "2026-01-01T12:00:00Z",
+      "age_s": 60,
+      "stale": false,
+      "complete": true,
+      "errors": []
+    },
+    "sessions": {
+      "collected_at": "2026-01-01T12:00:30Z",
+      "age_s": 30,
+      "stale": false,
+      "complete": false,
+      "errors": [
+        {
+          "target": "a2",
+          "message": "crew approvals could not be read"
+        }
+      ]
+    }
+  },
+  "pulls": [
+    {
+      "ref": "acme/launchpad#9",
+      "title": "Gantry paint spec",
+      "state": "open",
+      "draft": false,
+      "url": "https://github.com/acme/launchpad/pull/9",
+      "head_ref": "docs/paint-spec",
+      "base_ref": "main",
+      "author": "grace-example",
+      "closes": [
+        "acme/launchpad#7"
+      ],
+      "review_decision": "review_required",
+      "checks": {
+        "state": "failing",
+        "failing": [
+          "lint"
+        ]
+      },
+      "merge_state": "blocked",
+      "created_at": "2025-12-28T13:00:00Z",
+      "updated_at": "2025-12-31T16:00:00Z",
+      "merged_at": null,
+      "workstream": null,
+      "sessions": []
+    },
+    {
+      "ref": "acme/rocket#5",
+      "title": "Guidance loop",
+      "state": "open",
+      "draft": false,
+      "url": "https://github.com/acme/rocket/pull/5",
+      "head_ref": "feat/guidance-loop",
+      "base_ref": "main",
+      "author": "ada-example",
+      "closes": [
+        "acme/rocket#3"
+      ],
+      "review_decision": "approved",
+      "checks": {
+        "state": "passing",
+        "failing": []
+      },
+      "merge_state": "clean",
+      "created_at": "2025-12-29T09:00:00Z",
+      "updated_at": "2026-01-01T11:45:00Z",
+      "merged_at": null,
+      "workstream": "acme/rocket#1",
+      "sessions": [
+        "11111111-1111-4111-8111-111111111111"
+      ]
+    },
+    {
+      "ref": "acme/rocket#6",
+      "title": "Guidance design notes",
+      "state": "merged",
+      "draft": false,
+      "url": "https://github.com/acme/rocket/pull/6",
+      "head_ref": "docs/guidance-design",
+      "base_ref": "main",
+      "author": "ada-example",
+      "closes": [
+        "acme/rocket#2"
+      ],
+      "review_decision": "approved",
+      "checks": {
+        "state": "passing",
+        "failing": []
+      },
+      "merge_state": "unknown",
+      "created_at": "2025-12-15T09:00:00Z",
+      "updated_at": "2025-12-20T10:00:00Z",
+      "merged_at": "2025-12-20T10:00:00Z",
+      "workstream": "acme/rocket#1",
+      "sessions": []
+    }
+  ]
+}

@@ -22,6 +22,7 @@ below are generated: `make docs-index` rewrites them, and `make lint` fails whil
 
 **Directories**
 
+- [`contract/`](contract/PURPOSE.md): Invented example documents of the snapshot contract and the read API, which the python and the web tests both read.
 - [`data/`](data/PURPOSE.md): Local datasets, exports and large fixtures for this checkout.
 - [`docs/`](docs/PURPOSE.md): This project's documentation, committed and reviewed like code.
 - [`logs/`](logs/PURPOSE.md): Agent session output, run logs and scratch files for this checkout.
@@ -32,8 +33,11 @@ below are generated: `make docs-index` rewrites them, and `make lint` fails whil
 
 **Modules** (depends on: from `make deps-sync`; `common` is implicit)
 
+- [`collector`](python/src/app_mission_control/modules/collector/MODULE.md): Host-side collector: build one snapshot per source and send it to the app. (depends on: `snapshots`)
 - [`common`](python/src/app_mission_control/modules/common/MODULE.md): Generic ports and adapters every module may use (the clock). (depends on: none)
 - [`hello`](python/src/app_mission_control/modules/hello/MODULE.md): A hello-world module: replace its echo tool with your own. (depends on: none)
+- [`snapshots`](python/src/app_mission_control/modules/snapshots/MODULE.md): Validate, store and list the latest snapshot each collector source sent. (depends on: none)
+- [`workstreams`](python/src/app_mission_control/modules/workstreams/MODULE.md): Workstreams, sessions, milestones and pull requests joined from the latest snapshots. (depends on: `snapshots`)
 
 <!-- dk:index:end -->
 

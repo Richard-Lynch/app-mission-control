@@ -19,10 +19,17 @@ class Settings(BaseSettings):
     )
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
-    cors_origins: tuple[str, ...] = Field(
-        default=(),
+    allowed_hosts: tuple[str, ...] = Field(
+        default=("127.0.0.1", "localhost"),
         description=(
-            "Origins allowed by CORS, as a JSON list. Empty (the default) adds no CORS "
-            "middleware: the browser reaches the API through its own origin."
+            "Hosts the app answers to, as a JSON list (design D7): a request whose Host, or whose "
+            "Origin when it sends one, is not in the list is refused. An entry is a name or "
+            "address with or without a port; without one it allows any port, which the dev "
+            "servers need (Docker assigns their host ports). The local run pins its port."
         ),
+    )
+    max_body_bytes: int = Field(
+        default=20 * 1024 * 1024,
+        gt=0,
+        description="Largest request body the app reads (a snapshot: 20 MB); over it is a 413.",
     )
