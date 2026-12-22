@@ -99,9 +99,7 @@ class _Cycle:
 
     def error(self, target: str, message: str) -> None:
         """Record what could not be read: the snapshot is then partial."""
-        entry = SnapshotError(target=target, message=message)
-        if entry not in self.errors:
-            self.errors.append(entry)
+        self.errors.append(SnapshotError(target=target, message=message))
 
     def charge(self, cost: int, remaining: int) -> None:
         """Count what a query cost; at the floor, no further query is sent this cycle."""
@@ -346,12 +344,9 @@ class GithubSource:
             ),
             key=_order,
         )
-        seen: set[str] = set()
+        # The walk ends: a node is queued only by its one parent, and an epic has none.
         while queue:
             ref = queue.pop(0)
-            if ref in seen:
-                continue
-            seen.add(ref)
             held = sum(1 for issue in issues.values() if issue.parent == ref)
             if held < issues[ref].sub_issues_total:
                 repo, _, number = ref.partition("#")

@@ -24,6 +24,7 @@ from app_mission_control.modules.collector.application.service import (
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    CommandResult,
 )
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
@@ -231,7 +232,7 @@ async def test_the_closed_descendants_of_an_open_epic_are_fetched_wherever_they_
 
 
 @pytest.mark.anyio
-async def test_a_tree_that_loops_is_walked_once() -> None:
+async def test_a_tree_github_reports_as_a_loop_is_still_walked_to_an_end() -> None:
     answers = one_repo() | {
         "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1", total=1)),
         "SubIssues acme/rocket#1": sub_issues(
@@ -583,6 +584,70 @@ async def test_an_item_the_contract_refuses_is_left_out_and_reported() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_repo_a_milestone_or_an_issue_the_contract_refuses_is_reported_too() -> None:
+    milestone = {
+        "number": 1,
+        "title": "First flight",
+        "state": "PAUSED",
+        "dueOn": None,
+        "url": "https://github.com/acme/rocket/milestone/1",
+        "openIssues": {"totalCount": 1},
+        "closedIssues": {"totalCount": 0},
+    }
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(
+            repo_node("acme/rocket", open_issues=1),
+            repo_node("acme/silo", open_issues=1) | {"url": "https://example.com/acme/silo"},
+        ),
+        "Milestones acme/rocket": body(repository={"milestones": page([milestone])}),
+        "OpenIssues acme/rocket": issues(
+            issue_node("acme/rocket#1") | {"stateReason": "SOMETHING_NEW"}
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert [message.split(": Input")[0] for _, message in problems(collection)] == [
+        "milestone 1: state",
+        "issue acme/rocket#1: state_reason",
+        "repo: url: String should match pattern '^https://github\\.com/\\S*$'",
+    ]
+    assert (data.milestones, data.issues) == ([], [])
+    assert [repo.repo for repo in data.repos] == ["acme/rocket"]
+    assert "OpenIssues acme/silo" not in gh.keys
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (CommandError("gh did not finish in 60 s"), "gh did not finish in 60 s"),
+        ({"name": "ideas"}, "default_branch: Field required"),
+        (failed(""), "gh exited 1"),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_default_branch_that_cannot_be_read_leaves_the_repo_out(
+    answer: Answer, message: str
+) -> None:
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(repo_node("acme/ideas", open_issues=1, branch=None)),
+        "GET repos/acme/ideas": answer,
+    }
+    data, collection, _ = await collected(answers)
+    assert problems(collection) == [("acme/ideas", f"default branch: {message}")]
+    assert data.repos == []
+
+
+@pytest.mark.anyio
+async def test_an_epic_whose_children_cannot_be_read_is_an_error() -> None:
+    answers = one_repo() | {
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1", total=2, completed=2)),
+        "SubIssues acme/rocket#1": body(repository={"issue": None}),
+    }
+    data, collection, _ = await collected(answers)
+    assert problems(collection) == [("acme/rocket", "sub-issues of #1: not found")]
+    assert [issue.ref for issue in data.issues] == ["acme/rocket#1"]
+
+
+@pytest.mark.anyio
 async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> None:
     limited = failed(
         "gh: API rate limit exceeded for user ID 1.",
@@ -601,6 +666,35 @@ async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> 
         ("acme/rocket", "rate limit: GitHub refused a query; not collected this cycle"),
     ]
     assert gh.keys[-1] == "RecentPulls acme/launchpad"
+
+
+@pytest.mark.anyio
+async def test_an_exhausted_budget_is_reported_with_the_points_left() -> None:
+    exhausted = failed(
+        "gh: API rate limit exceeded for user ID 1.",
+        {
+            "data": {"rateLimit": {"cost": 0, "remaining": 0}},
+            "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded."}],
+        },
+    )
+    answers = one_repo() | {"OpenIssues acme/rocket": exhausted}
+    _, collection, _ = await collected(answers)
+    reason = "rate limit: 0 points are left, below the floor of 1000; not collected this cycle"
+    assert problems(collection) == [
+        ("acme/rocket", "open issues: API rate limit exceeded."),
+        ("acme/rocket", f"closed issues: {reason}"),
+        ("acme/rocket", f"open PRs: {reason}"),
+        ("acme/rocket", f"merged and closed PRs: {reason}"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_answer_that_is_not_json_is_an_error() -> None:
+    garbled = CommandResult(returncode=0, stdout="<html>", stderr="")
+    _, collection, _ = await collected(one_repo() | {"Milestones acme/rocket": garbled})
+    [(target, message)] = problems(collection)
+    assert target == "acme/rocket"
+    assert message.startswith("milestones: an answer that is not the data asked for: ")
 
 
 @pytest.mark.anyio
