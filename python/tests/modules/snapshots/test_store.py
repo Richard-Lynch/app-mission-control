@@ -1,5 +1,6 @@
 """The JSON-file store: atomic, durable across restarts, and loud about what it cannot read."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -146,3 +147,20 @@ async def test_bytes_that_are_not_text_are_an_error(
     put(store.path("github"), b"\xff\xfe\x00")
     with pytest.raises(StoreUnreadableError, match="cannot be read"):
         await store.load("github")
+
+
+@pytest.mark.anyio
+async def test_concurrent_saves_leave_one_whole_snapshot_and_nothing_else(
+    store: JsonFileSnapshotStore, directory: Path
+) -> None:
+    """Each save writes its own temporary file and renames it: a reader never sees a torn one."""
+    candidates = [stored(received_at=f"2026-01-01T12:00:{second:02d}Z") for second in range(20)]
+    seen: list[StoredSnapshot | None] = []
+
+    async def read() -> None:
+        seen.append(await store.load("github"))
+
+    await asyncio.gather(*(job for one in candidates for job in (store.save(one), read())))
+    assert await store.load("github") in candidates
+    assert all(found is None or found in candidates for found in seen)
+    assert listing(directory) == ["github.json"]

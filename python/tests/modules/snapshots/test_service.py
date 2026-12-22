@@ -1,6 +1,7 @@
 """The use cases over an in-memory store: what is stored, listed and reported."""
 
-from datetime import UTC, datetime
+import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import TypeAdapter
@@ -139,3 +140,50 @@ async def test_each_stored_snapshot_is_logged_without_its_data(service: Snapshot
             "log_level": "info",
         }
     ]
+
+
+class SlowFirstStore(MemoryStore):
+    """A store whose first save is the slowest, so an unordered second one would finish first."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.saves = 0
+
+    async def save(self, stored: StoredSnapshot) -> None:
+        self.saves += 1
+        for _ in range(10 if self.saves == 1 else 0):
+            await asyncio.sleep(0)  # the first save is still writing while the second arrives
+        await super().save(stored)
+
+
+class TickingClock:
+    """A clock one second later each time it is asked."""
+
+    def __init__(self) -> None:
+        self.at = NOW
+
+    def now(self) -> datetime:
+        self.at += timedelta(seconds=1)
+        return self.at
+
+
+@pytest.mark.anyio
+async def test_concurrent_puts_to_one_source_leave_the_later_one_stored() -> None:
+    """Puts to a source are stored in the order they are received: the last received stays."""
+    store = SlowFirstStore()
+    service = SnapshotsService(store=store, clock=TickingClock())
+    later = GITHUB.model_copy(update={"complete": False})
+    first, second = await asyncio.gather(
+        service.put("github", GITHUB), service.put("github", later)
+    )
+    assert first.received_at < second.received_at
+    kept = store.stored["github"]
+    assert (kept.received_at, kept.snapshot) == (second.received_at, later)
+
+
+@pytest.mark.anyio
+async def test_puts_to_different_sources_do_not_wait_for_each_other() -> None:
+    store = SlowFirstStore()
+    service = SnapshotsService(store=store, clock=TickingClock())
+    await asyncio.gather(service.put("github", GITHUB), service.put("sessions", SESSIONS))
+    assert list(store.stored) == ["sessions", "github"]  # the slow github save did not block it

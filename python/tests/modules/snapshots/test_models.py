@@ -7,6 +7,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app_mission_control.modules.snapshots.domain.models import (
+    TIMESTAMP_PATTERN,
     GithubSnapshot,
     SessionsSnapshot,
     Snapshot,
@@ -151,6 +152,8 @@ SESSIONS_VIOLATIONS: list[tuple[Path, object]] = [
     ((*LIVE, "repo_dir"), "code\\rocket"),
     ((*LIVE, "repo_dir"), ""),
     ((*LIVE, "repo_dir"), None),
+    ((*LIVE, "repo_dir"), "."),
+    ((*LIVE, "repo_dir"), ".."),
     ((*LIVE, "worktree"), None),
     ((*LIVE, "attached_to"), "acme/rocket"),
     ((*LIVE, "remote_control"), "up"),
@@ -237,6 +240,26 @@ def test_timestamps_parse_to_utc_and_print_to_the_second() -> None:
     at = TIMESTAMP.validate_python("2026-01-01T12:00:00Z")
     assert at == datetime(2026, 1, 1, 12, tzinfo=UTC)
     assert TIMESTAMP.dump_json(at) == b'"2026-01-01T12:00:00Z"'
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "٢٠٢٦-01-01T12:00:00Z",  # Arabic-Indic digits
+        f"2026-01-01T12:00:0{chr(0xFF10)}Z",  # a fullwidth zero
+        "2026-01-0¹T12:00:00Z",  # a superscript one is not matched by \d either way
+    ],
+)
+def test_a_timestamp_is_ascii_digits(value: str) -> None:
+    assert TIMESTAMP_PATTERN.fullmatch(value) is None
+    with pytest.raises(ValidationError):
+        TIMESTAMP.validate_python(value)
+
+
+def test_a_repo_dir_names_a_directory() -> None:
+    """Not a path, and not ``.`` or ``..``, which name one relative to somewhere."""
+    for name in ("rocket", "rocket.git", ".dotfiles", "..rocket", "a..b", "..."):
+        SNAPSHOT.validate_python(changed(example("snapshot-sessions"), (*LIVE, "repo_dir"), name))
 
 
 def test_a_datetime_must_be_utc_to_the_second_too() -> None:

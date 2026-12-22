@@ -1,5 +1,6 @@
 """Implements the use cases (``ports/inbound.py``). Framework-free: its collaborators are ports."""
 
+import asyncio
 from datetime import datetime
 from typing import Literal
 
@@ -44,6 +45,11 @@ class SnapshotsService(SnapshotsUseCases):
     def __init__(self, store: SnapshotStore, clock: Clock) -> None:
         self._store = store
         self._clock = clock
+        # One lock per source: a put is stamped and saved under it, so puts to a source are
+        # stored in the order they were stamped and the latest received is the one that stays.
+        self._ordering: dict[SourceName, asyncio.Lock] = {
+            source: asyncio.Lock() for source in SOURCES
+        }
 
     def _now(self) -> datetime:
         return self._clock.now().replace(microsecond=0)
@@ -60,8 +66,9 @@ class SnapshotsService(SnapshotsUseCases):
         if snapshot.source != source:
             msg = f"the snapshot's source is {snapshot.source!r}, sent to {source!r}"
             raise SnapshotSourceMismatchError(msg)
-        stored = StoredSnapshot(received_at=self._now(), snapshot=snapshot)
-        await self._store.save(stored)
+        async with self._ordering[source]:
+            stored = StoredSnapshot(received_at=self._now(), snapshot=snapshot)
+            await self._store.save(stored)
         receipt = SnapshotReceipt(
             source=source, received_at=stored.received_at, counts=counts(snapshot)
         )

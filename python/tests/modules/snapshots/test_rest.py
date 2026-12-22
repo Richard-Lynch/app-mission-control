@@ -239,6 +239,24 @@ def test_a_corrupt_or_other_schema_file_is_listed_as_unreadable_never_absent(
     assert states(seeded)["github"] == "reported"
 
 
+@pytest.mark.parametrize(
+    "content",
+    ["{corrupt", "", "[]", json.dumps({"snapshot": {"schema": 2}}), "\x00\x01"],
+)
+def test_a_put_replaces_a_corrupt_stored_file(
+    seeded: TestClient, directory: Path, content: str
+) -> None:
+    """What is on disk is never read on the way in: a bad file cannot block its own repair."""
+    (directory / "github.json").write_text(content)
+    later = changed(example("snapshot-github"), ("collected_at",), "2026-01-01T13:00:00Z")
+    r = seeded.put(GITHUB, json=later)
+    assert (r.status_code, r.json()["source"]) == (200, "github")
+    assert json.loads((directory / "github.json").read_text())["snapshot"] == later
+    github = seeded.get(SNAPSHOTS).json()["sources"][0]
+    assert (github["state"], github["collected_at"]) == ("reported", "2026-01-01T13:00:00Z")
+    assert sorted(path.name for path in directory.iterdir()) == ["github.json"]
+
+
 def test_routes_delegate_to_the_use_case_port() -> None:
     use_cases = RecordingUseCases()
     app = FastAPI()

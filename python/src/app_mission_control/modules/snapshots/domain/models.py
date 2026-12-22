@@ -27,8 +27,14 @@ SCHEMA = 1
 type SourceName = Literal["github", "sessions"]
 SOURCES: tuple[SourceName, ...] = ("github", "sessions")
 
-_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# [0-9], not \d: in a str pattern \d also matches every other script's digits (Arabic-Indic,
+# fullwidth).
+TIMESTAMP_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _NAME = r"[A-Za-z0-9_.-]+"
+# A directory's name: no separator, and not "." or "..", which name one relative to somewhere.
+# Three alternatives and no lookahead, which pydantic's regex engine does not have: a name that
+# starts with no dot, one that starts with a single dot, one that starts with two and goes on.
+DIRECTORY_NAME_PATTERN = r"^(?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)$"
 REPO_PATTERN = rf"^{_NAME}/{_NAME}$"
 ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
 
@@ -44,7 +50,7 @@ def _utc_to_the_second(value: object) -> object:
     """
     msg = "must be RFC 3339 in UTC to the second, like 2026-01-01T12:00:00Z"
     if isinstance(value, str):
-        if _TIMESTAMP.fullmatch(value) is None:
+        if TIMESTAMP_PATTERN.fullmatch(value) is None:
             raise ValueError(msg)
         return value
     if isinstance(value, datetime):
@@ -211,8 +217,8 @@ class SessionFields(Contract):
             "or has no GitHub remote."
         )
     )
-    repo_dir: Annotated[str, Field(min_length=1, pattern=r"^[^/\\]+$")] = Field(
-        description="The working directory's name, never a path."
+    repo_dir: Annotated[str, Field(min_length=1, pattern=DIRECTORY_NAME_PATTERN)] = Field(
+        description="The working directory's name, never a path (nor . or ..)."
     )
     branch: str | None = Field(description="Null as for repo, or when the head is detached.")
     worktree: bool
