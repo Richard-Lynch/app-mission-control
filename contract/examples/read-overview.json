@@ -1,0 +1,123 @@
+{
+  "freshness": {
+    "github": {
+      "collected_at": "2026-01-01T12:00:00Z",
+      "age_s": 60,
+      "stale": false,
+      "complete": true,
+      "errors": []
+    },
+    "sessions": {
+      "collected_at": "2026-01-01T12:00:30Z",
+      "age_s": 30,
+      "stale": false,
+      "complete": false,
+      "errors": [
+        {
+          "target": "a2",
+          "message": "crew approvals could not be read"
+        }
+      ]
+    }
+  },
+  "counts": {
+    "workstreams": 1,
+    "open_issues": 5,
+    "open_pulls": 2,
+    "live_sessions": 3,
+    "attention_act": 3,
+    "attention_watch": 4
+  },
+  "attention": [
+    {
+      "rule": "pr-failing",
+      "severity": "act",
+      "title": "Gantry paint spec",
+      "ref": "acme/launchpad#9",
+      "url": "https://github.com/acme/launchpad/pull/9",
+      "workstream": null
+    },
+    {
+      "rule": "pr-ready",
+      "severity": "act",
+      "title": "Guidance loop",
+      "ref": "acme/rocket#5",
+      "url": "https://github.com/acme/rocket/pull/5",
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "session-waiting",
+      "severity": "act",
+      "title": "guidance-lead",
+      "ref": "session:11111111-1111-4111-8111-111111111111",
+      "url": null,
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "issue-ready",
+      "severity": "watch",
+      "title": "Fuel line checks",
+      "ref": "acme/launchpad#8",
+      "url": "https://github.com/acme/launchpad/issues/8",
+      "workstream": "acme/rocket#1"
+    },
+    {
+      "rule": "issue-orphan",
+      "severity": "watch",
+      "title": "Repaint the gantry",
+      "ref": "acme/launchpad#7",
+      "url": "https://github.com/acme/launchpad/issues/7",
+      "workstream": null
+    },
+    {
+      "rule": "partial-source",
+      "severity": "watch",
+      "title": "sessions",
+      "ref": "source:sessions",
+      "url": null,
+      "workstream": null
+    },
+    {
+      "rule": "session-failed",
+      "severity": "watch",
+      "title": "survey-fuel-lines",
+      "ref": "session:44444444-4444-4444-8444-444444444444",
+      "url": null,
+      "workstream": "acme/rocket#1"
+    }
+  ],
+  "workstreams": [
+    {
+      "id": "acme/rocket#1",
+      "title": "Epic: first flight",
+      "url": "https://github.com/acme/rocket/issues/1",
+      "repo": "acme/rocket",
+      "progress": {
+        "total": 4,
+        "completed": 1
+      },
+      "open_pulls": 1,
+      "failing_pulls": 0,
+      "sessions": {
+        "busy": 1,
+        "idle": 1,
+        "ended": 1
+      },
+      "ready": 1,
+      "blocked": 1,
+      "last_activity_at": "2026-01-01T11:58:00Z",
+      "attention": {
+        "act": 2,
+        "watch": 2
+      }
+    }
+  ],
+  "unattached": [
+    {
+      "repo": "acme/launchpad",
+      "open_issues": 1,
+      "open_pulls": 1,
+      "live_sessions": 1
+    }
+  ]
+}

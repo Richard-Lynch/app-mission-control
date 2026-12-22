@@ -1,0 +1,325 @@
+"""The snapshot contract, schema 1: what a collector sends and the app stores.
+
+The single source of truth for design section 4 (``docs/design/mission-control-v1.md``): the
+envelope, the ``github`` and ``sessions`` data, and what ``GET /api/snapshots`` answers. Every model
+forbids unknown fields, so nothing a collector's tool reports beyond this contract (prompt or reply
+text, say: D8) is ever stored. Other modules import these through ``ports/models.py``.
+"""
+
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    model_validator,
+)
+
+SCHEMA = 1
+"""The contract's version: the only ``schema`` the app accepts."""
+
+type SourceName = Literal["github", "sessions"]
+SOURCES: tuple[SourceName, ...] = ("github", "sessions")
+
+_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_NAME = r"[A-Za-z0-9_.-]+"
+REPO_PATTERN = rf"^{_NAME}/{_NAME}$"
+ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
+
+
+def _utc_to_the_second(value: object) -> object:
+    """Accept only ``2026-01-01T12:00:00Z`` (or the same instant as a ``datetime``).
+
+    Returns:
+        The value, for pydantic to parse as an aware datetime.
+
+    Raises:
+        ValueError: The value is not UTC to the second.
+    """
+    msg = "must be RFC 3339 in UTC to the second, like 2026-01-01T12:00:00Z"
+    if isinstance(value, str):
+        if _TIMESTAMP.fullmatch(value) is None:
+            raise ValueError(msg)
+        return value
+    if isinstance(value, datetime):
+        if value.utcoffset() != timedelta(0) or value.microsecond:
+            raise ValueError(msg)
+        return value.astimezone(UTC)
+    raise ValueError(msg)
+
+
+Timestamp = Annotated[
+    AwareDatetime,
+    BeforeValidator(_utc_to_the_second),
+    Field(
+        description="RFC 3339 in UTC to the second.",
+        examples=["2026-01-01T12:00:00Z"],
+    ),
+]
+RepoRef = Annotated[
+    str, Field(pattern=REPO_PATTERN, description="A repo: owner/name.", examples=["acme/rocket"])
+]
+ItemRef = Annotated[
+    str,
+    Field(
+        pattern=ITEM_PATTERN,
+        description="An issue or a PR: owner/name#number.",
+        examples=["acme/rocket#12"],
+    ),
+]
+GithubUrl = Annotated[
+    str,
+    Field(
+        pattern=r"^https://github\.com/\S*$",
+        max_length=2048,
+        description="An https://github.com/ URL (D12): the web app renders it as a link.",
+        examples=["https://github.com/acme/rocket/issues/12"],
+    ),
+]
+Text = Annotated[str, Field(min_length=1)]
+
+
+class Contract(BaseModel):
+    """Base of every contract model: unknown fields are refused, values are immutable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+# --- envelope
+
+
+class CollectorInfo(Contract):
+    """Which collector built the snapshot."""
+
+    host: Text
+    version: Text
+
+
+class SnapshotError(Contract):
+    """One thing a collector could not read: the snapshot is then not ``complete`` (D3)."""
+
+    target: Text = Field(description="What failed: a repo (owner/name), an owner or an account.")
+    message: Text = Field(description="Why it failed.")
+
+
+# --- github data (section 4.1)
+
+
+class GithubRepo(Contract):
+    repo: RepoRef
+    url: GithubUrl
+    private: bool
+    default_branch: Text
+
+
+class GithubMilestone(Contract):
+    repo: RepoRef
+    number: PositiveInt
+    title: str
+    state: Literal["open", "closed"]
+    due_on: Timestamp | None
+    open_issues: NonNegativeInt
+    closed_issues: NonNegativeInt
+    url: GithubUrl
+
+
+class GithubIssue(Contract):
+    ref: ItemRef
+    title: str
+    state: Literal["open", "closed"]
+    state_reason: Literal["completed", "not_planned", "duplicate", "reopened"] | None
+    url: GithubUrl
+    labels: list[str]
+    milestone: PositiveInt | None = Field(description="A milestone number in the issue's repo.")
+    assignees: list[str]
+    parent: ItemRef | None
+    sub_issues_total: NonNegativeInt = Field(description="Direct children (D5).")
+    sub_issues_completed: NonNegativeInt = Field(description="Direct children that are closed.")
+    blocked_by: list[ItemRef] = Field(description="A blocker outside the snapshot counts as open.")
+    created_at: Timestamp
+    updated_at: Timestamp
+    closed_at: Timestamp | None
+
+
+class PullChecks(Contract):
+    state: Literal["passing", "failing", "pending", "none"] = Field(
+        description=(
+            "failing only when a check ended in failure, timed out or failed to start; a "
+            "cancelled or skipped check alone is not a failure."
+        )
+    )
+    failing: list[str] = Field(description="The names of the failing checks.")
+
+
+class GithubPull(Contract):
+    ref: ItemRef
+    title: str
+    state: Literal["open", "merged", "closed"]
+    draft: bool
+    url: GithubUrl
+    head_ref: Text
+    base_ref: Text
+    author: Text
+    closes: list[ItemRef]
+    review_decision: Literal["approved", "changes_requested", "review_required"] | None
+    checks: PullChecks
+    merge_state: Literal[
+        "clean", "blocked", "behind", "dirty", "unstable", "has_hooks", "draft", "unknown"
+    ] = Field(description="GitHub's merge state, lower-cased: clean means it can merge now.")
+    created_at: Timestamp
+    updated_at: Timestamp
+    merged_at: Timestamp | None
+
+
+class GithubData(Contract):
+    """Repos, milestones, issues and PRs, as section 4.1 scopes them."""
+
+    repos: list[GithubRepo]
+    milestones: list[GithubMilestone]
+    issues: list[GithubIssue]
+    pulls: list[GithubPull]
+
+
+# --- sessions data (section 4.2)
+
+type SessionState = Literal["busy", "idle", "stopped", "failed", "dead"]
+LIVE_STATES: frozenset[SessionState] = frozenset({"busy", "idle"})
+
+
+class SessionAccount(Contract):
+    name: Text
+
+
+class SessionFields(Contract):
+    """The section 4.2 fields every view of a session carries (all but ``attached_to``)."""
+
+    session_id: Text
+    name: str | None = Field(description="Null for an unnamed session.")
+    account: Text
+    kind: Literal["background", "interactive", "transcript", "record"]
+    state: SessionState = Field(description="Live means busy or idle.")
+    backend: Literal["bg", "tmux", "ext"] | None
+    repo: RepoRef | None = Field(
+        description=(
+            "From git in the session's working directory; null when it is gone, not a checkout "
+            "or has no GitHub remote."
+        )
+    )
+    repo_dir: Annotated[str, Field(min_length=1, pattern=r"^[^/\\]+$")] = Field(
+        description="The working directory's name, never a path."
+    )
+    branch: str | None = Field(description="Null as for repo, or when the head is detached.")
+    worktree: bool
+    parent_session_id: str | None = Field(description="Crew lineage; null for a root.")
+    remote_control: Literal["ok", "down", "none"]
+    pending_approvals: NonNegativeInt | None = Field(
+        description="Open crew approvals for the session; null when they cannot be read."
+    )
+    waiting: bool = Field(description="Blocked on a permission prompt or a question.")
+    started_at: Timestamp
+    last_agent_at: Timestamp | None = Field(description="Null when the agent has not answered.")
+    last_user_at: Timestamp | None = Field(description="Null when no user message was sent.")
+    ended_at: Timestamp | None = Field(
+        description="For a session that is not live, when it was last updated; null while live."
+    )
+
+    @model_validator(mode="after")
+    def _ended_exactly_when_not_live(self) -> Self:
+        if (self.state in LIVE_STATES) != (self.ended_at is None):
+            msg = "ended_at must be null while the session is live (busy, idle) and set otherwise"
+            raise ValueError(msg)
+        return self
+
+
+class SessionRecord(SessionFields):
+    """One session as the collector sends it."""
+
+    attached_to: ItemRef | None = Field(
+        description="An epic ref set by the host's attach rules (D6), else null."
+    )
+
+
+class SessionsData(Contract):
+    """Accounts and their sessions: live ones, and those ended in the last 7 days."""
+
+    accounts: list[SessionAccount]
+    sessions: list[SessionRecord]
+
+
+# --- the envelope, one per source
+
+
+class Envelope(Contract):
+    """What every snapshot carries around its ``data``."""
+
+    schema_version: Literal[1] = Field(alias="schema", description="The contract's version.")
+    collected_at: Timestamp
+    collector: CollectorInfo
+    complete: bool = Field(description="False when anything in ``errors`` cut the data short.")
+    errors: list[SnapshotError]
+
+    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+
+class GithubSnapshot(Envelope):
+    source: Literal["github"]
+    data: GithubData
+
+
+class SessionsSnapshot(Envelope):
+    source: Literal["sessions"]
+    data: SessionsData
+
+
+Snapshot = Annotated[GithubSnapshot | SessionsSnapshot, Field(discriminator="source")]
+
+
+class StoredSnapshot(Contract):
+    """A snapshot as the store keeps it: whole, with when the app received it."""
+
+    received_at: Timestamp
+    snapshot: Snapshot
+
+
+# --- GET /api/snapshots
+
+
+class SourceStatus(Contract):
+    """The latest snapshot of one source, without its data.
+
+    ``state`` is ``reported`` (a snapshot is stored), ``absent`` (the source never reported) or
+    ``unreadable`` (what the store holds is corrupt or of another schema: ``detail`` says what).
+    The other fields are null, and ``errors`` and ``counts`` empty, unless ``reported``.
+    """
+
+    source: SourceName
+    state: Literal["reported", "absent", "unreadable"]
+    detail: str | None
+    collected_at: Timestamp | None
+    received_at: Timestamp | None
+    collector: CollectorInfo | None
+    complete: bool | None
+    errors: list[SnapshotError]
+    counts: dict[str, NonNegativeInt] = Field(
+        description="Items per list of the snapshot's data (repos, issues, sessions, ...)."
+    )
+
+
+class SnapshotList(Contract):
+    """Every source the contract names, in its order."""
+
+    sources: list[SourceStatus]
+
+
+class SnapshotReceipt(Contract):
+    """What a stored ``PUT`` answers."""
+
+    source: SourceName
+    received_at: Timestamp
+    counts: dict[str, NonNegativeInt]

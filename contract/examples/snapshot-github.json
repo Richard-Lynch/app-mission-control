@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "source": "github",
+  "collected_at": "2026-01-01T12:00:00Z",
+  "collector": {
+    "host": "example-mac",
+    "version": "0.1.0"
+  },
+  "complete": true,
+  "errors": [],
+  "data": {
+    "repos": [
+      {
+        "repo": "acme/launchpad",
+        "url": "https://github.com/acme/launchpad",
+        "private": true,
+        "default_branch": "main"
+      },
+      {
+        "repo": "acme/rocket",
+        "url": "https://github.com/acme/rocket",
+        "private": false,
+        "default_branch": "main"
+      }
+    ],
+    "milestones": [
+      {
+        "repo": "acme/launchpad",
+        "number": 1,
+        "title": "Pad refit",
+        "state": "open",
+        "due_on": null,
+        "open_issues": 1,
+        "closed_issues": 0,
+        "url": "https://github.com/acme/launchpad/milestone/1"
+      },
+      {
+        "repo": "acme/rocket",
+        "number": 1,
+        "title": "First flight",
+        "state": "open",
+        "due_on": "2026-02-01T00:00:00Z",
+        "open_issues": 2,
+        "closed_issues": 1,
+        "url": "https://github.com/acme/rocket/milestone/1"
+      }
+    ],
+    "issues": [
+      {
+        "ref": "acme/launchpad#7",
+        "title": "Repaint the gantry",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/launchpad/issues/7",
+        "labels": [
+          "kind:chore"
+        ],
+        "milestone": 1,
+        "assignees": [],
+        "parent": null,
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+        "blocked_by": [],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2025-12-28T12:00:00Z",
+        "closed_at": null
+      },
+      {
+        "ref": "acme/launchpad#8",
+        "title": "Fuel line checks",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/launchpad/issues/8",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": null,
+        "assignees": [],
+        "parent": "acme/rocket#1",
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+        "blocked_by": [],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2025-12-31T09:00:00Z",
+        "closed_at": null
+      },
+      {
+        "ref": "acme/rocket#1",
+        "title": "Epic: first flight",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/rocket/issues/1",
+        "labels": [
+          "kind:epic"
+        ],
+        "milestone": null,
+        "assignees": [],
+        "parent": null,
+        "sub_issues_total": 4,
+        "sub_issues_completed": 1,
+        "blocked_by": [],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2026-01-01T09:00:00Z",
+        "closed_at": null
+      },
+      {
+        "ref": "acme/rocket#2",
+        "title": "Design the guidance loop",
+        "state": "closed",
+        "state_reason": "completed",
+        "url": "https://github.com/acme/rocket/issues/2",
+        "labels": [
+          "kind:design"
+        ],
+        "milestone": 1,
+        "assignees": [
+          "ada-example"
+        ],
+        "parent": "acme/rocket#1",
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+        "blocked_by": [],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2025-12-20T10:00:00Z",
+        "closed_at": "2025-12-20T10:00:00Z"
+      },
+      {
+        "ref": "acme/rocket#3",
+        "title": "Build the guidance loop",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/rocket/issues/3",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": 1,
+        "assignees": [
+          "ada-example"
+        ],
+        "parent": "acme/rocket#1",
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+        "blocked_by": [],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2026-01-01T11:00:00Z",
+        "closed_at": null
+      },
+      {
+        "ref": "acme/rocket#4",
+        "title": "Flight test",
+        "state": "open",
+        "state_reason": null,
+        "url": "https://github.com/acme/rocket/issues/4",
+        "labels": [
+          "kind:build"
+        ],
+        "milestone": 1,
+        "assignees": [],
+        "parent": "acme/rocket#1",
+        "sub_issues_total": 0,
+        "sub_issues_completed": 0,
+        "blocked_by": [
+          "acme/rocket#3"
+        ],
+        "created_at": "2025-12-01T09:00:00Z",
+        "updated_at": "2025-12-30T15:00:00Z",
+        "closed_at": null
+      }
+    ],
+    "pulls": [
+      {
+        "ref": "acme/launchpad#9",
+        "title": "Gantry paint spec",
+        "state": "open",
+        "draft": false,
+        "url": "https://github.com/acme/launchpad/pull/9",
+        "head_ref": "docs/paint-spec",
+        "base_ref": "main",
+        "author": "grace-example",
+        "closes": [
+          "acme/launchpad#7"
+        ],
+        "review_decision": "review_required",
+        "checks": {
+          "state": "failing",
+          "failing": [
+            "lint"
+          ]
+        },
+        "merge_state": "blocked",
+        "created_at": "2025-12-28T13:00:00Z",
+        "updated_at": "2025-12-31T16:00:00Z",
+        "merged_at": null
+      },
+      {
+        "ref": "acme/rocket#5",
+        "title": "Guidance loop",
+        "state": "open",
+        "draft": false,
+        "url": "https://github.com/acme/rocket/pull/5",
+        "head_ref": "feat/guidance-loop",
+        "base_ref": "main",
+        "author": "ada-example",
+        "closes": [
+          "acme/rocket#3"
+        ],
+        "review_decision": "approved",
+        "checks": {
+          "state": "passing",
+          "failing": []
+        },
+        "merge_state": "clean",
+        "created_at": "2025-12-29T09:00:00Z",
+        "updated_at": "2026-01-01T11:45:00Z",
+        "merged_at": null
+      },
+      {
+        "ref": "acme/rocket#6",
+        "title": "Guidance design notes",
+        "state": "merged",
+        "draft": false,
+        "url": "https://github.com/acme/rocket/pull/6",
+        "head_ref": "docs/guidance-design",
+        "base_ref": "main",
+        "author": "ada-example",
+        "closes": [
+          "acme/rocket#2"
+        ],
+        "review_decision": "approved",
+        "checks": {
+          "state": "passing",
+          "failing": []
+        },
+        "merge_state": "unknown",
+        "created_at": "2025-12-15T09:00:00Z",
+        "updated_at": "2025-12-20T10:00:00Z",
+        "merged_at": "2025-12-20T10:00:00Z"
+      }
+    ]
+  }
+}

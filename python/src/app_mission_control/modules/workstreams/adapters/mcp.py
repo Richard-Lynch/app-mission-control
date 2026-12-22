@@ -1,0 +1,55 @@
+"""MCP interface: ``main.py`` mounts it under the module's name, so ``get`` is ``workstreams_get``.
+
+The same queries as the REST routes, so an agent can ask what a person sees (design section 5).
+"""
+
+from fastmcp import FastMCP
+
+from app_mission_control.modules.snapshots.ports.models import (
+    ItemRef,
+)
+from app_mission_control.modules.workstreams.domain.models import (
+    MilestonesResponse,
+    OverviewResponse,
+    PullsResponse,
+    SessionsResponse,
+    WorkstreamResponse,
+)
+from app_mission_control.modules.workstreams.ports.inbound import (
+    WorkstreamsUseCases,
+)
+
+# MCP tool annotations (the spec's camelCase keys): a read-only, repeatable, closed-world tool.
+_READ_ONLY = {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False}
+
+
+def build_mcp_server(use_cases: WorkstreamsUseCases) -> FastMCP:
+    """Create the tools, delegating every call to ``use_cases``."""
+    server = FastMCP(name="workstreams")
+
+    @server.tool(annotations=_READ_ONLY)
+    async def overview() -> OverviewResponse:
+        """Counts, the attention list, a card per workstream, and what is in none."""
+        return await use_cases.overview()
+
+    @server.tool(annotations=_READ_ONLY)
+    async def get(ref: ItemRef) -> WorkstreamResponse:
+        """One workstream by its id (its epic's ref, owner/name#number)."""
+        return await use_cases.get(ref)
+
+    @server.tool(annotations=_READ_ONLY)
+    async def sessions() -> SessionsResponse:
+        """Every session, as a forest by crew lineage."""
+        return await use_cases.sessions()
+
+    @server.tool(annotations=_READ_ONLY)
+    async def milestones() -> MilestonesResponse:
+        """Every milestone, with the workstreams that have an issue in it."""
+        return await use_cases.milestones()
+
+    @server.tool(annotations=_READ_ONLY)
+    async def pulls() -> PullsResponse:
+        """Every pull request, placed in its workstream."""
+        return await use_cases.pulls()
+
+    return server

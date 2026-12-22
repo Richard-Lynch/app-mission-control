@@ -1,0 +1,282 @@
+"""The read API's contract: every shape of design section 5 (``docs/design/mission-control-v1.md``).
+
+The single source of truth for what ``/api/workstreams/*`` and the ``workstreams_*`` MCP tools
+answer. Field types are the snapshot contract's (section 4) unless said; one invented example per
+endpoint is committed in ``contract/examples/`` and validated against these models by the tests.
+A change to a shape is a change to this file and those examples, reviewed as such.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, NonNegativeInt, PositiveInt
+
+from app_mission_control.modules.snapshots.ports.models import (
+    Contract,
+    GithubMilestone,
+    GithubPull,
+    GithubUrl,
+    ItemRef,
+    RepoRef,
+    SessionFields,
+    SnapshotError,
+    Timestamp,
+)
+
+WorkstreamId = Annotated[ItemRef, Field(description="A workstream's id: its epic's ref.")]
+SessionId = Annotated[str, Field(min_length=1, description="A session's session_id.")]
+
+# Freshness sits beside the payload of every response.
+
+
+class SourceFreshness(Contract):
+    """How current one source's latest snapshot is."""
+
+    collected_at: Timestamp
+    age_s: NonNegativeInt = Field(description="Seconds since collected_at, when answering.")
+    stale: bool = Field(description="Older than the source's limit (default 15 minutes).")
+    complete: bool
+    errors: list[SnapshotError]
+
+
+class Freshness(Contract):
+    """Each source's freshness; null for a source that has never reported."""
+
+    github: SourceFreshness | None
+    sessions: SourceFreshness | None
+
+
+class Response(Contract):
+    """Base of every response: its payload sits beside ``freshness``."""
+
+    freshness: Freshness
+
+
+# Attention items.
+
+type AttentionRule = Literal[
+    "stale-source",
+    "partial-source",
+    "pr-failing",
+    "pr-ready",
+    "session-waiting",
+    "session-failed",
+    "issue-ready",
+    "issue-orphan",
+]
+"""R1 to R8 of the design, in its order."""
+
+type Severity = Literal["act", "watch"]
+
+ATTENTION_REF_PATTERN = (
+    r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+|source:(?:github|sessions))$"
+)
+
+
+class AttentionItem(Contract):
+    """One thing that needs the reader, or is stuck."""
+
+    rule: AttentionRule
+    severity: Severity
+    title: str
+    ref: Annotated[str, Field(pattern=ATTENTION_REF_PATTERN)] = Field(
+        description="An issue or PR ref, session:<session_id> or source:<name>."
+    )
+    url: GithubUrl | None = Field(description="Null for sessions and sources.")
+    workstream: WorkstreamId | None
+
+
+class AttentionCounts(Contract):
+    act: NonNegativeInt
+    watch: NonNegativeInt
+
+
+# The overview, A1.
+
+
+class Progress(Contract):
+    """Issues over the whole tree below the epic (the epic itself is not counted)."""
+
+    total: NonNegativeInt
+    completed: NonNegativeInt
+
+
+class SessionCounts(Contract):
+    busy: NonNegativeInt
+    idle: NonNegativeInt
+    ended: NonNegativeInt
+
+
+class Card(Contract):
+    """One workstream: an open issue with sub-issues and no parent (D5)."""
+
+    id: WorkstreamId
+    title: str
+    url: GithubUrl
+    repo: RepoRef
+    progress: Progress
+    open_pulls: NonNegativeInt
+    failing_pulls: NonNegativeInt
+    sessions: SessionCounts
+    ready: NonNegativeInt = Field(
+        description="Open children with no open blocker, PR or live session."
+    )
+    blocked: NonNegativeInt = Field(description="Open children with an open blocker.")
+    last_activity_at: Timestamp
+    attention: AttentionCounts
+
+
+class Counts(Contract):
+    workstreams: NonNegativeInt
+    open_issues: NonNegativeInt
+    open_pulls: NonNegativeInt
+    live_sessions: NonNegativeInt
+    attention_act: NonNegativeInt
+    attention_watch: NonNegativeInt
+
+
+class Unattached(Contract):
+    """What one repo has in no workstream; a repo with all zeros is omitted."""
+
+    repo: RepoRef
+    open_issues: NonNegativeInt
+    open_pulls: NonNegativeInt
+    live_sessions: NonNegativeInt
+
+
+class OverviewResponse(Response):
+    """A1, ``/overview``."""
+
+    counts: Counts
+    attention: list[AttentionItem] = Field(description="act first, then by title.")
+    workstreams: list[Card] = Field(description="By last_activity_at, newest first.")
+    unattached: list[Unattached]
+
+
+# One workstream, A2.
+
+
+class MilestoneRef(Contract):
+    repo: RepoRef
+    number: PositiveInt
+    title: str
+
+
+class Blocker(Contract):
+    ref: ItemRef
+    open: bool = Field(description="True too for a blocker outside the snapshot.")
+
+
+class IssueNode(Contract):
+    """An issue in a workstream's tree, with its sub-issues."""
+
+    ref: ItemRef
+    title: str
+    state: Literal["open", "closed"]
+    state_reason: Literal["completed", "not_planned", "duplicate", "reopened"] | None
+    url: GithubUrl
+    labels: list[str]
+    milestone: MilestoneRef | None
+    blocked_by: list[Blocker]
+    pulls: list[ItemRef] = Field(description="The PRs that close it.")
+    sessions: list[SessionId] = Field(
+        description="Sessions on the head branch of a PR that closes it."
+    )
+    children: list[IssueNode] = Field(description="In issue-number order.")
+
+
+class Pull(GithubPull):
+    """A PR (section 4.1), placed in its workstream."""
+
+    workstream: WorkstreamId | None = Field(
+        description="The workstream of the first issue it closes that is in one."
+    )
+    sessions: list[SessionId] = Field(description="Sessions on its head branch.")
+
+
+class Session(SessionFields):
+    """A session (section 4.2 without ``attached_to``), placed in its workstream (D6)."""
+
+    last_activity_at: Timestamp = Field(
+        description="The later of last_agent_at and last_user_at; started_at when both are null."
+    )
+    workstream: WorkstreamId | None
+    attach_reason: Literal["explicit", "branch", "lineage"] | None = Field(
+        description="The evidence that attached it; null when it is unattached."
+    )
+
+
+class SessionNode(Session):
+    """A session and the sessions it started."""
+
+    children: list[SessionNode] = Field(description="By started_at.")
+
+
+class Milestone(GithubMilestone):
+    """A milestone (section 4.1) and the workstreams with an issue in it."""
+
+    workstreams: list[WorkstreamId]
+
+
+class WorkstreamResponse(Response):
+    """A2, ``/items/{owner}/{repo}/{number}``."""
+
+    workstream: Card
+    tree: IssueNode = Field(description="The epic, with every descendant.")
+    pulls: list[Pull]
+    sessions: list[Session]
+    milestones: list[Milestone]
+    attention: list[AttentionItem]
+
+
+# Sessions, milestones and pulls: A3, A4 and A5.
+
+
+class SessionsResponse(Response):
+    """A3, ``/sessions``."""
+
+    teams: list[SessionNode] = Field(
+        description=(
+            "A forest by lineage: a root is a session whose parent is null or not in the snapshot."
+        )
+    )
+
+
+class MilestonesResponse(Response):
+    """A4, ``/milestones``."""
+
+    milestones: list[Milestone] = Field(description="By repo, then number.")
+
+
+class PullsResponse(Response):
+    """A5, ``/pulls``."""
+
+    pulls: list[Pull] = Field(description="By repo, then number.")
+
+
+RESPONSE_MODELS: tuple[type[Response], ...] = (
+    OverviewResponse,
+    WorkstreamResponse,
+    SessionsResponse,
+    MilestonesResponse,
+    PullsResponse,
+)
+SHAPES: tuple[type[Contract], ...] = (
+    *RESPONSE_MODELS,
+    Freshness,
+    SourceFreshness,
+    AttentionItem,
+    AttentionCounts,
+    Card,
+    Progress,
+    SessionCounts,
+    Counts,
+    Unattached,
+    IssueNode,
+    MilestoneRef,
+    Blocker,
+    Pull,
+    Session,
+    SessionNode,
+    Milestone,
+)
+"""Every model of the read API: the OpenAPI document names each of them."""

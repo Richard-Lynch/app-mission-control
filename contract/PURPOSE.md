@@ -1,0 +1,46 @@
+---
+name: contract
+purpose: Invented example documents of the snapshot contract and the read API, which the python and the web tests both read.
+owner: project
+committed: true
+contents: [examples/ (one JSON per snapshot source and per read endpoint)]
+---
+
+# contract
+
+The contract between the collector, the app and the web app is code: the pydantic models in
+`python/src/app_mission_control/modules/snapshots/domain/models.py` (design section 4) and
+`python/src/app_mission_control/modules/workstreams/domain/models.py` (design section 5). This
+directory holds one example document per shape, so every stream builds against the same data.
+
+Everything here is invented (design D9): no real repo, issue, session, account or host.
+
+## examples/
+
+| File                     | What it is                                             | Model                |
+| ------------------------ | ------------------------------------------------------ | -------------------- |
+| `snapshot-github.json`   | body of `PUT /api/snapshots/github`                    | `GithubSnapshot`     |
+| `snapshot-sessions.json` | body of `PUT /api/snapshots/sessions`                  | `SessionsSnapshot`   |
+| `read-overview.json`     | A1, `GET /api/workstreams/overview`                    | `OverviewResponse`   |
+| `read-workstream.json`   | A2, `GET /api/workstreams/items/acme/rocket/1`         | `WorkstreamResponse` |
+| `read-sessions.json`     | A3, `GET /api/workstreams/sessions`                    | `SessionsResponse`   |
+| `read-milestones.json`   | A4, `GET /api/workstreams/milestones`                  | `MilestonesResponse` |
+| `read-pulls.json`        | A5, `GET /api/workstreams/pulls`                       | `PullsResponse`      |
+
+The five `read-*` files are what the read API answers when the two `snapshot-*` files are the
+stored snapshots and the time is `2026-01-01T12:01:00Z` (so the GitHub snapshot is 60 s old and the
+sessions one 30 s), with the default staleness limit. They were joined by hand from the design's
+rules, and the tests hold them to the models and to each other
+(`python/tests/test_contract_examples.py`). If an implementation of the design disagrees with an
+example, the design text decides, and the example changes in a reviewed PR.
+
+What the dataset shows: one workstream (`acme/rocket#1`) whose tree spans two repos, with a closed
+child, a child with an open PR that is ready to merge, a blocked child and a ready one; an orphan
+issue with a failing PR; a session attached by its branch, one by lineage, one explicitly and one
+unattached; a failed session; and a sessions snapshot that is partial.
+
+## Changing a shape
+
+Change the model, then the examples, in one PR; say so in its description. `make check` fails while
+an example does not validate. The web app's zod schemas (`web/src/modules/workstreams/domain/`) are
+tested against the same files.

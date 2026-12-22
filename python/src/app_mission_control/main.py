@@ -8,12 +8,12 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from fastmcp import FastMCP
 from pydantic import BaseModel
 from starlette.routing import Route
 
 from app_mission_control import __version__, observability
+from app_mission_control.guard import RequestGuard
 from app_mission_control.module import Module
 from app_mission_control.registry import build_modules
 from app_mission_control.settings import Settings
@@ -73,13 +73,13 @@ def create_app(
             yield
 
     app = FastAPI(title=SERVICE, version=__version__, lifespan=lifespan)
-    if settings.cors_origins:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(settings.cors_origins),
-            allow_methods=["*"],
-            allow_headers=["*"],
-        )
+    # Design D7: one guard in front of every route below (REST, MCP, docs, static). No CORS
+    # middleware, ever: the browser reaches the app through its own origin.
+    app.add_middleware(
+        RequestGuard,
+        allowed_hosts=settings.allowed_hosts,
+        max_body_bytes=settings.max_body_bytes,
+    )
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> Health:

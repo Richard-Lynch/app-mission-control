@@ -1,0 +1,107 @@
+"""Test doubles for the module's ports."""
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from pydantic import TypeAdapter
+
+from app_mission_control.modules.collector.domain.models import (
+    Collection,
+    CollectorConfig,
+    RunReport,
+    SourceResult,
+)
+from app_mission_control.modules.collector.ports.outbound import (
+    ConfigError,
+)
+from app_mission_control.modules.snapshots.ports.models import (
+    GithubData,
+    GithubSnapshot,
+    SessionsData,
+    SessionsSnapshot,
+    Snapshot,
+    SourceName,
+)
+from tests.conftest import example
+
+SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
+CONFIG = CollectorConfig.model_validate({"app_url": "http://127.0.0.1:8000"})
+
+
+def github_data() -> GithubData:
+    return GithubData.model_validate(example("snapshot-github")["data"])
+
+
+def sessions_data() -> SessionsData:
+    return SessionsData.model_validate(example("snapshot-sessions")["data"])
+
+
+class StaticLoader:
+    """A ``ConfigLoader`` that hands back ``config``, or fails as a missing file does."""
+
+    def __init__(self, config: CollectorConfig | None = CONFIG) -> None:
+        self.config = config
+        self.paths: list[Path | None] = []
+
+    def load(self, path: Path | None = None) -> CollectorConfig:
+        self.paths.append(path)
+        if self.config is None:
+            msg = f"collector config not found: {path}"
+            raise ConfigError(msg)
+        return self.config
+
+
+class FakeSource:
+    """A ``SnapshotSource`` that hands back ``result``, or raises it."""
+
+    def __init__(self, name: SourceName, result: Collection | Exception | None) -> None:
+        self.name: SourceName = name
+        self.result = result
+        self.configs: list[CollectorConfig] = []
+
+    async def collect(self, config: CollectorConfig) -> Collection | None:
+        self.configs.append(config)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class RecordingSender:
+    """A ``SnapshotSender`` that records what it was given, or raises ``failure``."""
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        self.failure = failure
+        self.sent: list[tuple[str, GithubSnapshot | SessionsSnapshot]] = []
+
+    async def send(self, app_url: str, snapshot: Snapshot) -> None:
+        if self.failure is not None:
+            raise self.failure
+        self.sent.append((app_url, snapshot))
+
+
+class RecordingUseCases:
+    """A use-case port double that records what a command asked for."""
+
+    def __init__(self, reports: Sequence[RunReport] = ()) -> None:
+        self.reports = list(reports)
+        self.runs: list[tuple[Path | None, Sequence[SourceName] | None]] = []
+        self.configs: list[Path | None] = []
+
+    async def config(self, path: Path | None = None) -> CollectorConfig:
+        self.configs.append(path)
+        return CONFIG
+
+    async def run(
+        self, path: Path | None = None, sources: Sequence[SourceName] | None = None
+    ) -> RunReport:
+        self.runs.append((path, sources))
+        return self.reports.pop(0)
+
+
+def report(*outcomes: tuple[SourceName, str, str | None]) -> RunReport:
+    return RunReport(
+        results=tuple(
+            SourceResult.model_validate({"source": source, "outcome": outcome, "detail": detail})
+            for source, outcome, detail in outcomes
+        )
+    )

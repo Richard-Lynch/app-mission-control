@@ -1,4 +1,6 @@
-"""Composition root: settings, CORS, observability, and every registered module served.
+"""Composition root: settings, observability, and every registered module served.
+
+The request guard in front of it all is tested in ``tests/test_guard.py``.
 
 Seeded by template-core: yours.
 """
@@ -20,7 +22,6 @@ from app_mission_control.module import Module
 from app_mission_control.registry import build_modules
 from app_mission_control.settings import Settings
 
-ORIGIN = "http://localhost:5173"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 
@@ -44,9 +45,9 @@ def rpc(client: TestClient, method: str, params: dict[str, object] | None = None
 
 
 def test_settings_read_the_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APP_MISSION_CONTROL_CORS_ORIGINS", f'["{ORIGIN}"]')
-    monkeypatch.setenv("CORS_ORIGINS", '["https://unprefixed.example"]')
-    assert Settings().cors_origins == (ORIGIN,)
+    monkeypatch.setenv("APP_MISSION_CONTROL_ALLOWED_HOSTS", '["mission.example:8443"]')
+    monkeypatch.setenv("ALLOWED_HOSTS", '["unprefixed.example"]')
+    assert Settings().allowed_hosts == ("mission.example:8443",)
 
 
 def test_module_level_app_is_wired() -> None:
@@ -59,25 +60,11 @@ def test_healthz(client: TestClient) -> None:
     assert (r.status_code, r.json()) == (200, {"status": "ok"})
 
 
-def test_no_cors_headers_by_default(client: TestClient) -> None:
-    r = client.get("/healthz", headers={"Origin": ORIGIN})
-    assert "access-control-allow-origin" not in r.headers
-
-
-def test_cors_enabled_only_for_configured_origins() -> None:
-    client = TestClient(create_app(Settings(cors_origins=(ORIGIN,))))
-    assert (
-        client.get("/healthz", headers={"Origin": ORIGIN}).headers["access-control-allow-origin"]
-        == ORIGIN
-    )
-    other = client.get("/healthz", headers={"Origin": "https://evil.example"})
-    assert "access-control-allow-origin" not in other.headers
-
-
 def test_create_app_reads_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APP_MISSION_CONTROL_CORS_ORIGINS", f'["{ORIGIN}"]')
-    r = TestClient(create_app()).get("/healthz", headers={"Origin": ORIGIN})
-    assert r.headers["access-control-allow-origin"] == ORIGIN
+    monkeypatch.setenv("APP_MISSION_CONTROL_ALLOWED_HOSTS", '["mission.example"]')
+    client = TestClient(create_app(), base_url="http://mission.example")
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/healthz", headers={"Host": "testserver"}).status_code == 403
 
 
 def test_observability_renders_json_lines(capsys: pytest.CaptureFixture[str]) -> None:
@@ -131,7 +118,9 @@ def test_each_module_route_is_paired_with_its_mcp_tool(client: TestClient) -> No
     routes = {
         f"{module.name}_{route.name}"
         for module in build_modules()
-        if module.router is not None  # a command-only module has neither routes nor tools
+        # A command-only module has neither routes nor tools; one with routes and no MCP server
+        # (snapshots: ingest is not an agent's tool) has nothing to pair.
+        if module.router is not None and module.mcp is not None
         for route in module.router.routes
         if isinstance(route, APIRoute)
     }
