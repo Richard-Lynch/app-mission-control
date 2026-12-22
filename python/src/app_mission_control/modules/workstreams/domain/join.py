@@ -5,9 +5,10 @@ says so to the reader is ``freshness`` and rule R1, which the caller hands in an
 reports, never the join's emptiness alone.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
 
 from app_mission_control.modules.snapshots.ports.models import (
     LIVE_STATES,
@@ -125,10 +126,23 @@ def join(
             *attention.orphan_items(orphans),
         ]
     )
+    # Grouped once, so a card costs what is in its workstream, not everything in the snapshots.
+    pulls_of, sessions_of, items_of = _grouped(pulls), _grouped(placed), _grouped(items)
     cards = [
-        _card(index, workstream, pulls, placed, len(ready[workstream]), items)
+        _card(
+            index,
+            workstream,
+            pulls_of.get(workstream, ()),
+            sessions_of.get(workstream, ()),
+            len(ready[workstream]),
+            items_of.get(workstream, ()),
+        )
         for workstream in index.below
     ]
+    titles = {
+        (milestone.repo, milestone.number): milestone.title
+        for milestone in (github.milestones if github is not None else ())
+    }
     # Newest first, then id: two stable sorts, the last key first.
     cards.sort(key=lambda card: ref_key(card.id))
     cards.sort(key=lambda card: card.last_activity_at, reverse=True)
@@ -146,7 +160,7 @@ def join(
         attention=items,
         cards=cards,
         unattached=_unattached(orphans, pulls, placed),
-        trees={workstream: _tree(index, workstream, closing, github) for workstream in index.below},
+        trees={workstream: _tree(index, workstream, closing, titles) for workstream in index.below},
         pulls=pulls,
         sessions=placed,
         teams=teams(placed),
@@ -205,6 +219,22 @@ def _ready(
     return ready
 
 
+class _Placed(Protocol):
+    """Anything the join places in a workstream, or in none."""
+
+    @property
+    def workstream(self) -> str | None: ...
+
+
+def _grouped[T: _Placed](placed: Iterable[T]) -> dict[str, list[T]]:
+    """Per workstream id, what is placed in it, in the order given."""
+    groups: dict[str, list[T]] = {}
+    for item in placed:
+        if item.workstream is not None:
+            groups.setdefault(item.workstream, []).append(item)
+    return groups
+
+
 def _card(
     index: IssueIndex,
     workstream: str,
@@ -213,11 +243,11 @@ def _card(
     ready: int,
     items: Sequence[AttentionItem],
 ) -> Card:
+    """The card of ``workstream``, from its own pulls, sessions and attention items."""
     epic = index.by_ref[workstream]
     below = [index.by_ref[ref] for ref in index.below[workstream]]
-    mine = [pull for pull in pulls if pull.workstream == workstream]
-    open_pulls = [pull for pull in mine if pull.state == "open"]
-    states = [session.state for session in sessions if session.workstream == workstream]
+    open_pulls = [pull for pull in pulls if pull.state == "open"]
+    states = [session.state for session in sessions]
     busy, idle = states.count("busy"), states.count("idle")
     return Card(
         id=workstream,
@@ -236,11 +266,11 @@ def _card(
             [
                 epic.updated_at,
                 *(issue.updated_at for issue in below),
-                *(pull.updated_at for pull in mine),
-                *(s.last_activity_at for s in sessions if s.workstream == workstream),
+                *(pull.updated_at for pull in pulls),
+                *(session.last_activity_at for session in sessions),
             ]
         ),
-        attention=attention.count([item for item in items if item.workstream == workstream]),
+        attention=attention.count(items),
     )
 
 
@@ -248,13 +278,12 @@ def _tree(
     index: IssueIndex,
     workstream: str,
     closing: Mapping[str, list[Pull]],
-    github: GithubData | None,
+    titles: Mapping[tuple[str, int], str],
 ) -> IssueNode:
-    """The epic of ``workstream`` with every descendant, children in issue-number order."""
-    titles = {
-        (milestone.repo, milestone.number): milestone.title
-        for milestone in (github.milestones if github is not None else ())
-    }
+    """The epic of ``workstream`` with every descendant, children in issue-number order.
+
+    ``titles`` are the snapshot's milestone titles, by repo and number.
+    """
 
     def make(ref: str, children: list[IssueNode]) -> IssueNode:
         issue = index.by_ref[ref]
