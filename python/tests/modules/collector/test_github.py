@@ -45,6 +45,7 @@ from tests.modules.collector.github_fake import (
     Answer,
     FakeGh,
     body,
+    busy_repo,
     check_run,
     failed,
     issue_node,
@@ -95,7 +96,7 @@ def problems(collection: Collection) -> list[tuple[str, str]]:
 
 def one_repo() -> dict[str, Answer]:
     """An owner with one active repo, ``acme/rocket``."""
-    return {"OwnerRepos acme": owner_repos(repo_node("acme/rocket", open_issues=1))}
+    return {"OwnerRepos acme": owner_repos(busy_repo("acme/rocket"))}
 
 
 # --- what is collected (design section 4.1)
@@ -122,8 +123,8 @@ async def test_every_gh_command_only_reads() -> None:
     """No GitHub write of any kind: a REST GET, or a GraphQL document that is a query."""
     answers = recorded() | {
         "OwnerRepos acme after=cursor-repos-1": owner_repos(
-            repo_node("acme/rocket", open_issues=3),
-            repo_node("acme/sandbox", open_issues=1, branch=None),
+            busy_repo("acme/rocket"),
+            busy_repo("acme/sandbox", branch=None),
             total=3,
         ),
         "GET repos/acme/sandbox": {"default_branch": "trunk"},
@@ -349,34 +350,42 @@ async def test_owners_and_repos_to_scan_come_from_the_config() -> None:
 
 @pytest.mark.anyio
 async def test_counts_come_first_and_only_active_repos_are_detailed_one_after_another() -> None:
-    """D14: an idle repo costs nothing beyond the listing."""
+    """D14: an idle repo costs nothing beyond the listing, an active one only what it holds."""
     answers = {
         "OwnerRepos acme": owner_repos(
-            repo_node("acme/attic", pushed_at=LONG_AGO, issue_updated_at=LONG_AGO),
+            repo_node("acme/attic", pushed_at=LONG_AGO, issue_updated_at=LONG_AGO, milestones=2),
+            busy_repo("acme/base"),
             repo_node("acme/hangar", pushed_at=LONG_AGO, issue_updated_at=IN_WINDOW),
-            repo_node("acme/rocket", open_pulls=1, pushed_at=LONG_AGO),
+            repo_node("acme/rocket", open_pulls=1, pushed_at=LONG_AGO, pull_updated_at=LONG_AGO),
             repo_node("acme/silo", pushed_at=LONG_AGO, pull_updated_at=IN_WINDOW),
-            repo_node("acme/tower", pushed_at=IN_WINDOW),
+            repo_node("acme/tower", pushed_at=IN_WINDOW, milestones=1),
+            repo_node("acme/umbra", open_issues=2, issue_updated_at=LONG_AGO),
             repo_node("acme/vault", pushed_at=None, branch=None),
         )
     }
     data, collection, gh = await collected(answers)
     assert [repo.repo for repo in data.repos] == [
         "acme/attic",
+        "acme/base",
         "acme/hangar",
         "acme/rocket",
         "acme/silo",
         "acme/tower",
+        "acme/umbra",
     ]  # not acme/vault: empty and idle, so there is nothing to show
-    per_repo = ["Milestones", "OpenIssues", "ClosedIssues", "OpenPulls", "RecentPulls"]
     assert gh.keys == [
         "GET rate_limit",
         "OwnerRepos acme",
-        *[
-            f"{query} acme/{name}"
-            for name in ("hangar", "rocket", "silo", "tower")
-            for query in per_repo
-        ],
+        "Milestones acme/base",
+        "OpenIssues acme/base",
+        "ClosedIssues acme/base",
+        "OpenPulls acme/base",
+        "RecentPulls acme/base",
+        "ClosedIssues acme/hangar",  # an issue touched in the window may have been closed in it
+        "OpenPulls acme/rocket",
+        "RecentPulls acme/silo",
+        "Milestones acme/tower",  # pushed to in the window: its milestones, and nothing else
+        "OpenIssues acme/umbra",
     ]
     assert collection.complete
 
@@ -450,9 +459,10 @@ async def test_a_skipped_cycle_is_reported_as_skipped(
 async def test_a_cycle_that_reaches_the_floor_stops_there_and_is_sent_as_partial() -> None:
     answers = {
         "OwnerRepos acme": owner_repos(
-            repo_node("acme/launchpad", open_issues=1),
-            repo_node("acme/rocket", open_issues=1),
-            repo_node("acme/silo", open_issues=1),
+            repo_node("acme/launchpad", open_issues=1, open_pulls=1, issue_updated_at=IN_WINDOW)
+            | {"latestPull": {"nodes": [{"updatedAt": IN_WINDOW}]}},
+            busy_repo("acme/rocket"),
+            busy_repo("acme/silo"),
         ),
         "OpenIssues acme/launchpad": issues(issue_node("acme/launchpad#1"), remaining=998, cost=3),
     }
@@ -478,9 +488,7 @@ async def test_a_cycle_that_reaches_the_floor_stops_there_and_is_sent_as_partial
 @pytest.mark.anyio
 async def test_a_failed_page_makes_the_snapshot_partial_and_names_what_failed() -> None:
     answers = {
-        "OwnerRepos acme": owner_repos(
-            repo_node("acme/launchpad", open_issues=1), repo_node("acme/rocket", open_issues=3)
-        ),
+        "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
         "OpenIssues acme/launchpad": issues(issue_node("acme/launchpad#7")),
         "OpenIssues acme/rocket": issues(
             issue_node("acme/rocket#1"), total=3, cursor="cursor-issues-1"
@@ -596,8 +604,8 @@ async def test_a_repo_a_milestone_or_an_issue_the_contract_refuses_is_reported_t
     }
     answers: dict[str, Answer] = {
         "OwnerRepos acme": owner_repos(
-            repo_node("acme/rocket", open_issues=1),
-            repo_node("acme/silo", open_issues=1) | {"url": "https://example.com/acme/silo"},
+            busy_repo("acme/rocket"),
+            busy_repo("acme/silo") | {"url": "https://example.com/acme/silo"},
         ),
         "Milestones acme/rocket": body(repository={"milestones": page([milestone])}),
         "OpenIssues acme/rocket": issues(
@@ -654,9 +662,7 @@ async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> 
         {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]},
     )
     answers = {
-        "OwnerRepos acme": owner_repos(
-            repo_node("acme/launchpad", open_issues=1), repo_node("acme/rocket", open_issues=1)
-        ),
+        "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
         "RecentPulls acme/launchpad": limited,
     }
     _, collection, gh = await collected(answers)

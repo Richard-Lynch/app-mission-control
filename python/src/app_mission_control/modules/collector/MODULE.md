@@ -50,7 +50,8 @@ section: `owners`, `repos`, `rate_limit_floor`) and, under `tests/modules/collec
   open issues and those closed in the window, its open PRs and those merged or closed in the
   window; then the descendants of each open epic that the scans did not bring (closed before the
   window, or in a repo not scanned), asked for only where the snapshot holds fewer children than
-  GitHub counts.
+  GitHub counts. The listing also says which of a repo's lists hold anything (no open issue, no
+  milestone, nothing touched inside the window), and a query it shows to be empty is not sent.
 - Every list is paged to its end and held against GitHub's count. A failed query, a count that
   differs, an item the contract refuses, a nested list cut short and a budget that reaches the
   floor mid-cycle are each an entry in `errors` (target: the repo or the owner), and the snapshot

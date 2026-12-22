@@ -19,6 +19,7 @@ fragment RepoFields on Repository {
   defaultBranchRef { name }
   openIssues: issues(states: OPEN) { totalCount }
   openPulls: pullRequests(states: OPEN) { totalCount }
+  milestones { totalCount }
   latestIssue: issues(first: 1, orderBy: {field: UPDATED_AT, direction: DESC}) {
     nodes { updatedAt }
   }
@@ -65,7 +66,7 @@ OWNER_REPOS = f"""
 query OwnerRepos($owner: String!, $after: String) {{
   {_RATE_LIMIT}
   repositoryOwner(login: $owner) {{
-    repositories(first: 100, after: $after, ownerAffiliations: OWNER,
+    repositories(first: 25, after: $after, ownerAffiliations: OWNER,
                  orderBy: {{field: NAME, direction: ASC}}) {{
       {_PAGE}
       nodes {{ ...RepoFields }}
@@ -73,7 +74,10 @@ query OwnerRepos($owner: String!, $after: String) {{
   }}
 }}
 {_REPO_FIELDS}"""
-"""D14's first step: every repo of an owner, with its open counts and its latest activity."""
+"""D14's first step: every repo of an owner, with its open counts and its latest activity.
+
+25 repos a page: measured against the live API, a page of 100 with each repo's latest issue and PR
+runs into GitHub's time limit (HTTP 502), and a page of 25 answers in about two seconds."""
 
 REPO_COUNTS = f"""
 query RepoCounts($owner: String!, $name: String!) {{
@@ -116,7 +120,7 @@ CLOSED_ISSUES = f"""
 query ClosedIssues($owner: String!, $name: String!, $since: DateTime!, $after: String) {{
   {_RATE_LIMIT}
   repository(owner: $owner, name: $name) {{
-    issues(first: 100, after: $after, states: CLOSED, filterBy: {{since: $since}},
+    issues(first: 25, after: $after, states: CLOSED, filterBy: {{since: $since}},
            orderBy: {{field: CREATED_AT, direction: ASC}}) {{
       {_PAGE}
       nodes {{ ...IssueFields }}
@@ -158,7 +162,7 @@ RECENT_PULLS = f"""
 query RecentPulls($owner: String!, $name: String!, $after: String) {{
   {_RATE_LIMIT}
   repository(owner: $owner, name: $name) {{
-    pullRequests(first: 50, after: $after, states: [MERGED, CLOSED],
+    pullRequests(first: 25, after: $after, states: [MERGED, CLOSED],
                  orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       {_PAGE}
       nodes {{ ...PullFields }}

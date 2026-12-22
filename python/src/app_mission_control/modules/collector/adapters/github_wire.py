@@ -79,6 +79,16 @@ class Updated(Wire):
     updated_at: datetime
 
 
+class Latest(Wire):
+    """The item of a list that was updated last, if the list has any."""
+
+    nodes: list[Updated | None] = Field(default_factory=list)
+
+    def since(self, moment: datetime) -> bool:
+        """Whether anything in the list was updated at or after ``moment``."""
+        return any(node is not None and node.updated_at >= moment for node in self.nodes)
+
+
 class RepoName(Wire):
     name_with_owner: str
 
@@ -103,16 +113,16 @@ class RepoNode(Wire):
     default_branch_ref: Named | None = None
     open_issues: Counted
     open_pulls: Counted
-    latest_issue: Connection[Updated]
-    latest_pull: Connection[Updated]
+    milestones: Counted
+    latest_issue: Latest
+    latest_pull: Latest
 
     def active(self, since: datetime) -> bool:
         """D14: whether the repo has open items, or activity inside the window."""
         if self.open_issues.total_count or self.open_pulls.total_count:
             return True
-        moments = [self.pushed_at, *(node.updated_at for node in self.latest_issue.found)]
-        moments += [node.updated_at for node in self.latest_pull.found]
-        return any(moment is not None and moment >= since for moment in moments)
+        pushed = self.pushed_at is not None and self.pushed_at >= since
+        return pushed or self.latest_issue.since(since) or self.latest_pull.since(since)
 
 
 class MilestoneNode(Wire):

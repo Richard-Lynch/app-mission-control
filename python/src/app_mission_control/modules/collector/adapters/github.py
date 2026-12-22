@@ -11,7 +11,7 @@ One cycle follows design D14:
    counts and its latest activity.
 3. Detail, one repo after another, only for a repo with open items or activity inside the 14-day
    window: its milestones, its open issues and those closed in the window, its open PRs and those
-   merged or closed in the window.
+   merged or closed in the window. A list the first pass shows to be empty is not asked for.
 4. The closed descendants of every open epic (D5), wherever they are: an epic's children are
    asked for only when the snapshot does not hold them all yet.
 
@@ -184,9 +184,10 @@ class GithubSource:
                 cycle.error(repo, cycle.halted)
                 continue
             detailed += 1
-            milestones += await self._milestones(cycle, repo)
-            issues.update({issue.ref: issue for issue in await self._issues(cycle, repo, since)})
-            pulls.update({pull.ref: pull for pull in await self._pulls(cycle, repo, since)})
+            if node.milestones.total_count:
+                milestones += await self._milestones(cycle, repo)
+            issues.update({issue.ref: issue for issue in await self._issues(cycle, node, since)})
+            pulls.update({pull.ref: pull for pull in await self._pulls(cycle, node, since)})
         await self._descendants(cycle, issues)
 
         log.info(
@@ -290,43 +291,59 @@ class GithubSource:
                 cycle.error(repo, f"milestone {node.number}: {_problems(error)}")
         return built
 
-    async def _issues(self, cycle: _Cycle, repo: str, since: datetime) -> list[GithubIssue]:
-        """Every open issue of ``repo``, and those closed inside the window."""
+    async def _issues(self, cycle: _Cycle, node: RepoNode, since: datetime) -> list[GithubIssue]:
+        """Every open issue of the repo, and those closed inside the window.
+
+        The listing already says whether there is anything to ask for: no open issue, or no issue
+        touched inside the window (closing one touches it), and that query is not sent.
+        """
+        repo = node.name_with_owner
         variables = _repo_variables(repo)
-        opened = await self._pages(
-            cycle, _Ask(repo, "open issues", queries.OPEN_ISSUES, variables), _issues
-        )
-        window = {**variables, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ")}
-        closed = await self._pages(
-            cycle, _Ask(repo, "closed issues", queries.CLOSED_ISSUES, window), _issues
-        )
-        recent = [node for node in closed if node.closed_at is not None and node.closed_at >= since]
+        opened: list[IssueNode] = []
+        closed: list[IssueNode] = []
+        if node.open_issues.total_count:
+            ask = _Ask(repo, "open issues", queries.OPEN_ISSUES, variables)
+            opened = await self._pages(cycle, ask, _issues)
+        if node.latest_issue.since(since):
+            window = {**variables, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ")}
+            ask = _Ask(repo, "closed issues", queries.CLOSED_ISSUES, window)
+            closed = await self._pages(cycle, ask, _issues)
+        recent = [
+            issue for issue in closed if issue.closed_at is not None and issue.closed_at >= since
+        ]
         return _built_issues(cycle, repo, [*opened, *recent])
 
-    async def _pulls(self, cycle: _Cycle, repo: str, since: datetime) -> list[GithubPull]:
-        """Every open PR of ``repo``, and those merged or closed inside the window."""
+    async def _pulls(self, cycle: _Cycle, node: RepoNode, since: datetime) -> list[GithubPull]:
+        """Every open PR of the repo, and those merged or closed inside the window.
+
+        As for issues, a query the listing shows to be empty is not sent.
+        """
+        repo = node.name_with_owner
         variables = _repo_variables(repo)
-        opened = await self._pages(
-            cycle, _Ask(repo, "open PRs", queries.OPEN_PULLS, variables), _pulls
-        )
-        ended = await self._pages(
-            cycle,
-            _Ask(repo, "merged and closed PRs", queries.RECENT_PULLS, variables),
-            _pulls,
-            # Latest update first: nothing after the first one updated before the window can
-            # have been merged or closed inside it.
-            go_on=lambda node: node.updated_at >= since,
-        )
-        recent = [node for node in ended if node.ended_at is not None and node.ended_at >= since]
+        opened: list[PullNode] = []
+        ended: list[PullNode] = []
+        if node.open_pulls.total_count:
+            ask = _Ask(repo, "open PRs", queries.OPEN_PULLS, variables)
+            opened = await self._pages(cycle, ask, _pulls)
+        if node.latest_pull.since(since):
+            ended = await self._pages(
+                cycle,
+                _Ask(repo, "merged and closed PRs", queries.RECENT_PULLS, variables),
+                _pulls,
+                # Latest update first: nothing after the first one updated before the window
+                # can have been merged or closed inside it.
+                go_on=lambda pull: pull.updated_at >= since,
+            )
+        recent = [pull for pull in ended if pull.ended_at is not None and pull.ended_at >= since]
         built: list[GithubPull] = []
-        for node in [*opened, *recent]:
+        for pull in [*opened, *recent]:
             try:
-                built.append(to_pull(node))
+                built.append(to_pull(pull))
             except ValidationError as error:
-                cycle.error(repo, f"PR #{node.number}: {_problems(error)}")
+                cycle.error(repo, f"PR #{pull.number}: {_problems(error)}")
                 continue
-            if node.cut_short:
-                cycle.error(repo, f"PR #{node.number}: more {_listing(node.cut_short)} than sent")
+            if pull.cut_short:
+                cycle.error(repo, f"PR #{pull.number}: more {_listing(pull.cut_short)} than sent")
         return built
 
     async def _descendants(self, cycle: _Cycle, issues: dict[str, GithubIssue]) -> None:

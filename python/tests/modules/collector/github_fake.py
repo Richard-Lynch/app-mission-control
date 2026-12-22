@@ -133,8 +133,10 @@ def repo_node(  # ruff: ignore[too-many-parameters] a builder: each is one field
     pull_updated_at: str | None = None,
     branch: str | None = "main",
     private: bool = False,
+    milestones: int = 0,
 ) -> Json:
     return {
+        "milestones": {"totalCount": milestones},
         "nameWithOwner": repo,
         "url": f"https://github.com/{repo}",
         "isPrivate": private,
@@ -145,6 +147,19 @@ def repo_node(  # ruff: ignore[too-many-parameters] a builder: each is one field
         "latestIssue": {"nodes": [] if issue_updated_at is None else [_updated(issue_updated_at)]},
         "latestPull": {"nodes": [] if pull_updated_at is None else [_updated(pull_updated_at)]},
     }
+
+
+def busy_repo(repo: str, *, branch: str | None = "main") -> Json:
+    """A repo with something of everything, so the source asks it every per-repo query."""
+    return repo_node(
+        repo,
+        open_issues=1,
+        open_pulls=1,
+        milestones=1,
+        issue_updated_at="2025-12-31T09:00:00Z",
+        pull_updated_at="2025-12-31T09:00:00Z",
+        branch=branch,
+    )
 
 
 def _updated(at: str) -> Json:
