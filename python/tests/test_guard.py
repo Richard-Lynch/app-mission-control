@@ -51,19 +51,31 @@ def default_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     return Settings()
 
 
-def app_client(settings: Settings, static: Path, base_url: str = LOCAL) -> Iterator[TestClient]:
+def app_client(settings: Settings, static: Path) -> TestClient:
+    """A client for the fully wired app plus a static mount; enter it to run the lifespan."""
     static.mkdir(exist_ok=True)
     (static / "index.html").write_text("<h1>mission control</h1>")
     app = create_app(settings)
     app.mount("/static", StaticFiles(directory=static))  # as the local run serves the web app
-    with TestClient(app, base_url=base_url) as client:
+    return TestClient(app, base_url=LOCAL)
+
+
+@pytest.fixture(scope="module")
+def local(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    """The fully wired app with the default settings, reached as the local run is.
+
+    One app for the module (the cases below are many, and each full app costs memory): built
+    before any test's environment is set, so without the tests' own allowed host.
+    """
+    root = tmp_path_factory.mktemp("guard")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("APP_MISSION_CONTROL_ALLOWED_HOSTS", raising=False)
+        patch.setenv("APP_MISSION_CONTROL_SNAPSHOTS_DIR", str(root / "snapshots"))
+        settings = Settings()
+        assert settings.allowed_hosts == ("127.0.0.1", "localhost")
+        client = app_client(settings, root / "static")
+    with client:
         yield client
-
-
-@pytest.fixture
-def local(default_settings: Settings, tmp_path: Path) -> Iterator[TestClient]:
-    """The fully wired app with the default settings, reached as the local run is."""
-    yield from app_client(default_settings, tmp_path / "static")
 
 
 def send(client: TestClient, method: str, path: str, headers: dict[str, str]):
@@ -124,10 +136,12 @@ def test_a_foreign_origin_is_refused_on_every_route(
 
 
 def test_a_refused_write_stores_nothing(local: TestClient) -> None:
-    send(local, "PUT", "/api/snapshots/github", {"Host": "evil.example"})
-    send(local, "PUT", "/api/snapshots/github", {"Origin": "https://evil.example"})
-    listed = local.get("/api/snapshots").json()
-    assert [source["state"] for source in listed["sources"]] == ["absent", "absent"]
+    valid = example("snapshot-sessions")
+    for headers in ({"Host": "evil.example"}, {"Origin": "https://evil.example"}):
+        assert local.put("/api/snapshots/sessions", json=valid, headers=headers).status_code == 403
+    assert local.get("/api/snapshots").json()["sources"][1]["state"] == "absent"
+    assert local.put("/api/snapshots/sessions", json=valid).status_code == 200  # it was storable
+    assert local.get("/api/snapshots").json()["sources"][1]["state"] == "reported"
 
 
 @pytest.mark.parametrize(
@@ -176,15 +190,17 @@ def test_the_templates_smoke_test_is_allowed(local: TestClient) -> None:
 def test_an_allowlist_entry_with_a_port_allows_that_port_only(tmp_path: Path) -> None:
     """How the local run pins its address (``APP_MISSION_CONTROL_ALLOWED_HOSTS``)."""
     settings = Settings(allowed_hosts=("127.0.0.1:8000", "localhost:8000"))
-    (client,) = app_client(settings, tmp_path / "static")
-    assert client.get("/healthz").status_code == 200
-    assert client.get("/healthz", headers={"Origin": "http://localhost:8000"}).status_code == 200
-    for headers in (
-        {"Host": "127.0.0.1:9000"},
-        {"Host": "127.0.0.1"},
-        {"Origin": "http://127.0.0.1:5173"},
-    ):
-        assert client.get("/healthz", headers=headers).status_code == 403
+    with app_client(settings, tmp_path / "static") as client:
+        assert client.get("/healthz").status_code == 200
+        assert (
+            client.get("/healthz", headers={"Origin": "http://localhost:8000"}).status_code == 200
+        )
+        for headers in (
+            {"Host": "127.0.0.1:9000"},
+            {"Host": "127.0.0.1"},
+            {"Origin": "http://127.0.0.1:5173"},
+        ):
+            assert client.get("/healthz", headers=headers).status_code == 403
 
 
 @pytest.mark.parametrize(("method", "path"), EVERY_KIND)
