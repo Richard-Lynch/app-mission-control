@@ -51,7 +51,28 @@ def test_each_command_prints_its_response(
     assert json.loads(result.stdout) == example(name)  # | jq works
 
 
-def test_the_scaffolded_service_prints_empty_data(service: WorkstreamsService) -> None:
+@pytest.mark.usefixtures("stocked")
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [
+        (("overview",), "read-overview"),
+        (("get", "acme/rocket#1"), "read-workstream"),
+        (("sessions",), "read-sessions"),
+        (("milestones",), "read-milestones"),
+        (("pulls",), "read-pulls"),
+    ],
+)
+def test_each_command_prints_its_example_for_the_snapshot_examples(
+    service: WorkstreamsService, args: tuple[str, ...], name: str
+) -> None:
+    result = invoke(service, *args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == example(name)
+
+
+def test_with_no_snapshot_a_command_prints_no_data_beside_null_freshness(
+    service: WorkstreamsService,
+) -> None:
     result = invoke(service, "pulls")
     assert json.loads(result.stdout) == {
         "freshness": {"github": None, "sessions": None},
