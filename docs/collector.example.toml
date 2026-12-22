@@ -13,12 +13,16 @@ interval_s = 300
 
 # One block per source below: each source's options are its own, and all of them are optional.
 
-# --- github: what the GitHub source scans.
+# --- github: what the GitHub source scans, through the host's signed-in `gh` (read-only).
 [github]
 # Every repo of these owners is scanned...
 owners = ["acme"]
 # ...and these repos besides.
 repos = ["initech/tps-reports"]
+# GraphQL rate-limit points to leave for everything else that uses `gh` on this host (design D14):
+# a cycle that starts below it sends nothing, and one that reaches it stops and sends a partial
+# snapshot. 1000 is the default.
+rate_limit_floor = 1000
 
 # --- sessions: what the sessions source runs and what it does with what it finds.
 [sessions]

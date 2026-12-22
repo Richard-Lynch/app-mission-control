@@ -6,7 +6,7 @@ nothing else in ``domain/`` changes.
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, NonNegativeInt
 
 from app_mission_control.modules.collector.domain.base import (
     Model,
@@ -17,9 +17,21 @@ from app_mission_control.modules.snapshots.ports.models import (
 
 Owner = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+$")]
 
+WINDOW_DAYS = 14
+"""Design section 4.1: closed issues, and merged or closed PRs, are sent for this long; a repo
+with no open item and no activity inside the window is not detailed (D14)."""
+
 
 class GithubConfig(Model):
-    """What the GitHub source scans (the GitHub collector stream owns how)."""
+    """What the GitHub source scans, and the rate-limit budget it leaves alone."""
 
     owners: tuple[Owner, ...] = Field(default=(), description="Every repo of these owners.")
     repos: tuple[RepoRef, ...] = Field(default=(), description="These repos, besides the owners'.")
+    rate_limit_floor: NonNegativeInt = Field(
+        default=1000,
+        description=(
+            "GraphQL points to leave for everything else that uses the host's gh sign-in (D14): "
+            "a cycle that starts below it sends nothing, and one that reaches it stops there and "
+            "sends what it has as partial."
+        ),
+    )
