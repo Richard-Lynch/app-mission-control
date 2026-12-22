@@ -1,8 +1,9 @@
 """Implements the use cases (``ports/inbound.py``). Framework-free: its collaborators are ports.
 
-This is the contract's scaffolding (stream S1): every query answers a valid response with real
-``freshness`` and an empty payload. The join, the attention rules and the trees are the read-model
-stream's (S4), which fills each method in here against ``contract/examples/``.
+Every query reads the latest snapshot of each source and the time, hands them to the pure join
+(``domain/join.py``) and answers one view of the read model. A source that never reported joins as
+empty and is answered with its ``freshness`` null (and rule R1); a stored snapshot that cannot be
+read fails the query, so it is never answered as empty data.
 """
 
 from datetime import datetime
@@ -12,19 +13,25 @@ from app_mission_control.modules.common.ports.outbound import (
 )
 from app_mission_control.modules.snapshots.ports.inbound import (
     SnapshotsUseCases,
+    SnapshotUnreadableError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
+    GithubSnapshot,
     ItemRef,
-    StoredSnapshot,
+    SessionsSnapshot,
+    SourceName,
+)
+from app_mission_control.modules.workstreams.domain.join import (
+    ReadModel,
+    join,
+    source_freshness,
 )
 from app_mission_control.modules.workstreams.domain.models import (
-    Counts,
     Freshness,
     MilestonesResponse,
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
-    SourceFreshness,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
@@ -33,6 +40,7 @@ from app_mission_control.modules.workstreams.ports.inbound import (
 )
 
 DEFAULT_STALE_AFTER_S = 15 * 60
+_OTHER_SOURCE = "it holds another source's snapshot"
 
 
 class WorkstreamsService(WorkstreamsUseCases):
@@ -56,74 +64,108 @@ class WorkstreamsService(WorkstreamsUseCases):
             The ``freshness`` every response carries.
         """
         now = self._clock.now()
-        return Freshness(
-            github=self._freshness(await self._snapshots.latest("github"), now),
-            sessions=self._freshness(await self._snapshots.latest("sessions"), now),
-        )
-
-    def _freshness(self, stored: StoredSnapshot | None, now: datetime) -> SourceFreshness | None:
-        if stored is None:
-            return None
-        snapshot = stored.snapshot
-        age_s = max(0, int((now - snapshot.collected_at).total_seconds()))
-        return SourceFreshness(
-            collected_at=snapshot.collected_at,
-            age_s=age_s,
-            stale=age_s > self._stale_after_s,
-            complete=snapshot.complete,
-            errors=snapshot.errors,
-        )
+        return self._freshness(await self._github(), await self._sessions(), now)
 
     async def overview(self) -> OverviewResponse:
-        """A1, empty until the read-model stream joins the snapshots.
+        """A1: counts, the attention list, a card per workstream, and what is in none.
 
         Returns:
-            Zero counts and empty lists, beside the real freshness.
+            The overview, beside the freshness.
         """
+        model = await self._read()
         return OverviewResponse(
-            freshness=await self.freshness(),
-            counts=Counts(
-                workstreams=0,
-                open_issues=0,
-                open_pulls=0,
-                live_sessions=0,
-                attention_act=0,
-                attention_watch=0,
-            ),
-            attention=[],
-            workstreams=[],
-            unattached=[],
+            freshness=model.freshness,
+            counts=model.counts,
+            attention=list(model.attention),
+            workstreams=list(model.cards),
+            unattached=list(model.unattached),
         )
 
     async def get(self, ref: ItemRef) -> WorkstreamResponse:
-        """A2: no workstream exists until the read-model stream joins the snapshots.
+        """A2: one workstream, by its epic's ref.
+
+        Returns:
+            Its card, tree, pull requests, sessions, milestones and attention items.
 
         Raises:
-            WorkstreamNotFoundError: Always, for now: ``ref`` is not a workstream.
+            WorkstreamNotFoundError: ``ref`` is not a workstream.
         """
-        await self.freshness()  # an unreadable store is an error here too, not a 404
-        raise WorkstreamNotFoundError(ref)
+        model = await self._read()  # an unreadable store is an error here too, not a 404
+        card = next((card for card in model.cards if card.id == ref), None)
+        if card is None:
+            raise WorkstreamNotFoundError(ref)
+        return WorkstreamResponse(
+            freshness=model.freshness,
+            workstream=card,
+            tree=model.trees[ref],
+            pulls=[pull for pull in model.pulls if pull.workstream == ref],
+            sessions=[session for session in model.sessions if session.workstream == ref],
+            milestones=[m for m in model.milestones if ref in m.workstreams],
+            attention=[item for item in model.attention if item.workstream == ref],
+        )
 
     async def sessions(self) -> SessionsResponse:
-        """A3, empty until the read-model stream joins the snapshots.
+        """A3: every session, as a forest by lineage.
 
         Returns:
-            No teams, beside the real freshness.
+            The teams, beside the freshness.
         """
-        return SessionsResponse(freshness=await self.freshness(), teams=[])
+        model = await self._read()
+        return SessionsResponse(freshness=model.freshness, teams=list(model.teams))
 
     async def milestones(self) -> MilestonesResponse:
-        """A4, empty until the read-model stream joins the snapshots.
+        """A4: every milestone, with the workstreams that have an issue in it.
 
         Returns:
-            No milestones, beside the real freshness.
+            The milestones, beside the freshness.
         """
-        return MilestonesResponse(freshness=await self.freshness(), milestones=[])
+        model = await self._read()
+        return MilestonesResponse(freshness=model.freshness, milestones=list(model.milestones))
 
     async def pulls(self) -> PullsResponse:
-        """A5, empty until the read-model stream joins the snapshots.
+        """A5: every pull request, placed in its workstream.
 
         Returns:
-            No pulls, beside the real freshness.
+            The pull requests, beside the freshness.
         """
-        return PullsResponse(freshness=await self.freshness(), pulls=[])
+        model = await self._read()
+        return PullsResponse(freshness=model.freshness, pulls=list(model.pulls))
+
+    async def _read(self) -> ReadModel:
+        """The read model of the latest snapshots, at the clock's time."""
+        now = self._clock.now()
+        github = await self._github()
+        sessions = await self._sessions()
+        return join(
+            github.data if github is not None else None,
+            sessions.data if sessions is not None else None,
+            self._freshness(github, sessions, now),
+            now,
+        )
+
+    def _freshness(
+        self, github: GithubSnapshot | None, sessions: SessionsSnapshot | None, now: datetime
+    ) -> Freshness:
+        limit = self._stale_after_s
+        return Freshness(
+            github=None if github is None else source_freshness(github, now, limit),
+            sessions=None if sessions is None else source_freshness(sessions, now, limit),
+        )
+
+    async def _github(self) -> GithubSnapshot | None:
+        source: SourceName = "github"
+        stored = await self._snapshots.latest(source)
+        if stored is None:
+            return None
+        if not isinstance(stored.snapshot, GithubSnapshot):
+            raise SnapshotUnreadableError(source, _OTHER_SOURCE)
+        return stored.snapshot
+
+    async def _sessions(self) -> SessionsSnapshot | None:
+        source: SourceName = "sessions"
+        stored = await self._snapshots.latest(source)
+        if stored is None:
+            return None
+        if not isinstance(stored.snapshot, SessionsSnapshot):
+            raise SnapshotUnreadableError(source, _OTHER_SOURCE)
+        return stored.snapshot

@@ -1,4 +1,4 @@
-"""The read API's five routes: registered, valid when empty, and serving the contract's shapes."""
+"""The read API's five routes: registered, answering the examples, honest about a missing source."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,10 +27,21 @@ EMPTY: list[tuple[str, type[Response], dict[str, object]]] = [
                 "open_issues": 0,
                 "open_pulls": 0,
                 "live_sessions": 0,
-                "attention_act": 0,
+                "attention_act": 2,
                 "attention_watch": 0,
             },
-            "attention": [],
+            # neither source has reported: rule R1 says so, the zeros alone never do
+            "attention": [
+                {
+                    "rule": "stale-source",
+                    "severity": "act",
+                    "title": source,
+                    "ref": f"source:{source}",
+                    "url": None,
+                    "workstream": None,
+                }
+                for source in ("github", "sessions")
+            ],
             "workstreams": [],
             "unattached": [],
         },
@@ -50,17 +61,42 @@ def test_each_list_route_answers_a_valid_empty_response(
     model.model_validate(r.json())
 
 
-def test_the_empty_responses_carry_the_real_freshness(
+EXAMPLES = [
+    ("/overview", "read-overview"),
+    ("/items/acme/rocket/1", "read-workstream"),
+    ("/sessions", "read-sessions"),
+    ("/milestones", "read-milestones"),
+    ("/pulls", "read-pulls"),
+]
+
+
+@pytest.mark.parametrize(("path", "name"), EXAMPLES)
+@pytest.mark.usefixtures("stocked")
+def test_each_route_answers_its_example_for_the_snapshot_examples(
+    client: TestClient, path: str, name: str
+) -> None:
+    """The real service behind the real routes: the whole committed document, freshness and all."""
+    r = client.get(f"{BASE}{path}")
+    assert (r.status_code, r.json()) == (200, example(name))
+
+
+def test_every_route_says_which_source_it_lacks(
     client: TestClient, snapshots: FakeSnapshots
 ) -> None:
-    snapshots.stored = {
-        "github": stored("snapshot-github"),
-        "sessions": stored("snapshot-sessions"),
+    snapshots.stored = {"github": stored("snapshot-github")}
+    freshness = {
+        "github": {
+            "collected_at": "2026-01-01T12:00:00Z",
+            "age_s": 60,
+            "stale": False,
+            "complete": True,
+            "errors": [],
+        },
+        "sessions": None,
     }
-    for path, _, _ in EMPTY:
-        assert (
-            client.get(f"{BASE}{path}").json()["freshness"] == example("read-overview")["freshness"]
-        )
+    for path, _ in EXAMPLES:
+        r = client.get(f"{BASE}{path}")
+        assert (r.status_code, r.json()["freshness"]) == (200, freshness)
 
 
 def test_an_item_that_is_not_a_workstream_is_a_404(client: TestClient) -> None:

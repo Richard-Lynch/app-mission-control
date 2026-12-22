@@ -29,7 +29,7 @@ from app_mission_control.modules.workstreams.ports.inbound import (
 )
 from app_mission_control.settings import Settings
 from tests.conftest import FixedClock
-from tests.modules.workstreams.fakes import ExampleUseCases, FakeSnapshots
+from tests.modules.workstreams.fakes import ExampleUseCases, FakeSnapshots, stored
 
 EXAMPLE_NOW = datetime(2026, 1, 1, 12, 1, tzinfo=UTC)
 """The time the committed ``read-*`` examples were answered at (``contract/PURPOSE.md``)."""
@@ -50,6 +50,16 @@ def module_over(use_cases: WorkstreamsUseCases) -> Module:
 def snapshots() -> FakeSnapshots:
     """The stored snapshots: none, until a test puts some in."""
     return FakeSnapshots()
+
+
+@pytest.fixture
+def stocked(snapshots: FakeSnapshots) -> FakeSnapshots:
+    """Both committed snapshot examples stored: the service then answers the read examples."""
+    snapshots.stored = {
+        "github": stored("snapshot-github"),
+        "sessions": stored("snapshot-sessions"),
+    }
+    return snapshots
 
 
 @pytest.fixture
