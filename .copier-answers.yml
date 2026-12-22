@@ -17,4 +17,4 @@ python_version: '3.14'
 stacks:
 - python
 - web
-web_example: true
+web_example: false
