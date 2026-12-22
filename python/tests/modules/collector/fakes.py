@@ -8,6 +8,7 @@ from pydantic import TypeAdapter
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    CommandResult,
     RunReport,
     SourceResult,
 )
@@ -64,6 +65,22 @@ class FakeSource:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+
+class FakeRunner:
+    """A ``CommandRunner`` that records each command and answers with the next of ``answers``."""
+
+    def __init__(self, answers: Sequence[CommandResult | Exception] = ()) -> None:
+        self.answers = list(answers)
+        self.commands: list[tuple[str, ...]] = []
+
+    async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+        del timeout_s
+        self.commands.append(tuple(argv))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 class RecordingSender:

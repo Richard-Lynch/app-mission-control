@@ -17,21 +17,37 @@ from app_mission_control.cli import (
 from app_mission_control.modules.collector.adapters.cli import (
     build_cli,
 )
+from app_mission_control.modules.collector.adapters.command import (
+    SubprocessRunner,
+)
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
 from app_mission_control.modules.collector.module import (
+    SOURCE_BUILDERS,
     build_module,
 )
 from app_mission_control.modules.collector.ports.inbound import (
     CollectorUseCases,
 )
+from app_mission_control.modules.collector.ports.outbound import (
+    CommandRunner,
+    SnapshotSource,
+    SourceBuilder,
+)
 from app_mission_control.modules.collector.settings import (
     CollectorSettings,
+)
+from app_mission_control.modules.common.ports.outbound import (
+    Clock,
+)
+from app_mission_control.modules.snapshots.ports.models import (
+    SOURCES,
 )
 from tests.conftest import FixedClock
 from tests.modules.collector.conftest import COLLECTOR
 from tests.modules.collector.fakes import (
+    FakeRunner,
     FakeSource,
     RecordingSender,
     RecordingUseCases,
@@ -138,23 +154,41 @@ def test_no_command_shows_the_modules_commands(service: CollectorService) -> Non
     assert "config" in output
 
 
-def test_the_real_module_reads_the_settings_file_and_fails_loudly_until_the_sources_land(
-    tmp_path: Path,
+def test_the_real_module_reads_the_settings_file_and_sends_what_its_sources_gather(
+    tmp_path: Path, github: FakeSource, sessions: FakeSource
 ) -> None:
-    """The module as ``registry.py`` builds it: real loader and sender, placeholder sources."""
+    """The module as ``registry.py`` builds it, real loader and sender, over fake sources."""
+    built: list[tuple[Clock, CommandRunner]] = []
+
+    def builder(source: FakeSource) -> SourceBuilder:
+        def build(*, clock: Clock, runner: CommandRunner) -> SnapshotSource:
+            built.append((clock, runner))
+            return source
+
+        return build
+
     file = tmp_path / "collector.toml"
-    module = build_module(CollectorSettings(config=file))
+    module = build_module(CollectorSettings(config=file), (builder(github), builder(sessions)))
+    assert [type(runner) for _, runner in built] == [SubprocessRunner, SubprocessRunner]
     missing = invoke_module(module.cli, "run")
     assert missing.exit_code == 2
     assert f"collector config not found: {file}" in missing.stderr
 
-    file.write_text('app_url = "http://127.0.0.1:9"\n')
+    file.write_text('app_url = "http://127.0.0.1:9"\n')  # the discard port: nothing answers
     result = invoke_module(module.cli, "run")
     assert result.exit_code == 1
-    assert [line["detail"] for line in json.loads(result.stdout)["results"]] == [
-        "the github source is not implemented yet",
-        "the sessions source is not implemented yet",
+    results = json.loads(result.stdout)["results"]
+    assert [(line["source"], line["outcome"]) for line in results] == [
+        ("github", "failed"),
+        ("sessions", "failed"),
     ]
+    assert all("http://127.0.0.1:9" in line["detail"] for line in results)
+
+
+def test_the_module_builds_one_source_per_source_of_the_contract() -> None:
+    """Whatever a source's adapter does, ``module.py`` builds it, in the contract's order."""
+    sources = [build(clock=FixedClock(), runner=FakeRunner()) for build in SOURCE_BUILDERS]
+    assert [source.name for source in sources] == list(SOURCES)
 
 
 def invoke_module(cli: typer.Typer, *args: str) -> Result:

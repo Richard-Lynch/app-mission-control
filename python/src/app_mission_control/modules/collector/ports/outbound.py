@@ -1,11 +1,16 @@
 """Driven ports: the sources that gather data on the host, and the sender that delivers it."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    CommandResult,
+)
+from app_mission_control.modules.common.ports.outbound import (
+    Clock,
 )
 from app_mission_control.modules.snapshots.ports.models import (
     Snapshot,
@@ -19,6 +24,10 @@ class ConfigError(Exception):
 
 class SourceError(Exception):
     """A source could not collect at all this cycle (its tool is missing, say)."""
+
+
+class CommandError(Exception):
+    """A host command gave no answer: it could not be started, or did not finish in time."""
 
 
 class SendError(Exception):
@@ -50,11 +59,26 @@ class ConfigLoader(Protocol):
         ...
 
 
+class CommandRunner(Protocol):
+    """Runs a command on the host (``gh``, ``ccs``, ``git``) for a source."""
+
+    async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+        """Run ``argv`` (never through a shell) and wait for it to finish.
+
+        Returns:
+            Its exit code and what it wrote; a non-zero exit code is an answer, not an error.
+
+        Raises:
+            CommandError: It could not be started, or did not finish in ``timeout_s``.
+        """
+        ...
+
+
 class SnapshotSource(Protocol):
     """One source of snapshots on the host (``github``, ``sessions``).
 
     A source stream implements this in ``adapters/<name>.py`` and nothing else changes: the
-    service runs every source ``module.py`` lists, builds the envelope and sends it.
+    service runs every source ``module.py`` builds, makes the envelope and sends it.
     """
 
     @property
@@ -71,6 +95,18 @@ class SnapshotSource(Protocol):
         Raises:
             SourceError: Nothing could be collected at all.
         """
+        ...
+
+
+class SourceBuilder(Protocol):
+    """What each source's adapter file exports as ``build_source``.
+
+    ``module.py`` calls every builder with the same things, by keyword: all a source may need
+    from outside. Its config is not among them: it arrives with each ``collect``.
+    """
+
+    def __call__(self, *, clock: Clock, runner: CommandRunner) -> SnapshotSource:
+        """Build the source over the clock and the command runner it is given."""
         ...
 
 

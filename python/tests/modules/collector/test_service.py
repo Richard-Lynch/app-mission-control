@@ -1,4 +1,8 @@
-"""The use cases over fakes: what is sent, what is skipped, and what fails loudly."""
+"""The use cases over fakes: what is sent, what is skipped, and what fails loudly.
+
+Every source here is a fake: what a real source does is tested in its own file
+(``test_github.py``, ``test_sessions.py``), which that source's stream owns.
+"""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,12 +10,6 @@ from pathlib import Path
 import pytest
 from structlog.testing import capture_logs
 
-from app_mission_control.modules.collector.adapters.github import (
-    GithubSource,
-)
-from app_mission_control.modules.collector.adapters.sessions import (
-    SessionsSource,
-)
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
@@ -177,18 +175,3 @@ async def test_without_a_config_nothing_is_collected(
     with pytest.raises(ConfigError, match="not found"):
         await service.run()
     assert (github.configs, sender.sent) == ([], [])
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("source", [GithubSource(), SessionsSource()])
-async def test_a_source_not_yet_implemented_fails_loudly(
-    source: GithubSource | SessionsSource, loader: StaticLoader, sender: RecordingSender
-) -> None:
-    """Until its stream lands, a run must never look as if it collected."""
-    with pytest.raises(SourceError, match=f"the {source.name} source is not implemented yet"):
-        await source.collect(CONFIG)
-    service = CollectorService(
-        loader=loader, sources=(source,), sender=sender, clock=FixedClock(), collector=COLLECTOR
-    )
-    assert not (await service.run()).ok
-    assert sender.sent == []

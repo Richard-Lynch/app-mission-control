@@ -1,5 +1,7 @@
 """The module's service over fakes, on a fixed clock."""
 
+from pathlib import Path
+
 import pytest
 
 from app_mission_control.modules.collector.application.service import (
@@ -21,6 +23,10 @@ from tests.modules.collector.fakes import (
 )
 
 COLLECTOR = CollectorInfo(host="example-mac", version="0.1.0")
+EXAMPLE_CONFIG = Path(__file__).resolve().parents[4] / "docs" / "collector.example.toml"
+"""The invented config the repo ships: each source's test file checks its own section of it."""
+MINIMAL_CONFIG = 'app_url = "http://127.0.0.1:8000"\n'
+"""The least a config file holds: a source's test file appends its own section."""
 
 
 @pytest.fixture

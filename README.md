@@ -57,8 +57,11 @@ Its config is a TOML file on the host, outside git, because it names real owners
 check yours with `uv run ... app-mission-control collector config`. A missing or invalid file is an
 error that names the file.
 
-The `github` and `sessions` sources are placeholders until their streams land: until then
-`make collect` reports each as failed and exits 1, and sends nothing.
+`make collect` exits 1 when a source failed. What each source does, one entry per source:
+
+- `github`: a placeholder until its stream lands; it is reported as failed and sends nothing.
+
+- `sessions`: a placeholder until its stream lands; it is reported as failed and sends nothing.
 
 ## Develop
 
