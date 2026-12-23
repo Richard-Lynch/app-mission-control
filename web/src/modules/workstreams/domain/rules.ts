@@ -2,6 +2,8 @@
 // is, how old something is, how sessions and pull requests are grouped. The API has already joined,
 // counted and ordered everything (design section 5): nothing here re-derives those rules.
 import type {
+  AttentionItem,
+  AttentionRule,
   Freshness,
   IssueNode,
   Pull,
@@ -10,7 +12,7 @@ import type {
   SourceFreshness,
   SourceName,
 } from './schemas.ts';
-import { SOURCES } from './schemas.ts';
+import { AttentionRule as AttentionRules, SOURCES } from './schemas.ts';
 
 /** `never` reported, `stale` (older than its limit), `partial` (not complete) or `current`. */
 export type Health = 'never' | 'stale' | 'partial' | 'current';
@@ -81,14 +83,20 @@ export function doubts(freshness: Freshness, sources: readonly SourceName[]): st
 
 /**
  * What an empty list may claim. `nothing` is only the truth when every source the list is built
- * from is current: otherwise the sentence says which source could be hiding something (D3).
+ * from is current (D3) and the page's answer is still `refreshed`: otherwise the sentence says
+ * what could be hiding something. An answer that is no longer refreshed is only what was true
+ * then, so an empty list under a "Not refreshed" banner never says there is nothing outright.
  */
 export function emptyText(
   nothing: string,
   freshness: Freshness,
   sources: readonly SourceName[],
+  refreshed = true,
 ): string {
-  const found = doubts(freshness, sources);
+  const found = [
+    ...(refreshed ? [] : ['this page is not refreshed']),
+    ...doubts(freshness, sources),
+  ];
   return found.length === 0
     ? nothing
     : `${nothing} But ${found.join(' and ')}, so this may not be all.`;
@@ -274,4 +282,114 @@ export function refFromPath(path: string): string | null {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[1-9][0-9]*$/.test(path)
     ? path.replace(/\/([0-9]+)$/, '#$1')
     : null;
+}
+
+// Attention (U2): scoped to chosen owners or repos, and grouped per rule.
+
+/** The owners and repos attention is scoped to. Both empty is everything. */
+export interface Scope {
+  owners: readonly string[];
+  repos: readonly string[];
+}
+
+export const EVERYTHING: Scope = { owners: [], repos: [] };
+
+export function isScoped(scope: Scope): boolean {
+  return scope.owners.length > 0 || scope.repos.length > 0;
+}
+
+const OWNER = /^[A-Za-z0-9_.-]+$/;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ITEM = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#[1-9][0-9]*$/;
+
+function distinct(names: readonly string[], shape: RegExp): string[] {
+  return [...new Set(names.filter((name) => shape.test(name)))].sort();
+}
+
+/** A scope of these names: only those shaped like an owner or a repo, each once, in order. */
+export function scopeOf(owners: readonly string[], repos: readonly string[]): Scope {
+  return { owners: distinct(owners, OWNER), repos: distinct(repos, REPO) };
+}
+
+/** `scope` with `name` added to its `kind`, or taken out when it is already there. */
+export function toggleScope(scope: Scope, kind: keyof Scope, name: string): Scope {
+  const names = scope[kind];
+  const next = names.includes(name) ? names.filter((other) => other !== name) : [...names, name];
+  return kind === 'owners' ? scopeOf(next, scope.repos) : scopeOf(scope.owners, next);
+}
+
+function repoOf(ref: string | null): string | null {
+  return ref === null ? null : (ITEM.exec(ref)?.[1] ?? null);
+}
+
+function ownerOf(repo: string): string {
+  return repo.slice(0, repo.indexOf('/'));
+}
+
+/**
+ * The repo an attention item belongs to: its own for an issue or a PR, its workstream's for a
+ * session in one. Null for a source and for a session in no workstream: an item names no repo of
+ * its own there, and none is guessed.
+ */
+export function attentionRepo(item: Pick<AttentionItem, 'ref' | 'workstream'>): string | null {
+  return repoOf(item.ref) ?? repoOf(item.workstream);
+}
+
+/**
+ * Whether `item` is shown under `scope`: its repo is chosen, or its repo's owner is. An item that
+ * names no repo is shown under every scope: a stale source or a waiting session that cannot be
+ * placed is not something a scope may hide.
+ */
+export function inScope(item: Pick<AttentionItem, 'ref' | 'workstream'>, scope: Scope): boolean {
+  if (!isScoped(scope)) {
+    return true;
+  }
+  const repo = attentionRepo(item);
+  return repo === null || scope.repos.includes(repo) || scope.owners.includes(ownerOf(repo));
+}
+
+/** Something attention can be scoped to, and how many items it has. */
+export interface ScopeChoice {
+  name: string;
+  count: number;
+  chosen: boolean;
+}
+
+function choices(counts: Map<string, number>, chosen: readonly string[]): ScopeChoice[] {
+  return [...new Set([...counts.keys(), ...chosen])].sort().map((name) => ({
+    name,
+    count: counts.get(name) ?? 0,
+    chosen: chosen.includes(name),
+  }));
+}
+
+/**
+ * The owners and repos the items name, each with its count, by name. Whatever `scope` names is
+ * always among them, with a count of 0 when no item has it: what is applied can always be seen and
+ * taken off.
+ */
+export function scopeChoices(
+  items: readonly Pick<AttentionItem, 'ref' | 'workstream'>[],
+  scope: Scope,
+): { owners: ScopeChoice[]; repos: ScopeChoice[] } {
+  const owners = new Map<string, number>();
+  const repos = new Map<string, number>();
+  for (const item of items) {
+    const repo = attentionRepo(item);
+    if (repo !== null) {
+      repos.set(repo, (repos.get(repo) ?? 0) + 1);
+      owners.set(ownerOf(repo), (owners.get(ownerOf(repo)) ?? 0) + 1);
+    }
+  }
+  return { owners: choices(owners, scope.owners), repos: choices(repos, scope.repos) };
+}
+
+/** The rules that have an item, in the design's order (R1 to R8), each keeping the API's order. */
+export function groupByRule<T extends { rule: AttentionRule }>(
+  items: readonly T[],
+): { rule: AttentionRule; items: T[] }[] {
+  return AttentionRules.options.flatMap((rule) => {
+    const members = items.filter((item) => item.rule === rule);
+    return members.length === 0 ? [] : [{ rule, items: members }];
+  });
 }

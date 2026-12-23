@@ -6,12 +6,13 @@ import { memo, useCallback, useMemo } from 'react';
 import { flattenIssues, plural } from '../domain/rules.ts';
 import type { IssueNode, Pull, Session, Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { Attention } from './Attention.tsx';
 import { Empty, Frame } from './Frame.tsx';
 import type { Look } from './looks.ts';
 import { SESSION_STATES, checksText, sessionName } from './looks.ts';
 import { Out, Section, Tag } from './parts.tsx';
 import { OVERVIEW_HREF } from './route.ts';
-import { Attention, CardFacts, MilestoneRow, PullRow, SessionRow } from './rows.tsx';
+import { CardFacts, MilestoneRow, PullRow, SessionRow } from './rows.tsx';
 import { usePolled } from './usePolled.ts';
 
 const CLOSED: Record<NonNullable<IssueNode['state_reason']>, Look> = {

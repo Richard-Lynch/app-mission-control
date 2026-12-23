@@ -1,6 +1,7 @@
 // What every view stands in: the state of its request (loading, failed, loaded, loaded but failing
 // to refresh) and the freshness banner, which is on every loaded view and never hidden (U6).
 import type { ReactNode } from 'react';
+import { useContext } from 'react';
 
 import { HttpError, describe } from '../../../common/errors.ts';
 import type { ShownHealth } from '../domain/rules.ts';
@@ -17,6 +18,7 @@ import type { Freshness, SourceFreshness, SourceName } from '../domain/schemas.t
 import { SOURCES } from '../domain/schemas.ts';
 import type { Shape } from './parts.tsx';
 import { Mark } from './parts.tsx';
+import { Refreshed } from './refreshed.ts';
 import type { Polled } from './usePolled.ts';
 import { POLL_MS, useNow } from './usePolled.ts';
 
@@ -104,7 +106,8 @@ export function FreshnessBanner({
 
 /**
  * In place of an empty list built from `sources`. It says `nothing` outright only when they are
- * all current: an empty list from a stale, partial or silent source is not the truth (D3).
+ * all current and the view's answer is still refreshed: an empty list from a stale, partial or
+ * silent source, or under a "Not refreshed" banner, is not the truth (D3).
  */
 export function Empty({
   nothing,
@@ -115,7 +118,8 @@ export function Empty({
   freshness: Freshness;
   sources: readonly SourceName[];
 }) {
-  return <p className="empty">{emptyText(nothing, freshness, sources)}</p>;
+  const refreshed = useContext(Refreshed);
+  return <p className="empty">{emptyText(nothing, freshness, sources, refreshed)}</p>;
 }
 
 function explain(error: unknown, notFound: string): string {
@@ -174,8 +178,9 @@ export function Frame<T extends { freshness: Freshness }>({
 
   const elapsed = Math.max(0, Math.floor((now - loadedAt) / 1000));
   const time = (answeredAt(data.freshness) ?? loadedAt) + elapsed * 1000;
+  const refreshed = isRefreshed(elapsed, failure !== null);
   return (
-    <>
+    <Refreshed value={refreshed}>
       {failure !== null && (
         <div className="failed failed--refresh">
           {/* The alert is only what does not change: an age that ticks inside a live region would
@@ -190,15 +195,11 @@ export function Frame<T extends { freshness: Freshness }>({
           </p>
         </div>
       )}
-      <FreshnessBanner
-        freshness={data.freshness}
-        elapsed={elapsed}
-        refreshed={isRefreshed(elapsed, failure !== null)}
-      />
+      <FreshnessBanner freshness={data.freshness} elapsed={elapsed} refreshed={refreshed} />
       <p className="checked">
         Checked {formatDuration(elapsed)} ago, every {plural(POLL_MS / 1000, 'second')}
       </p>
       {children(data, time)}
-    </>
+    </Refreshed>
   );
 }
