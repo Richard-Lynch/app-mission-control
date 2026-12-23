@@ -70,6 +70,7 @@ view out in a browser at that width and fails if anything reaches outside the sc
 | D16 | A session the sessions tool lists in its state `unknown` is not sent as a session and does not make the snapshot partial: the collector sets it aside and sends how many there are (`state_unknown`, section 4.2; when there are any it logs the count on the host too). The read API answers that number beside the sessions (A3) and the sessions view shows it above its list, under the tally, as a count and never as rows; it is in no other count, card or attention rule. Every such row is counted, whatever else it holds and however old it is: the 7-day window of section 4.2 is for ended sessions, and nothing says this one ended. With more of them than the contract counts (1,000,000, section 4.2) the collector sends nothing and the source fails, in fixed words: a smaller number would be a guess. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is a session that may be live but whose status word the tool does not recognise. It is not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is. A session that may be live must not vanish without a word either, so it is counted where the reader looks for sessions; the owner chose a count over rows of their own (https://github.com/Richard-Lynch/app-mission-control/issues/31): nothing but their number is sent, so there is nothing a row could truthfully show. The count is required at ingest and tolerated in the store, as a PR's `head_repo` is (section 4): a collector that leaves it out has stopped counting and is told (422), while a snapshot stored before the count existed is still read, and its count is answered as null, not known, never as 0 |
 | D17 | What the sessions tool and git print is held to a shape before it is sent, and again at ingest (section 4.2): a session's id, its crew parent and an account are plain short names (a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`), a session's name is one line of at most 80 characters with no path separator or control character, and a branch is at most 255 characters, none of them a space, a control character or one of `~ ^ : ? * [ \`, and does not start with `/`. A row whose id, parent or account is anything else is unreadable: left out, counted in `errors`, and the snapshot is partial. A name that is anything else is not sent, and its session is, unnamed; a branch that is anything else is sent as null. Neither makes the snapshot partial, and the collector counts each in its own log on the host (`session_names_not_sent`, `session_branches_not_sent`). The host's attach rules still see the name the tool gives | The app stores and shows these, and a tool's output can hold a host path or a line of a prompt (D8). The shapes are what the tools emit: ccs 0.40.0 gives every session a UUID (36 characters) as its id and its parent, its accounts are short names, and the names it lists are short labels of letters, digits, `-` and `.`; git refuses a space, an ASCII control character and `~ ^ : ? * [ \` in a branch. The 255-character cap, and refusing the other control characters and line separators (U+0080 to U+009F, U+2028, U+2029), are the contract's own and not git's: a branch git accepts can be longer or hold one of those, and it is then sent as null and counted. So an id or a name with dots and dashes, and a branch with slashes too, that the collector sends today is still accepted. Without its id or its lineage a session cannot be placed, so the row is unreadable, as for an account; a name is only a label, and the session is still shown by its id, so losing the name must not hide the session or keep the snapshot partial for as long as the session lives (D16). A stored sessions snapshot that holds a value outside these shapes is unreadable (section 4) until the next one replaces it, a minute later at the default interval |
 | D18 | The store tells a write in progress from one that never finished by a lock, never by a file's age: a write holds an advisory lock (`flock`) on the snapshots directory, shared, from before it makes its temporary file until it has renamed it, and a start removes temporary files only while it holds that lock alone. A start that finds the lock held, or cannot take it, removes nothing; a write that cannot take it fails | The kernel releases the lock when its holder ends, however it ends, so no clock is read: the container's clock and the file system's can disagree by any amount, where an age rule would remove a write in progress whose file looked old. The lock is on the directory, so it adds no file. A write on a file system with no `flock` fails loudly rather than run unprotected |
+| D19 | The GitHub collector has a stated budget, measured and not assumed (section 7 has the table): a cycle over a whole personal owner costs about 390 of the 5,000 points an hour, so the default interval of 900 s spends about 1,550 an hour. A wider config is tried with `collector run --dry-run`, which collects as a real run does, sends nothing and prints numbers and the snapshot's own errors, with no item's text. The points left are the lowest number any answer of a cycle gave, never the last one's. A cycle whose cost at its `interval_s` comes to more in an hour than GitHub's limit less the floor is logged as a warning and still sent: what the collector does when the budget is spent stays D14's (skipped below the floor, stopped at it and sent as partial) | Nothing was known about cost at the size the owner's real work has; a default that suits two repos must be shown to suit two hundred. A dry run that spends real points is the only honest measure, and it must not need the user's config or a running app. One sign-in's answers were seen to come from two counters, over a hundred points apart, in no order: holding the floor to the last one would let a cycle run on a number another answer already contradicted. A warning and not a refusal: the collector cannot know what else will spend the hour's points, the floor already protects them, and skipping cycles on a projection would hide data on a guess (the owner decides whether it should) |
 
 ## 4. Snapshot contract (schema 1)
 
@@ -440,7 +441,12 @@ How the views hold up with a real backlog and in the edge cases:
   sessions that are counted and not listed, W8, at the largest count the contract takes), and
   fails if a page is not 360 px wide, scrolls sideways, or any element reaches outside the
   screen; on the examples' overview it also fails when a repo's name in the table is broken
-  inside a word (W9). The image is pulled within a bound (180 s
+  inside a word (W9). Last it adds a whole owner's worth of invented data, about what the
+  widest measured config sends (D19: some 2,000 issues, 1,100 pull requests, 120 sessions, 50
+  milestones and 50 workstreams, the largest with a hundred issues nested five deep, over 70
+  repos), and holds every view to it at 360 and at 1280 px: each shows that volume, nothing
+  reaches outside the screen, and the overview's attention list still starts on the first
+  screen with its long groups folded. The image is pulled within a bound (180 s
   a try, two tries), and a pull that fails says it is the registry's, by name. The examples'
   pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark).
   Each page is measured as the app serves it and then loaded once more for its screenshot alone,
@@ -458,6 +464,38 @@ How the views hold up with a real backlog and in the edge cases:
   local one can be told apart when they disagree about an unchanged tree; the one switch that
   then turns the check into a warning is `HOLD_COMMITTED_SCREENSHOTS` in `local/e2e.py`
   (`local/PURPOSE.md` has the steps for both).
+- **What a cycle costs** (D19). Measured on one host with `make collect ARGS="--dry-run --source
+  github --config <file>"`, which collects as a real run does and sends nothing. Three configs:
+  the two small repos v1 was proved against; those with one large private repo added; those
+  with a whole personal owner added. Every one was complete, with no error:
+
+  | Per cycle                    | Two small repos | One large private repo added | A whole personal owner added |
+  | ---------------------------- | --------------- | ---------------------------- | ---------------------------- |
+  | Repos listed                 | 2               | 3                            | 176                          |
+  | Repos detailed (active)      | 2               | 3                            | 84                           |
+  | Milestones                   | 0               | 7                            | 50                           |
+  | Issues in the snapshot       | 25              | 534                          | 1,840                        |
+  | Pull requests in the snapshot | 18             | 181                          | 1,087                        |
+  | Queries                      | 6               | 34                           | 276                          |
+  | Rate-limit points            | 10              | 68                           | 386                          |
+  | Duration                     | 7 s             | 39 s                         | 262 s                        |
+  | Snapshot size                | 25 kB           | 360 kB                       | 1.5 MB                       |
+
+  At the widest, the default 900 s interval spends about 1,550 of the hour's 5,000 points and
+  with the floor of 1,000 leaves about 2,450 for everything else on the host's `gh` sign-in;
+  the cycle's four and a half minutes are the cycle of the worked example above, so the stale
+  limit of twice the interval still holds. The hour sustains at most `(5000 - floor) / cost`
+  cycles, 10 at that size: the collector logs `github_interval_over_budget` after a cycle
+  whose cost at its interval comes to more, and sends the cycle all the same. When the budget
+  is spent, D14 holds: a cycle that starts below the floor sends nothing and the last snapshot
+  goes stale; one that reaches the floor stops and is sent as partial, each repo it did not
+  reach named in `errors`. The number held to the floor is the lowest any answer of the cycle
+  gave: the answers of one sign-in came from two counters, over a hundred points apart and
+  with different reset times, in no order. The snapshot is well inside the app's 20 MB cap.
+  With that snapshot in a local run the read side answered every view, the join placed every
+  issue of every workstream (51 workstreams, the largest of 99 issues five deep, none missing)
+  and no view scrolled sideways at 1280 or 360 px; `make e2e` holds the views to an invented
+  volume of the same size.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented

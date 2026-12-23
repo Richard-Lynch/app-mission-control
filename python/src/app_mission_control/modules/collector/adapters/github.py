@@ -74,6 +74,7 @@ from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
     CommandResult,
+    Usage,
 )
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
@@ -100,6 +101,8 @@ MESSAGE_LIMIT = 300
 MAX_PAGES = 100
 """The most pages read of one list: at 100 items a page, more than any list here should hold. A
 list that goes on after them is an error, so answers that never end cannot hold a cycle for ever."""
+SECONDS_PER_HOUR = 3600
+"""GitHub counts its rate limit by the hour."""
 REPO_NAME = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 """What a repo's ``owner/name`` looks like: a name that is not so is not repeated in an error."""
 
@@ -126,9 +129,16 @@ class _Cycle:
         self.errors.append(SnapshotError(target=target, message=message))
 
     def charge(self, cost: int, remaining: int) -> None:
-        """Count what a query cost; at the floor, no further query is sent this cycle."""
+        """Count what a query cost; at the floor, no further query is sent this cycle.
+
+        ``remaining`` is kept as the lowest any answer of the cycle gave, not the last one's.
+        Measured against the live API, one sign-in's answers can come from more than one
+        counter, a hundred points and more apart and with resets of their own, in no order: the
+        last answer's number can be higher than the one before it. The lowest is the one the
+        floor is held against, and the one the cycle reports.
+        """
         self.spent += cost
-        self.remaining = remaining
+        self.remaining = min(self.remaining, remaining)
         if remaining < self.floor:
             self.halt(f"{remaining} points are left, below the floor of {self.floor}")
 
@@ -172,7 +182,8 @@ class GithubSource:
             msg = "nothing to scan: set owners or repos in the config's [github] section"
             raise SourceError(msg)
         log = structlog.get_logger(__name__).bind(source=self.name)
-        remaining = await self._budget()
+        budget = await self._budget()
+        remaining = budget.remaining
         if remaining < settings.rate_limit_floor:
             log.warning(
                 "github_cycle_skipped",
@@ -214,6 +225,7 @@ class GithubSource:
             pulls.update({pull.ref: pull for pull in await self._pulls(cycle, node, since)})
         await self._descendants(cycle, issues)
 
+        usage = _usage(cycle, budget, settings)
         log.info(
             "github_collected",
             repos=len(repos),
@@ -223,6 +235,7 @@ class GithubSource:
             queries=cycle.queries,
             rate_limit_cost=cycle.spent,
             rate_limit_remaining=cycle.remaining,
+            rate_limit_per_hour=usage.rate_limit_per_hour,
             errors=len(cycle.errors),
         )
         data = GithubData(
@@ -231,12 +244,14 @@ class GithubSource:
             issues=sorted(issues.values(), key=lambda issue: _order(issue.ref)),
             pulls=sorted(pulls.values(), key=lambda pull: _order(pull.ref)),
         )
-        return Collection(data=data, complete=not cycle.errors, errors=tuple(cycle.errors))
+        return Collection(
+            data=data, complete=not cycle.errors, errors=tuple(cycle.errors), usage=usage
+        )
 
     # --- D14, step by step
 
-    async def _budget(self) -> int:
-        """The GraphQL points left, from ``GET /rate_limit`` (which spends none).
+    async def _budget(self) -> RestRateLimit.Resources.Budget:
+        """The GraphQL points left and allowed, from ``GET /rate_limit`` (which spends none).
 
         Raises:
             SourceError: ``gh`` cannot be run, is not signed in, or answered something else.
@@ -250,7 +265,7 @@ class GithubSource:
             msg = f"gh api rate_limit failed: {failure(result)}"
             raise SourceError(msg)
         try:
-            return RestRateLimit.model_validate_json(result.stdout).resources.graphql.remaining
+            return RestRateLimit.model_validate_json(result.stdout).resources.graphql
         except ValidationError as error:
             msg = f"gh api rate_limit answered something else: {_problems(error)}"
             raise SourceError(msg) from error
@@ -625,6 +640,33 @@ class _Item:
     target: str
     name: str
     node: ItemNode
+
+
+def _usage(cycle: _Cycle, budget: RestRateLimit.Resources.Budget, settings: GithubConfig) -> Usage:
+    """What the cycle spent, and what that comes to in an hour at the config's interval.
+
+    An interval the hour's budget cannot sustain (more than the limit less the floor) is said in
+    the log, not acted on: this cycle is sent as it is, and the floor is what stops a later
+    one. The interval is the reader's to raise (the README has the sum).
+    """
+    usage = Usage(
+        queries=cycle.queries,
+        rate_limit_cost=cycle.spent,
+        rate_limit_remaining=cycle.remaining,
+        rate_limit_limit=budget.limit,
+        rate_limit_per_hour=cycle.spent * SECONDS_PER_HOUR // settings.interval_s,
+    )
+    if usage.rate_limit_per_hour > budget.limit - settings.rate_limit_floor:
+        structlog.get_logger(__name__).warning(
+            "github_interval_over_budget",
+            source="github",
+            rate_limit_cost=cycle.spent,
+            interval_s=settings.interval_s,
+            rate_limit_per_hour=usage.rate_limit_per_hour,
+            rate_limit_limit=budget.limit,
+            rate_limit_floor=settings.rate_limit_floor,
+        )
+    return usage
 
 
 def _taken[T](

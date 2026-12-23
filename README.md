@@ -101,6 +101,7 @@ make collect ARGS=--help   # what it takes; the first run builds its environment
 make collect               # one snapshot per source, sent to the app
 make collect-watch         # the same, repeated, each source on its own interval
 make collect ARGS="--source sessions"   # one source only
+make collect ARGS="--dry-run --config <file>"   # try a config: collect, send nothing, print the numbers
 ```
 
 Underneath, that is one command, run from the checkout's root (`project.mk` has it exactly):
@@ -143,6 +144,40 @@ older than 15 minutes, 30 for GitHub (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFT
 interval_s`: keep it at twice the interval. A healthy source is then never flagged, and one missed
 GitHub cycle is: its snapshot is 34.5 to 39 minutes old before the next arrives (the worked example
 is in section 7 of the design).
+
+**Widening the config, and trying it first.** To scan more, add an owner to `[github] owners`
+(every repo of it) or a repo to `[github] repos`. Before the dashboard sees any of it, try the
+wider config on its own, without touching the one in use:
+
+1. Copy `~/.config/app-mission-control/collector.toml` to a file of your own outside git (a
+   checkout's `logs/` is gitignored) and widen the copy.
+2. `make collect ARGS="--dry-run --source github --config <that file>"`. It collects exactly as a
+   real run does and sends nothing, to the app or anywhere else. It prints one JSON document:
+   per source, whether the snapshot would be `complete`, how many repos, milestones, issues and
+   pull requests it holds (`counts`), the queries sent, the rate-limit points they cost, the
+   points left and what that cost comes to in an hour at the config's `interval_s` (`usage`),
+   the snapshot's size (`snapshot_bytes`; the app takes 20 MB), how long it took (`duration_s`),
+   and what could not be read or was refused and why (`errors`, the same fixed words a snapshot
+   carries: a repo or an item's reference, never a title, a branch or a person). A dry run
+   spends what a real cycle spends, so it is itself held to `rate_limit_floor`. It exits 1 when
+   a source failed.
+3. When the numbers are ones you can afford (below), make the same change in the real config.
+
+**The GitHub budget.** GitHub allows a sign-in 5,000 GraphQL points an hour, and everything on the
+host that uses `gh` spends from the same 5,000. Measured with `--dry-run` on one host (design
+section 7 has the table): a config of two small repos costs about 10 points and 7 seconds a
+cycle; with one large private repo added (about 500 issues and 180 pull requests in the
+snapshot), about 70 points, 35 queries and 40 seconds; with a whole personal owner added (176
+repos, 84 of them active; 1,840 issues, 1,087 pull requests, 50 milestones), about 390 points,
+280 queries, four and a half minutes and a 1.5 MB snapshot.
+
+| What | At the size of a whole owner (390 points a cycle) |
+| --- | --- |
+| Safe frequency | The default, every 15 minutes: 4 cycles an hour, about 1,550 points, a third of the hour's 5,000, which with the floor of 1,000 leaves about 2,450 for everything else. |
+| The most it can sustain | `(5000 - rate_limit_floor) / cost` cycles an hour: 10 at this size with nothing else using `gh`, so never an `interval_s` under 360, and a cycle takes 270 of those seconds. A dry run and `github_collected` both say `rate_limit_per_hour`: the cost of this cycle, times the cycles an hour at `interval_s`. |
+| When an interval cannot be sustained | The collector logs `github_interval_over_budget` (a warning, with the numbers) after any cycle whose cost, repeated every `interval_s`, comes to more than 5,000 less the floor in an hour. It changes nothing by itself: the cycle is sent, and the floor is what stops a later one. Raise `interval_s` (and the app's GitHub stale limit with it, to twice the interval). |
+| When the budget is spent | A cycle that starts with fewer points left than `rate_limit_floor` sends nothing and is reported as `skipped`: the app keeps the last snapshot, which is shown stale once it is 30 minutes old. A cycle that reaches the floor part-way stops asking, and sends what it has as a partial snapshot whose `errors` name every repo it did not get to (D2: it replaces the last whole one, and every view says it is partial). The next cycle that starts above the floor is whole again; the points come back on the hour. |
+| Which number is held to the floor | The lowest that any answer of the cycle gave. One sign-in's answers were seen to come from two counters, over a hundred points apart and with different reset times, in no order, so the last answer's number is not the one to trust. |
 
 `make collect` exits 1 when a source failed. What each source does, one entry per source:
 

@@ -36,6 +36,18 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   the collector ignores both signals for the moment it takes to exit. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).
+- `<app> collector run --dry-run [--source ...] [--config FILE]`: collect once as `run` does,
+  build each snapshot and hold it to the contract, and send nothing, to the app or anywhere
+  else (the sender is not called). It prints one JSON document (`DryRunReport`,
+  `domain/models.py`): per source its `outcome` (`collected`, `skipped`, `failed`), whether the
+  snapshot would be `complete`, the items per list of its data (`counts`), the snapshot's own
+  `errors` (what could not be read or was refused, in the fixed words a snapshot carries),
+  `usage` (queries, rate-limit cost, points left, the hour's limit and what the cost comes to
+  in an hour at `interval_s`; null for a source that spends no shared budget),
+  `snapshot_bytes` (as it would be sent) and `duration_s`. No title, branch, login or session
+  name is in it. Exit 1 when a source failed; 2 with `--watch`, which it cannot be combined
+  with. It is how a wider config is tried first (the README has the steps), and it spends what
+  a real cycle spends.
 - `<app> collector config [--config FILE]`: check the config file and print it as read.
 
 ## What each source stream fills in
@@ -106,8 +118,17 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
 - A PR's `headRepository` must be in the answer, null or not: the wire model has no default for
   it, so a query that stops asking for it fails (an entry in `errors`) instead of sending every
   PR with a null `head_repo`.
-- It logs `github_collected` with the points the cycle cost and the points left, or
-  `github_cycle_skipped`.
+- It logs `github_collected` with the points the cycle cost, the points left and what that
+  cost comes to in an hour at `interval_s` (`rate_limit_per_hour`), or `github_cycle_skipped`.
+  The same numbers go back to the service with the collection (`Usage`), which a dry run
+  prints.
+- The budget (D19; the README has the measured costs). The points left are the lowest number
+  any answer of the cycle gave, not the last one's: one sign-in's answers were measured to come
+  from more than one counter, over a hundred points apart and with resets of their own, in no
+  order. That lowest number is what the floor is held against and what is reported. A cycle
+  whose cost, repeated every `interval_s`, comes to more in an hour than the limit `GET
+  rate_limit` names less the floor is logged as `github_interval_over_budget` (a warning with
+  the numbers); the cycle is still sent, and the floor is what stops a later one.
 
 ### sessions (stream S3)
 

@@ -34,7 +34,9 @@ from app_mission_control.modules.collector.application.service import (
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    DryRunReport,
     RunReport,
+    SourceTrial,
 )
 from app_mission_control.modules.collector.module import (
     SOURCE_BUILDERS,
@@ -112,6 +114,66 @@ def test_run_passes_the_config_and_the_sources_chosen() -> None:
     assert use_cases.runs == [(None, None), (Path("x.toml"), ["sessions"])]
 
 
+def test_a_dry_run_prints_its_report_and_sends_nothing(
+    service: CollectorService, sender: RecordingSender
+) -> None:
+    result = invoke(service, "run", "--dry-run", "--source", "github")
+    assert result.exit_code == 0, result.output
+    printed = json.loads(result.stdout)
+    assert printed["dry_run"] is True
+    (github,) = printed["results"]
+    assert (github["source"], github["outcome"], github["complete"]) == (
+        "github",
+        "collected",
+        True,
+    )
+    assert set(github) == {
+        "source",
+        "outcome",
+        "detail",
+        "complete",
+        "counts",
+        "errors",
+        "usage",
+        "snapshot_bytes",
+        "duration_s",
+    }
+    assert sender.sent == []
+    assert "snapshot_not_sent" in result.stderr
+
+
+def test_a_dry_run_passes_the_config_and_the_sources_chosen_and_exits_1_on_a_failure() -> None:
+    failed = DryRunReport(
+        results=(
+            SourceTrial(
+                source="github",
+                outcome="failed",
+                detail="gh is not signed in",
+                complete=None,
+                counts={},
+                errors=(),
+                usage=None,
+                snapshot_bytes=None,
+                duration_s=0.5,
+            ),
+        )
+    )
+    use_cases = RecordingUseCases(trials=[failed])
+    result = invoke(use_cases, "run", "--dry-run", "--config", "wide.toml", "--source", "github")
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["results"][0]["detail"] == "gh is not signed in"
+    assert use_cases.dry_runs == [(Path("wide.toml"), ["github"])]
+    assert use_cases.runs == []
+
+
+def test_a_dry_run_cannot_be_watched() -> None:
+    use_cases = RecordingUseCases()
+    result = invoke(use_cases, "run", "--dry-run", "--watch")
+    assert result.exit_code == 2
+    assert "--dry-run" in result.stderr
+    assert (use_cases.runs, use_cases.dry_runs, use_cases.configs) == ([], [], [])
+
+
 def test_an_unknown_source_is_a_usage_error(service: CollectorService) -> None:
     result = invoke(service, "run", "--source", "gitlab")
     assert result.exit_code == 2
@@ -166,6 +228,13 @@ class Watched:
             msg = "collector config not found: x.toml"
             raise ConfigError(msg)
         return report((source, outcome, "why" if outcome == "failed" else None))
+
+    async def dry_run(
+        self, path: Path | None = None, sources: Sequence[SourceName] | None = None
+    ) -> DryRunReport:
+        del path, sources
+        msg = "a watch never asks for a dry run"
+        raise NotImplementedError(msg)
 
     async def sleep(self, seconds: float, /) -> None:
         self.slept.append(seconds)

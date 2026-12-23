@@ -2,14 +2,17 @@
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal
 
 import structlog
 
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
+    DryRunReport,
     RunReport,
     SourceResult,
+    SourceTrial,
 )
 from app_mission_control.modules.collector.ports.inbound import (
     CollectorUseCases,
@@ -33,6 +36,9 @@ from app_mission_control.modules.snapshots.ports.models import (
     Snapshot,
     SourceName,
 )
+
+SKIPPED = "the source sends nothing this cycle (github: the rate limit is below rate_limit_floor)"
+"""A dry run's word for a cycle its source skipped (D14): only the GitHub source skips one."""
 
 
 def where_raised(error: BaseException) -> str:
@@ -83,6 +89,66 @@ class CollectorService(CollectorUseCases):
         config = self._loader.load(path)
         chosen = [source for source in self._sources if sources is None or source.name in sources]
         return RunReport(results=tuple([await self._cycle(source, config) for source in chosen]))
+
+    async def dry_run(
+        self, path: Path | None = None, sources: Sequence[SourceName] | None = None
+    ) -> DryRunReport:
+        """Collect once from each chosen source, build its snapshot, and send nothing.
+
+        Returns:
+            Per source: what the snapshot would hold, in numbers, and what the cycle cost.
+        """
+        config = self._loader.load(path)
+        chosen = [source for source in self._sources if sources is None or source.name in sources]
+        return DryRunReport(results=tuple([await self._trial(source, config) for source in chosen]))
+
+    async def _trial(self, source: SnapshotSource, config: CollectorConfig) -> SourceTrial:
+        """One source's dry run: ``_cycle`` without the sender, and with what it found counted."""
+        log = structlog.get_logger(__name__).bind(source=source.name)
+        started = self._clock.now()
+
+        def trial(outcome: Literal["skipped", "failed"], detail: str) -> SourceTrial:
+            return SourceTrial(
+                source=source.name,
+                outcome=outcome,
+                detail=detail,
+                complete=None,
+                counts={},
+                errors=(),
+                usage=None,
+                snapshot_bytes=None,
+                duration_s=(self._clock.now() - started).total_seconds(),
+            )
+
+        try:
+            collection = await source.collect(config)
+            if collection is None:
+                log.info("collection_skipped", dry_run=True)
+                return trial("skipped", SKIPPED)
+            snapshot = self._snapshot(source.name, collection)
+        except SourceError as error:
+            log.error("collection_failed", detail=str(error), dry_run=True)  # ruff: ignore[logging-error-instead-of-exception]  (no traceback: told)
+            return trial("failed", str(error))
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] whatever it is, the next source still runs: logged, reported
+            log.error(  # ruff: ignore[logging-error-instead-of-exception] no traceback: as in _cycle
+                "collection_crashed",
+                error=type(error).__qualname__,
+                where=where_raised(error),
+                dry_run=True,
+            )
+            return trial("failed", f"unexpected error: {type(error).__name__}")
+        log.info("snapshot_not_sent", complete=collection.complete, dry_run=True)
+        return SourceTrial(
+            source=source.name,
+            outcome="collected",
+            detail=None,
+            complete=collection.complete,
+            counts={name: len(value) for name, value in collection.data if isinstance(value, list)},
+            errors=collection.errors,
+            usage=collection.usage,
+            snapshot_bytes=len(snapshot.model_dump_json().encode()),
+            duration_s=(self._clock.now() - started).total_seconds(),
+        )
 
     async def _cycle(self, source: SnapshotSource, config: CollectorConfig) -> SourceResult:
         # A logger per call: cached loggers would ignore later configuration (tests' capture_logs).

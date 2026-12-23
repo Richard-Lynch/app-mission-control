@@ -53,7 +53,7 @@ COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$${APP_MISSION_CONTROL_COLLE
 
 HOST_TARGETS += collect collect-watch
 .PHONY: collect collect-watch
-collect: ## host: collect one snapshot per source and send each to the app: [ARGS="--source github"]
+collect: ## host: collect one snapshot per source and send each to the app: [ARGS="--source github"]; try a config and send nothing: ARGS="--dry-run --config FILE"
 	@$(COLLECTOR) run $(ARGS)
 collect-watch: ## host: the same, repeated, each source on the interval_s of its own config section: [ARGS=...]
 	@$(COLLECTOR) run --watch $(ARGS)

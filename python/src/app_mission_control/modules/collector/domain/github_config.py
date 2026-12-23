@@ -34,7 +34,9 @@ class GithubConfig(Model):
             "that everything else using the host's gh sign-in shares, so it is the slow clock. "
             "Paired with the app's GitHub stale limit, APP_MISSION_CONTROL_WORKSTREAMS_"
             "GITHUB_STALE_AFTER_S (default 1800): keep that at twice this interval, or a healthy "
-            "source is shown stale between two snapshots (design section 7)."
+            "source is shown stale between two snapshots (design section 7). A cycle whose cost "
+            "at this interval comes to more in an hour than GitHub allows less the floor is "
+            "logged (github_interval_over_budget): the interval is then too short."
         ),
     )
     rate_limit_floor: NonNegativeInt = Field(
@@ -42,6 +44,7 @@ class GithubConfig(Model):
         description=(
             "GraphQL points to leave for everything else that uses the host's gh sign-in (D14): "
             "a cycle that starts below it sends nothing, and one that reaches it stops there and "
-            "sends what it has as partial."
+            "sends what it has as partial. It is held against the lowest number any answer of "
+            "the cycle gave (D19)."
         ),
     )
