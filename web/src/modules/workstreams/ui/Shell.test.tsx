@@ -1,6 +1,6 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
@@ -160,15 +160,25 @@ describe('the frame', () => {
   });
 
   test.each([
-    ['#/', 5, []],
-    ['#/workstreams/acme/rocket/1', 2, []],
-    ['#/sessions', 2, ['State', 'Account']],
-    ['#/milestones', 0, []],
-    ['#/pulls', 0, []],
+    ['#/', 5, [], 'Overview'],
+    // A scope is chosen by following a link, which the check never does: it is opened here.
+    ['#/?repo=initech/depot', 2, [], 'Show everything'],
+    ['#/workstreams/acme/rocket/1', 2, [], 'Overview'],
+    // The link that only filters matching nothing bring onto the page.
+    ['#/sessions', 2, ['State', 'Account'], 'Show every session'],
+    ['#/milestones', 0, [], 'Overview'],
+    ['#/pulls', 0, [], 'Overview'],
   ])(
     '%s has no control that changes anything: links and filters only',
-    async (hash, controls, filters) => {
+    async (hash, controls, filters, reached) => {
       const watch = watchWrites(fakeWorkstreamsApi());
+      const clicked = new Set<string | null>();
+      const noted = (event: Event) => {
+        if (event.target instanceof HTMLAnchorElement) {
+          clicked.add(event.target.textContent);
+        }
+      };
+      document.addEventListener('click', noted);
       await open(hash, watch.api);
       await screen.findByRole('region', { name: 'Data freshness' });
       // The only buttons show or hide part of a list (the attention list's folds).
@@ -182,10 +192,12 @@ describe('the frame', () => {
           (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
         ),
       ).toEqual(filters.map((name) => ['SELECT', name]));
-      // Every button pressed twice, the in-app links clicked before any press and after each
-      // one (so in whichever state has them on the page), and every filter set to each of its
-      // options: nothing was sent, and nothing was asked of the API but its reads.
+      // Every button pressed twice and every combination of the filters' options chosen, and
+      // after each of those interactions every in-app link then on the page clicked: nothing
+      // was sent, and nothing was asked of the API but its reads.
       const pressed = await watch.pressEverything();
+      document.removeEventListener('click', noted);
+      expect(clicked).toContain(reached);
       expect(pressed.buttons + pressed.filters).toBe(controls);
       // The navigation at least, and whatever the view links to inside the app.
       expect(pressed.links).toBeGreaterThanOrEqual(5);
@@ -195,4 +207,17 @@ describe('the frame', () => {
       expect(out.every((link) => link.href.startsWith('https://github.com/'))).toBe(true);
     },
   );
+
+  test('the page for an address that names no view sends nothing either', async () => {
+    const watch = watchWrites(fakeWorkstreamsApi());
+    await open('#/nowhere', watch.api);
+    const home = screen.getByRole('link', { name: 'Go to the overview' });
+    const clicked = vi.fn();
+    home.addEventListener('click', clicked);
+    expect(document.querySelector('button, form, input, select, textarea')).toBeNull();
+    // The name, the four views and the way home.
+    expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 6 });
+    expect(clicked).toHaveBeenCalledTimes(1);
+    watch.expectOnlyReads();
+  });
 });

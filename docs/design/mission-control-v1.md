@@ -309,7 +309,7 @@ How the views hold up with a real backlog and in the edge cases:
 | --- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group that first appears with at most 5 items starts open and a longer one folded, and from then on only the reader opens or closes it, until the view is left: a poll that takes an open group past 5 does not fold it under the reader, and one that shortens a folded group does not open it. A group that empties and later has items again is a new group, and so is every group when the scope (W2) changes: under another scope it is another list, so a group left open under a narrow scope is not left open over hundreds of rows when everything is shown. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
 | W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. A scope never hides that something outside it needs the reader: when `act` items are in repos the scope leaves out, the line that names the scope says how many ("3 that need you are outside this scope"), beside the link that shows everything. `watch` items left out are not counted there: the line already says how many of the items are shown. Choosing is following a link, never a form |
-| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only). The only other controls are the two filters of the sessions view, which write the URL. The tests press every button on every view twice (so each fold is seen open and shut, whichever way it starts), click the in-app links before any press and again after each press (most of what can be pressed is a link, and which links are on the page depends on the folds: a group of five or fewer starts open), and set every filter to each of its options, and fail if anything but the API's reads was called or anything was sent (`web/src/modules/workstreams/test/readOnly.ts`) |
+| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only). The only other controls are the two filters of the sessions view, which write the URL. The tests hold every view to one rule: after each interaction, every in-app link on the page. They press every button twice (so each fold is seen open and shut, whichever way it starts: a group of five or fewer starts open) and choose every combination of the filters' options; before the first of those interactions and after each one they let the view follow the address and click every in-app link not yet clicked (most of what can be pressed is a link, and which links are on the page depends on the folds and the filters: "Show every session" is there only when the filters match nothing). A link is clicked and not followed, so what only following one shows (a chosen scope, the page for an address that is no view) is opened by a test at its own address, and what only other data or time shows is rendered by a test. They fail if anything but the API's reads was called or anything was sent (`web/src/modules/workstreams/test/readOnly.ts`) |
 | W4  | Empty and not refreshed   | A source the last answer called current or partial is shown as "Not refreshed" as soon as a refresh has failed, and otherwise once the snapshot that answer told of passes the source's own limit: when `age_s` plus the seconds since the answer arrived is above `stale_after_s` (section 5). The page holds no stale limit of its own: until that moment the app itself would call the source current, and after it, with no newer answer, the page cannot know whether a newer snapshot came. Each source has its own moment (sessions before GitHub, by default). The one number that is the page's is the age of its own answer (W5). A source that was stale or had never reported stays as it was. Once a refresh has failed, any source is "Not refreshed" or the answer is too old (W5), an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3). "No session matches these filters" is such a sentence: the filters match none of the sessions the page holds, which is all it says when the sessions source is not current or the page is not refreshed |
 | W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers. Until the re-ask is answered, the rows on the page are from before the tab was hidden, however current their sources still are by their own limits, so a backstop applies: an answer older than two poll intervals (60 s) counts for no source. Every source it called current or partial is shown as "Not refreshed" and the empty sentences carry their doubt (W4), until an answer arrives. The rule is the answer's age alone, with no word from the poller on whether a request is out or owed: while the tab is shown a request goes out every interval and settles within its bound (W6), so an answer is at most 50 s old unless the asking stopped. When it stopped because the tab was hidden, the re-ask is out or owed from the moment the tab is shown. When the device slept with the tab showing, the browser tells the page nothing: nothing is asked at once, the ages are counted again at the clock's next tick (within 5 s), and the next ask is the poll's own next tick, up to one interval later. In both cases the answer's age alone marks the rows "Not refreshed" until an answer arrives. Two intervals is the shortest limit a healthy, visible page never reaches. The source's stale limit alone was not accepted: by default it lets rows up to 30 minutes old stand under "Current" |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
@@ -397,30 +397,29 @@ How the views hold up with a real backlog and in the edge cases:
 - `make e2e` starts the local run's image under another name and port, sends the invented example
   snapshots and checks every view's route, the web app, the request guard, the loopback-only port
   and that the snapshots survive a restart. It runs with `make smoke`, which CI requires.
-  It also lays the built web app out in a browser on a 360 px screen (section 1): a headless
-  Chromium in a container of the test's own (the `browser` service of `local/compose.e2e.yaml`,
-  the file only the test lays over the local run's: a pinned image the local run never names),
-  in the app's network, driven over the
-  DevTools protocol by `local/browser.py` with the standard library. Nothing is installed on the
-  host or in the devcontainer and no package is added. It opens the overview and a workstream
-  with the examples, then the overview with an invented backlog added to them (hundreds of
-  attention rows, with names that have nowhere to break), its groups folded and then all open,
-  and with that backlog the sessions, pull requests and milestones views, a workstream and a
-  scoped overview, each with one of those names on it, and fails if a page is not 360 px wide,
-  scrolls sideways, or any element
-  reaches outside the screen. The image is pulled within a bound (180 s a try, two tries), and a
-  pull that fails says it is the registry's, by name. The examples' pages are also written as
-  screenshots to `logs/e2e/` (360 and 1280 px, light and dark); `docs/screenshots/` is a copy of
-  those files.
-  The name is the checkout's own and the port is worked out from it (18000 to 18999), so two
-  checkouts rarely want the same port; when they do, the second to start fails on a port in use.
-  A stopped run leaves no container running:
-  an interrupt or a termination signal removes what the run made; a run killed outright cannot,
-  so the test's container has no restart policy and ends itself ten minutes after it started,
-  and the checkout's next run removes it. The timer is set as soon as the container has started,
-  before the wait for it to be healthy. The local run's own policy, `unless-stopped`, is written
-  in `local/compose.yaml` and no environment variable changes it: the test takes its policy from
-  a file of its own laid over that one (`local/compose.e2e.yaml`).
+  The run's name is the checkout's own and its port is worked out from that name (18000 to
+  18999), so two checkouts rarely want the same port; when they do, the second to start fails on
+  a port in use. A stopped run leaves no container running: an interrupt or a termination signal
+  removes what the run made; a run killed outright cannot, so the test's container has no restart
+  policy and ends itself ten minutes after it started, and the checkout's next run removes it.
+  The timer is set as soon as the container has started, before the wait for it to be healthy.
+  The local run's own policy, `unless-stopped`, is written in `local/compose.yaml` and no
+  environment variable changes it: the test takes its policy from a file of its own laid over
+  that one (`local/compose.e2e.yaml`).
+- `make e2e` also lays the built web app out in a browser on a 360 px screen (section 1): a
+  headless Chromium in a container of the test's own (the `browser` service of
+  `local/compose.e2e.yaml`, the file only the test lays over the local run's: a pinned image the
+  local run never names), in the app's network, driven over the DevTools protocol by
+  `local/browser.py` with the standard library. Nothing is installed on the host or in the
+  devcontainer and no package is added. It opens the overview and a workstream with the
+  examples, then the overview with an invented backlog added to them (hundreds of attention
+  rows, with names that have nowhere to break), its groups folded and then all open, and with
+  that backlog the sessions, pull requests and milestones views, a workstream and a scoped
+  overview, each with one of those names on it, and fails if a page is not 360 px wide, scrolls
+  sideways, or any element reaches outside the screen. The image is pulled within a bound (180 s
+  a try, two tries), and a pull that fails says it is the registry's, by name. The examples'
+  pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark);
+  `docs/screenshots/` is a copy of those files.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented

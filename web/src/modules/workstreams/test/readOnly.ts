@@ -1,9 +1,9 @@
 // For the tests (never the app): the proof that v1 is read-only (design section 1, W3). A test
-// presses everything a view offers (buttons, filters and its in-app links, whichever state of the
-// buttons brings a link onto the page) and then asks what was called: of the port, the reads and
-// nothing else; of the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a
-// form), none at all. A view reaches the API through the port alone, so a control that posts shows
-// up as one or the other.
+// does everything a view offers (its buttons, its filters and, after each of those, every in-app
+// link then on the page) and asks what was called: of the port, the reads and nothing else; of
+// the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a form), none at all.
+// A view reaches the API through the port alone, so a control that posts shows up as one or the
+// other.
 import { act, fireEvent } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 
@@ -28,13 +28,27 @@ export interface ReadOnlyWatch<Api> {
   /** The port to give the view: the one given, with every call to it noted by name. */
   api: Api;
   /**
-   * Press every button on the page, and those a press brings onto it, each twice (so a fold is
-   * seen both open and shut, whichever way it started), then choose every option of every
-   * `select`. The in-app links (`a[href^="#"]`) are clicked before any press and again after
-   * every single press, each link element once: a link is clicked in whichever of those states
-   * has it on the page, so one inside a fold that starts open is clicked before the press that
-   * shuts it. A link's handlers run but the link is not followed, so the view under test stays,
-   * and the address is put back after each. How many of each that was (links: elements clicked).
+   * One rule: after each interaction, every in-app link on the page. An interaction is a press of
+   * a button or a choice of one option of a `select`; before the first one, and after each, the
+   * view is let follow the address (a `hashchange`, which jsdom does not deliver by itself in
+   * time) and every in-app link (`a[href^="#"]`) not yet clicked is clicked, each link element
+   * once. A link's handlers run but the link is not followed, so the view under test stays, and
+   * the address is put back.
+   *
+   * The interactions: every button, and every one an interaction brings onto the page, twice
+   * (so a fold is seen open and shut, whichever way it started); then every combination of the
+   * options of every `select`, the choices left to change the address as they do in the app.
+   * At the end the address is put back to where it started. How many of each that was (links:
+   * elements clicked).
+   *
+   * What it knowingly does not reach:
+   * - what following a link would show (another view, a chosen scope, the page for an address
+   *   that is no view): it never follows one, so a test opens each such address itself;
+   * - what only other data or time brings onto the page (an error, an empty or not refreshed
+   *   list, a later poll): a test renders that state and calls this there;
+   * - combinations of the buttons (it presses one at a time, so not every set of folds open at
+   *   once) and anything that is not a button, a `select` or an in-app link: the tests that use
+   *   this assert the page has no other control.
    */
   pressEverything: () => Promise<Pressed>;
   /** Fails unless every call so far was a read of the port, and nothing was sent any other way. */
@@ -80,9 +94,16 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
   return {
     api: watched,
     pressEverything: async () => {
+      const start = window.location.hash;
+      /** Let the view see the address as it is now. */
+      const follow = async () => {
+        await act(async () => {
+          window.dispatchEvent(new HashChangeEvent('hashchange'));
+          await Promise.resolve();
+        });
+      };
       // Most of what can be pressed is a link. A link may not send anything either: each is
-      // clicked, so a handler on it runs, without being followed. Which links are on the page
-      // depends on the buttons, so this runs in every state the presses below go through.
+      // clicked, so a handler on it runs, without being followed.
       const clicked = new Set<Element>();
       const stay = (event: Event) => {
         event.preventDefault();
@@ -100,32 +121,51 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         document.removeEventListener('click', stay);
         window.location.hash = address;
       };
-      const press = async (button: Element) => {
-        fireEvent.click(button);
+      /** The rule: after each interaction, every in-app link on the page. */
+      const after = async () => {
         await settle();
+        await follow();
         await clickLinks();
       };
-      await clickLinks();
-      const pressed = new Set<Element>();
-      const unpressed = () =>
-        [...document.querySelectorAll('button, [role="button"]')].find(
-          (button) => !pressed.has(button),
-        );
-      for (let next = unpressed(); next !== undefined; next = unpressed()) {
-        pressed.add(next);
-        await press(next);
-      }
-      for (const button of pressed) {
-        await press(button);
-      }
-      const selects = [...document.querySelectorAll('select')];
-      for (const select of selects) {
-        for (const value of [...select.options].map((option) => option.value)) {
-          fireEvent.change(select, { target: { value } });
-          await settle();
+      const presses = new Map<Element, number>();
+      const press = async (button: Element) => {
+        presses.set(button, (presses.get(button) ?? 0) + 1);
+        fireEvent.click(button);
+        await after();
+      };
+      /** Every button on the page is pressed until each has been pressed twice. */
+      const pressButtons = async () => {
+        const due = () =>
+          [...document.querySelectorAll('button, [role="button"]')].find(
+            (button) => !presses.has(button),
+          ) ??
+          [...presses.keys()].find((button) => button.isConnected && presses.get(button) === 1);
+        for (let next = due(); next !== undefined; next = due()) {
+          await press(next);
         }
-      }
-      return { buttons: pressed.size, filters: selects.length, links: clicked.size };
+      };
+      let selects = 0;
+      /** Every option of the `select` at `index`, and under each, those of the ones after it. */
+      const choose = async (index: number) => {
+        const at = () => [...document.querySelectorAll('select')].at(index);
+        selects = Math.max(selects, document.querySelectorAll('select').length);
+        for (const value of [...(at()?.options ?? [])].map((option) => option.value)) {
+          const select = at();
+          if (select !== undefined) {
+            fireEvent.change(select, { target: { value } });
+            await after();
+            await pressButtons();
+            await choose(index + 1);
+          }
+        }
+      };
+
+      await after();
+      await pressButtons();
+      await choose(0);
+      window.location.hash = start;
+      await follow();
+      return { buttons: presses.size, filters: selects, links: clicked.size };
     },
     expectOnlyReads: () => {
       document.removeEventListener('submit', submitted);

@@ -1,7 +1,7 @@
 // The read-only check itself: it must fail for a control that sends something, by whatever way,
 // or the tests that lean on it (OverviewView, WorkstreamView, Shell) prove nothing.
 import { render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { expect, test, vi } from 'vitest';
 
 import { fakeWorkstreamsApi } from './fakeWorkstreamsApi.ts';
@@ -203,6 +203,138 @@ test('a link is clicked in a state that only lasts between two presses', async (
   // button's first press and before the inner button's.
   expect(await watch.pressEverything()).toMatchObject({ buttons: 2, links: 1 });
   expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a link that only a choice of a select brings onto the page is clicked too', async () => {
+  function Filtered() {
+    const [state, setState] = useState('any');
+    return (
+      <>
+        <select
+          aria-label="State"
+          value={state}
+          onChange={(event) => {
+            setState(event.target.value);
+          }}
+        >
+          <option value="any">Any</option>
+          <option value="none">None</option>
+        </select>
+        {state === 'none' && (
+          <a
+            href="#/sessions"
+            onClick={() => {
+              void fetch('/api/workstreams/sessions', { method: 'PUT' }).catch(() => null);
+            }}
+          >
+            Show every session
+          </a>
+        )}
+      </>
+    );
+  }
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<Filtered />);
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 1, links: 1 });
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a link that only two choices together bring onto the page is clicked too', async () => {
+  function Filtered() {
+    const [state, setState] = useState('any');
+    const [account, setAccount] = useState('');
+    return (
+      <>
+        <select
+          aria-label="State"
+          value={state}
+          onChange={(event) => {
+            setState(event.target.value);
+          }}
+        >
+          <option value="any">Any</option>
+          <option value="busy">Busy</option>
+          <option value="idle">Idle</option>
+        </select>
+        <select
+          aria-label="Account"
+          value={account}
+          onChange={(event) => {
+            setAccount(event.target.value);
+          }}
+        >
+          <option value="">Any account</option>
+          <option value="crew">crew</option>
+          <option value="ground">ground</option>
+        </select>
+        {state === 'busy' && account === 'crew' && (
+          <>
+            <a
+              href="#/sessions"
+              onClick={() => {
+                navigator.sendBeacon('/api/workstreams/sessions', 'all');
+              }}
+            >
+              Show every session
+            </a>
+            <button type="button">Why</button>
+          </>
+        )}
+      </>
+    );
+  }
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<Filtered />);
+  // The button that the two choices bring with the link is pressed as well.
+  expect(await watch.pressEverything()).toEqual({ buttons: 1, filters: 2, links: 1 });
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('the view is let follow the address after a choice, and the address ends where it began', async () => {
+  window.location.hash = '#/sessions';
+  function Addressed() {
+    const [hash, setHash] = useState(window.location.hash);
+    useEffect(() => {
+      const heard = () => {
+        setHash(window.location.hash);
+      };
+      window.addEventListener('hashchange', heard);
+      return () => {
+        window.removeEventListener('hashchange', heard);
+      };
+    }, []);
+    return (
+      <>
+        <select
+          aria-label="State"
+          value={hash.endsWith('busy') ? 'busy' : 'any'}
+          onChange={(event) => {
+            window.location.hash = `#/sessions?state=${event.target.value}`;
+          }}
+        >
+          <option value="any">Any</option>
+          <option value="busy">Busy</option>
+        </select>
+        {hash.endsWith('busy') && (
+          <a
+            href="#/sessions"
+            onClick={() => {
+              navigator.sendBeacon('/api/workstreams/sessions', 'all');
+            }}
+          >
+            Show every session
+          </a>
+        )}
+      </>
+    );
+  }
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<Addressed />);
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 1, links: 1 });
+  expect(window.location.hash).toBe('#/sessions');
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(watch.expectOnlyReads).toThrow();
+  window.location.hash = '';
 });
 
 test('a button that posts with fetch fails it', async () => {
