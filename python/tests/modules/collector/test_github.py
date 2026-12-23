@@ -6,16 +6,24 @@ invented names (``github_responses.json``), and answers built for one case at a 
 says 2026-01-02T03:04:05Z, so the 14-day window opens at 2025-12-19T03:04:05Z.
 """
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 from structlog.testing import capture_logs
 
+from app_mission_control.modules.collector.adapters import (
+    github,
+)
+from app_mission_control.modules.collector.adapters import (
+    github_queries as queries,
+)
 from app_mission_control.modules.collector.adapters.config import (
     TomlConfigLoader,
 )
 from app_mission_control.modules.collector.adapters.github import (
+    MAX_PAGES,
     build_source,
 )
 from app_mission_control.modules.collector.adapters.github_gh import (
@@ -585,7 +593,7 @@ async def test_a_failed_page_makes_the_snapshot_partial_and_names_what_failed() 
                     "errors": [{"type": "INTERNAL", "message": "Something went wrong."}],
                 },
             ),
-            "open issues: Something went wrong.",
+            "open issues: GitHub answered an error of type INTERNAL",
         ),
     ],
 )
@@ -814,7 +822,62 @@ async def test_a_nested_list_that_cannot_be_read_whole_is_an_error(
     data, collection, _ = await collected(answers)
     assert problems(collection) == [("acme/rocket", message)]
     assert not collection.complete
-    assert [(pull.ref, pull.checks.state) for pull in data.pulls] == [("acme/rocket#5", "passing")]
+    # Not ``passing``: the check that was not read may be the failing one.
+    assert [(pull.ref, pull.checks.state) for pull in data.pulls] == [("acme/rocket#5", "pending")]
+
+
+@pytest.mark.parametrize(
+    ("nested", "message"),
+    [
+        (failed("gh: HTTP 502: Bad Gateway"), "GitHub had a server error (HTTP 502)"),
+        (CommandError("gh did not finish in 60 s"), "gh did not finish in 60 s"),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_pull_whose_checks_could_not_be_read_whole_is_not_sent_as_passing(
+    nested: Answer, message: str
+) -> None:
+    """101 checks, the last one failing, and the read of the whole list fails."""
+    passing = [check_run(f"shard-{number}", "SUCCESS") for number in range(100)]
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(
+            pull_node("acme/rocket#5", checks=passing, checks_total=101),
+            pull_node("acme/rocket#6", checks=[check_run("lint", "SUCCESS")]),
+        ),
+        "PullChecks acme/rocket#5": nested,
+    }
+    data, collection, _ = await collected(answers)
+    assert problems(collection) == [("acme/rocket", f"PR #5: checks: {message}")]
+    assert not collection.complete
+    assert [(pull.ref, pull.checks.state, pull.checks.failing) for pull in data.pulls] == [
+        ("acme/rocket#5", "pending", []),
+        ("acme/rocket#6", "passing", []),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_page", "state", "failing"),
+    [
+        # A failure that was seen is a failure, whatever the rest holds.
+        ([check_run("lint", "FAILURE"), check_run("unit", "SUCCESS")], "failing", ["lint"]),
+        ([check_run("lint", "SUCCESS"), check_run("unit", None, "IN_PROGRESS")], "pending", []),
+        # Every check of the page withheld: there are checks, so not ``none`` either.
+        ([None, None], "pending", []),
+    ],
+)
+@pytest.mark.anyio
+async def test_checks_read_in_part_say_what_was_seen_and_never_that_all_pass(
+    first_page: list[Json | None], state: str, failing: list[str]
+) -> None:
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(
+            pull_node("acme/rocket#5", checks=first_page, checks_total=3)
+        ),
+        "PullChecks acme/rocket#5": failed("gh: HTTP 404: Not Found"),
+    }
+    data, collection, _ = await collected(answers)
+    assert not collection.complete
+    assert [(pull.checks.state, pull.checks.failing) for pull in data.pulls] == [(state, failing)]
 
 
 @pytest.mark.anyio
@@ -907,6 +970,53 @@ async def test_paging_that_does_not_advance_stops_with_an_error(
     assert len(data.issues) == kept
 
 
+class Endless(FakeGh):
+    """A ``gh`` whose list of open issues never ends: each page names a next one, for ever."""
+
+    async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+        if "query=" + queries.OPEN_ISSUES in argv:
+            number = len(self.keys) + 1
+            self.answers[_open_issues_key(argv)] = issues(
+                issue_node(f"acme/rocket#{number}"), total=10**9, cursor=f"cursor-{number}"
+            )
+        return await super().run(argv, timeout_s=timeout_s)
+
+
+def _open_issues_key(argv: Sequence[str]) -> str:
+    after = [pair.partition("=")[2] for pair in argv if pair.startswith("after=")]
+    return "OpenIssues acme/rocket" + (f" after={after[0]}" if after else "")
+
+
+@pytest.mark.anyio
+async def test_a_list_that_never_ends_stops_after_a_fixed_number_of_pages() -> None:
+    gh = Endless(one_repo())
+    source = build_source(clock=FixedClock(), runner=gh)
+    collection = await source.collect(config())
+    assert collection is not None
+    assert isinstance(collection.data, GithubData)
+    assert problems(collection) == [
+        ("acme/rocket", f"open issues: stopped after {MAX_PAGES} pages, with more to read")
+    ]
+    assert not collection.complete
+    assert len([key for key in gh.keys if key.startswith("OpenIssues")]) == MAX_PAGES
+    assert len(collection.data.issues) == MAX_PAGES  # what was read is still sent
+    assert gh.keys[-1] == "RecentPulls acme/rocket"  # and the cycle went on to the rest
+
+
+@pytest.mark.anyio
+async def test_a_list_that_ends_on_its_last_allowed_page_is_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(github, "MAX_PAGES", 2)
+    answers = one_repo() | {
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), total=2, cursor="cursor-a"),
+        "OpenIssues acme/rocket after=cursor-a": issues(issue_node("acme/rocket#2"), total=2),
+    }
+    data, collection, _ = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [issue.ref for issue in data.issues] == ["acme/rocket#1", "acme/rocket#2"]
+
+
 # --- what gh says on stderr never reaches the snapshot
 
 HOSTILE = (
@@ -934,6 +1044,116 @@ async def test_gh_stderr_never_reaches_the_snapshots_errors() -> None:
         ("acme/rocket", "open issues: gh exited 1"),
         ("acme/rocket", "open PRs: GitHub answered HTTP 418"),
     ]
+
+
+HOSTILE_MESSAGE = (
+    "Could not resolve to a Repository with the name 'acme/hidden-repo'. "
+    "<script>alert(1)</script> /invented/place/hosts.yml an invented credential"
+)
+"""What a GraphQL error's ``message`` may hold: GitHub wrote it, about anything it likes."""
+
+
+def graphql_errors(*errors: Json) -> CommandResult:
+    """``gh`` exiting 1 on a GraphQL answer that carries ``errors``, its stderr hostile too."""
+    return failed(HOSTILE, {"data": None, "errors": list(errors)})
+
+
+@pytest.mark.parametrize(
+    ("errors", "message"),
+    [
+        ([{"type": "NOT_FOUND", "message": HOSTILE_MESSAGE}], "not found"),
+        ([{"type": "FORBIDDEN", "message": HOSTILE_MESSAGE}], "GitHub refused access"),
+        (
+            [{"type": "INSUFFICIENT_SCOPES", "message": HOSTILE_MESSAGE}],
+            "gh's sign-in lacks a scope the query needs",
+        ),
+        (
+            [{"type": "MAX_NODE_LIMIT_EXCEEDED", "message": HOSTILE_MESSAGE}],
+            "the query asks for more than GitHub's node limit",
+        ),
+        # A type not known here is named, as it is only capitals and underscores.
+        (
+            [{"type": "SOMETHING_NEW", "message": HOSTILE_MESSAGE}],
+            "GitHub answered an error of type SOMETHING_NEW",
+        ),
+        ([{"type": "A" * 40, "message": "x"}], f"GitHub answered an error of type {'A' * 40}"),
+        # One that is anything else is not: too long, other characters, empty, absent.
+        ([{"type": "A" * 41, "message": "x"}], "GitHub answered an error of no known type"),
+        (
+            [{"type": "<script>alert(1)</script>", "message": HOSTILE_MESSAGE}],
+            "GitHub answered an error of no known type",
+        ),
+        (
+            [{"type": "NOT_FOUND\n/invented/place", "message": "x"}],
+            "GitHub answered an error of no known type",
+        ),
+        ([{"type": "not_found", "message": "x"}], "GitHub answered an error of no known type"),
+        ([{"type": "", "message": HOSTILE_MESSAGE}], "GitHub answered an error of no known type"),
+        ([{"message": HOSTILE_MESSAGE}], "GitHub answered an error of no known type"),
+        ([{}], "GitHub answered an error of no known type"),
+        # Each reason once, in the order met.
+        (
+            [
+                {"type": "NOT_FOUND", "message": HOSTILE_MESSAGE},
+                {"type": "FORBIDDEN", "message": HOSTILE_MESSAGE},
+                {"type": "NOT_FOUND", "message": "another"},
+            ],
+            "not found; GitHub refused access",
+        ),
+        # However many errors come, three reasons are told and the rest counted.
+        (
+            [{"type": f"TYPE_{letter}", "message": HOSTILE_MESSAGE} for letter in "ABCDEFG"],
+            (
+                "GitHub answered an error of type TYPE_A; "
+                "GitHub answered an error of type TYPE_B; "
+                "GitHub answered an error of type TYPE_C; and 4 more"
+            ),
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_graphql_errors_message_never_reaches_the_snapshots_errors(
+    errors: list[Json], message: str
+) -> None:
+    answers = one_repo() | {"OpenIssues acme/rocket": graphql_errors(*errors)}
+    _, collection, _ = await collected(answers)
+    assert problems(collection) == [("acme/rocket", f"open issues: {message}")]
+    sent = json.dumps([error.model_dump() for error in collection.errors])
+    for leaked in ("hidden-repo", "script", "invented", "credential", "another"):
+        assert leaked not in sent
+
+
+@pytest.mark.anyio
+async def test_a_graphql_errors_message_is_not_in_the_reason_a_cycle_fails_for_either() -> None:
+    """No repo could be listed at all: the source's own error is built from the same words."""
+    gh = FakeGh(
+        {"OwnerRepos acme": graphql_errors({"type": "NOT_FOUND", "message": HOSTILE_MESSAGE})}
+    )
+    with pytest.raises(SourceError) as raised:
+        await build_source(clock=FixedClock(), runner=gh).collect(config())
+    assert str(raised.value) == "acme: repos: not found"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"type": "RATE_LIMITED", "message": HOSTILE_MESSAGE},
+        # No type, as a secondary limit may come: told apart by its message, which is not kept.
+        {"message": "You have exceeded a secondary rate limit. " + HOSTILE_MESSAGE},
+    ],
+)
+@pytest.mark.anyio
+async def test_a_rate_limit_error_stops_the_cycle_in_fixed_words(error: Json) -> None:
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
+        "RecentPulls acme/launchpad": graphql_errors(error),
+    }
+    _, collection, gh = await collected(answers)
+    assert problems(collection) == [
+        ("acme/launchpad", "merged and closed PRs: GitHub's rate limit was reached"),
+        ("acme/rocket", "rate limit: GitHub refused a query; not collected this cycle"),
+    ]
+    assert gh.keys[-1] == "RecentPulls acme/launchpad"
 
 
 @pytest.mark.anyio
@@ -972,7 +1192,19 @@ async def test_gh_stderr_is_not_in_the_reason_a_cycle_fails_for_either() -> None
             "GitHub's rate limit was reached",
         ),
         ("gh: Not Found (HTTP 404)", "not found"),
+        # GitHub answered, whatever the status is called: "Gateway Timeout" is no lost connection.
+        (
+            "gh: HTTP 504: Gateway Timeout (https://api.github.com/graphql)",
+            "GitHub had a server error (HTTP 504)",
+        ),
+        ("gh: HTTP 504: 504 Gateway Time-out", "GitHub had a server error (HTTP 504)"),
+        ("gh: Gateway Timeout (HTTP 504)", "GitHub had a server error (HTTP 504)"),
+        ("gh: HTTP 408: Request Timeout", "GitHub answered HTTP 408"),
         ("error connecting to api.github.com", "GitHub could not be reached"),
+        (
+            'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+            "GitHub could not be reached",
+        ),
         ("dial tcp: lookup api.github.com: i/o timeout", "GitHub could not be reached"),
         ("gh: HTTP 422: Unprocessable", "GitHub answered HTTP 422"),
         ("something nobody has seen before", "gh exited 3"),
@@ -1173,7 +1405,7 @@ async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> 
     _, collection, gh = await collected(answers)
     assert not collection.complete
     assert problems(collection) == [
-        ("acme/launchpad", "merged and closed PRs: API rate limit exceeded for user ID 1."),
+        ("acme/launchpad", "merged and closed PRs: GitHub's rate limit was reached"),
         ("acme/rocket", "rate limit: GitHub refused a query; not collected this cycle"),
     ]
     assert gh.keys[-1] == "RecentPulls acme/launchpad"
@@ -1192,7 +1424,7 @@ async def test_an_exhausted_budget_is_reported_with_the_points_left() -> None:
     _, collection, _ = await collected(answers)
     reason = "rate limit: 0 points are left, below the floor of 1000; not collected this cycle"
     assert problems(collection) == [
-        ("acme/rocket", "open issues: API rate limit exceeded."),
+        ("acme/rocket", "open issues: GitHub's rate limit was reached"),
         ("acme/rocket", f"closed issues: {reason}"),
         ("acme/rocket", f"open PRs: {reason}"),
         ("acme/rocket", f"merged and closed PRs: {reason}"),
@@ -1232,7 +1464,7 @@ async def test_a_repo_or_an_owner_that_cannot_be_read_is_an_error_beside_the_res
     data, collection, _ = await collected(answers, settings)
     assert problems(collection) == [
         ("nobody", "repos: not found"),
-        ("acme/gone", "repo: Could not resolve to a Repository with the name 'acme/gone'."),
+        ("acme/gone", "repo: not found"),
         ("acme/hidden", "repo: not found"),
     ]
     assert [repo.repo for repo in data.repos] == ["acme/rocket"]

@@ -175,3 +175,94 @@ async def test_a_command_out_of_time_is_killed_with_what_it_started(tmp_path: Pa
         await SubprocessRunner().run([*python(FAMILY), str(beat), str(up)], timeout_s=5)
     assert await asyncio.to_thread(written, beat)
     assert await asyncio.to_thread(still, beat)
+
+
+# --- a command whose first process exits and leaves a member of its group holding the pipes
+
+ORPHAN = f"""
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", {BEAT!r}, sys.argv[1]])
+"""
+"""A command that starts a child in its own group, with its own pipes, and exits at once."""
+ORPHAN_FLOOD = f"""
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", {FLOOD.format(stream="stdout")!r}])
+"""
+"""The same, and the child it leaves writes to the command's stdout for ever."""
+
+
+def open_files() -> int:
+    """How many file descriptors this process holds (the listing's own is one, each time)."""
+    return len(list(Path("/dev/fd").iterdir()))
+
+
+@pytest.mark.anyio
+async def test_what_a_command_left_holding_its_pipes_is_killed_when_time_runs_out(
+    tmp_path: Path,
+) -> None:
+    """The command itself is gone in a moment: what it started keeps the run from ending."""
+    beat = tmp_path / "beat"
+    before = open_files()
+    with pytest.raises(CommandError, match="did not finish in 2 s"):
+        await SubprocessRunner().run([*python(ORPHAN), str(beat)], timeout_s=2)
+    assert await asyncio.to_thread(written, beat)
+    assert await asyncio.to_thread(still, beat)
+    assert open_files() == before  # the runner's ends of both pipes are closed
+
+
+@pytest.mark.anyio
+async def test_what_a_command_left_holding_its_pipes_is_killed_when_the_run_is_cancelled(
+    tmp_path: Path,
+) -> None:
+    beat = tmp_path / "beat"
+    before = open_files()
+    run = asyncio.create_task(SubprocessRunner().run([*python(ORPHAN), str(beat)]))
+    await asyncio.to_thread(written, beat)
+    await asyncio.sleep(0.5)  # the command has exited by now; what it started has not
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert await asyncio.to_thread(still, beat)
+    assert open_files() == before
+
+
+@pytest.mark.anyio
+async def test_what_a_command_left_writing_is_killed_at_the_bound() -> None:
+    runner = SubprocessRunner(max_output_bytes=100_000)
+    before = open_files()
+    started = time.monotonic()
+    with pytest.raises(CommandError, match="wrote more than 100000 bytes"):
+        await runner.run(python(ORPHAN_FLOOD), timeout_s=30)
+    assert time.monotonic() - started < 20  # the bound ended it, not the timeout
+    assert open_files() == before
+
+
+ESCAPED = f"""
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", {PID!r}, sys.argv[1]], start_new_session=True)
+"""
+"""A command that leaves a child outside its process group, holding the command's pipes."""
+
+
+@pytest.mark.anyio
+async def test_pipes_held_from_outside_the_group_are_closed_all_the_same(tmp_path: Path) -> None:
+    """The group's kill does not reach it: the run still ends on time, with nothing left open."""
+    file = tmp_path / "pid"
+    before = open_files()
+    started = time.monotonic()
+    try:
+        with pytest.raises(CommandError, match="did not finish in 2 s"):
+            await SubprocessRunner().run([*python(ESCAPED), str(file)], timeout_s=2)
+        assert time.monotonic() - started < 10
+        assert open_files() == before
+    finally:
+        os.kill(int(await asyncio.to_thread(written, file)), 9)
+
+
+@pytest.mark.anyio
+async def test_a_command_that_ended_is_reaped(tmp_path: Path) -> None:
+    file = tmp_path / "pid"
+    code = "import os, sys; open(sys.argv[1], 'w').write(str(os.getpid()))"
+    result = await SubprocessRunner().run([*python(code), str(file)])
+    assert result.returncode == 0
+    assert not alive(int(file.read_text()))  # no zombie is left behind

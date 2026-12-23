@@ -34,11 +34,13 @@ local-down: ## host: stop the local run; its volume, and so the last snapshots, 
 # The environment is this checkout's alone (its name ends in a checksum of the checkout's path):
 # the package is installed editable, so two checkouts sharing one would each run the other's code.
 # A config file that names no `app_url` sends to the local run above, unless the environment
-# already names an app (APP_MISSION_CONTROL_COLLECTOR_APP_URL, exported or on the command line):
-# that address is handed on as it is, never replaced by the local run's.
-COLLECTOR_APP_URL := $(or $(APP_MISSION_CONTROL_COLLECTOR_APP_URL),$(LOCAL_URL))
+# already names an app (APP_MISSION_CONTROL_COLLECTOR_APP_URL, exported): that address is handed
+# on as it is, never replaced by the local run's. The recipe's shell reads it, not make, which
+# would expand a `$` in it and let a `"` end the quoting: an exported value arrives unchanged,
+# whatever it holds. (Given on make's command line instead, it is make's to read first, as every
+# such variable is: write `$$` for a `$` there.)
 COLLECTOR_VENV ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/app-mission-control/collector-venv-$(shell printf %s "$(CURDIR)" | cksum | cut -d " " -f 1)
-COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$(COLLECTOR_APP_URL)" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
+COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$${APP_MISSION_CONTROL_COLLECTOR_APP_URL:-$(LOCAL_URL)}" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
 
 HOST_TARGETS += collect collect-watch
 .PHONY: collect collect-watch

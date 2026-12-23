@@ -234,7 +234,7 @@ def pull_node(  # ruff: ignore[too-many-parameters] a builder: each is one field
     ended_at: str | None = None,
     updated_at: str = "2025-12-30T10:00:00Z",
     author: str | None = "ada-example",
-    checks: Sequence[Json] | None = None,
+    checks: Sequence[Json | None] | None = None,
     checks_total: int | None = None,
     merge_state: str = "BLOCKED",
     review: str | None = None,

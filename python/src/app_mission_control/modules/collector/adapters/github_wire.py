@@ -365,9 +365,15 @@ def to_checks(rollup: CheckRollup | None) -> PullChecks:
     Failing only when a check ended in failure, timed out or failed to start (or a commit status
     reports failure or error); then pending while any check has not finished; passing otherwise,
     so a cancelled, skipped or neutral check alone fails nothing. No check at all is ``none``.
+
+    A list GitHub counted more of than is held here (``short``: it could not be read whole, and
+    the snapshot says so in ``errors``) is never ``passing`` and never ``none``: a failure seen
+    in it is still ``failing``, and otherwise it is ``pending``, as the checks not seen may be
+    failing.
     """
     contexts = [] if rollup is None else rollup.contexts.found
-    if not contexts:
+    unseen = rollup is not None and rollup.contexts.short
+    if not contexts and not unseen:
         return PullChecks(state="none", failing=[])
     failing: list[str] = []
     pending = False
@@ -384,7 +390,7 @@ def to_checks(rollup: CheckRollup | None) -> PullChecks:
             failing.append(name or "(unnamed)")
     if failing:
         return PullChecks(state="failing", failing=failing)
-    return PullChecks(state="pending" if pending else "passing", failing=[])
+    return PullChecks(state="pending" if pending or unseen else "passing", failing=[])
 
 
 def to_pull(node: PullNode) -> GithubPull:

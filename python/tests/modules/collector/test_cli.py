@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -263,15 +266,15 @@ class CrashingSource:
     async def collect(self, config: CollectorConfig) -> Collection | None:
         del config
         self.asked += 1
-        token = SECRET
-        msg = f"the sessions source broke after {len(token)} characters"
+        token = SECRET  # a local variable of the frame that raises, and in its message
+        msg = f"the sessions source broke: {token}"
         raise RuntimeError(msg)
 
 
 def test_the_real_service_keeps_watching_a_source_that_crashes_and_logs_no_locals(
     loader: StaticLoader, github: FakeSource, sender: RecordingSender
 ) -> None:
-    """The service reports a crash as a failed cycle and logs its traceback: the plain one."""
+    """The service reports a crash as a failed cycle and logs its type and place, no more."""
     broken = CrashingSource()
     service = CollectorService(
         loader=loader,
@@ -295,8 +298,106 @@ def test_the_real_service_keeps_watching_a_source_that_crashes_and_logs_no_local
         ("sessions", "failed"),
     ]
     assert result.stderr.count("collection_crashed") == 2
-    assert "RuntimeError: the sessions source broke" in result.stderr  # the traceback, on the host
-    assert SECRET not in result.output  # but no frame's local variables, on either stream
+    assert "watch_cycle_raised" not in result.stderr  # the service took it: the watch saw a report
+    assert "error=RuntimeError" in result.stderr
+    assert "where='test_cli.py:" in result.stderr
+    assert "in collect" in result.stderr
+    # Neither its message, nor a traceback, nor a frame's local variables, on either stream.
+    for leaked in (SECRET, "source broke", "Traceback", str(Path(__file__).parent)):
+        assert leaked not in result.output
+
+
+def test_a_crash_in_one_run_is_logged_on_stderr_without_its_message(
+    loader: StaticLoader, github: FakeSource, sender: RecordingSender
+) -> None:
+    """``collection_crashed`` withholds what ``watch_cycle_raised`` does, watch or not."""
+    service = CollectorService(
+        loader=loader,
+        sources=(github, CrashingSource()),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    result = invoke(service, "run")
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["results"][1] == {
+        "source": "sessions",
+        "outcome": "failed",
+        "detail": "unexpected error: RuntimeError",
+    }
+    (crashed,) = [line for line in result.stderr.splitlines() if "collection_crashed" in line]
+    assert "source=sessions" in crashed
+    assert "error=RuntimeError" in crashed
+    assert "where='test_cli.py:" in crashed
+    for leaked in (SECRET, "source broke", "Traceback", str(Path(__file__).parent)):
+        assert leaked not in result.output
+
+
+SLOW_GH = """#!{python}
+import os, sys, time
+open(os.environ["GH_PID_FILE"], "w").write(str(os.getpid()))
+time.sleep(120)
+"""
+"""A ``gh`` that never answers: it writes its process id where the test reads it, and waits."""
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("mode", [(), ("--watch",)])
+def test_a_collector_told_to_stop_mid_run_kills_its_command_first(
+    stop: signal.Signals, mode: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real command in a process of its own, over a ``gh`` on its PATH that never ends.
+
+    ``gh`` runs in a process group of its own, so the signal that stops the collector does not
+    reach it: only the collector's cancelled run ends it.
+    """
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    gh = tools / "gh"
+    gh.write_text(SLOW_GH.format(python=sys.executable))
+    gh.chmod(0o755)
+    pid_file = tmp_path / "gh.pid"
+    monkeypatch.setenv("PATH", str(tools), prepend=os.pathsep)
+    monkeypatch.setenv("GH_PID_FILE", str(pid_file))
+    file = tmp_path / "collector.toml"
+    file.write_text('app_url = "http://127.0.0.1:9"\n[github]\nowners = ["acme"]\n')
+    command = "from app_mission_control.cli import app; app()"
+    args = ("collector", "run", "--source", "github", "--config", str(file), *mode)
+    collector = subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] this interpreter, fixed arguments
+        [sys.executable, "-c", command, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    gh_pid = None
+    try:
+        deadline = time.monotonic() + 180  # the command line is slow to start on a busy host
+        while not (pid_file.exists() and pid_file.read_text()):
+            assert collector.poll() is None, collector.communicate()
+            assert time.monotonic() < deadline, "gh was never started"
+            time.sleep(0.02)
+        gh_pid = int(pid_file.read_text())
+        assert alive(gh_pid)
+        collector.send_signal(stop)
+        stdout, stderr = collector.communicate(timeout=60)
+        assert collector.returncode == 128 + stop, stderr
+        assert not alive(gh_pid)  # killed and reaped before the collector went
+        assert stdout == ""  # no report: the run did not end
+        assert f"stopped by {stop.name}" in stderr
+        assert "Traceback" not in stderr
+    finally:
+        collector.kill()
+        collector.wait()
+        if gh_pid is not None and alive(gh_pid):
+            os.kill(gh_pid, signal.SIGKILL)
 
 
 def test_a_repeated_source_is_watched_once() -> None:

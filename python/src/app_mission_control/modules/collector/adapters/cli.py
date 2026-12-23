@@ -4,7 +4,8 @@ It runs on the host, where the sources' tools are signed in: ``make collect`` (`
 """
 
 import asyncio
-from collections.abc import Sequence
+import signal
+from collections.abc import Coroutine, Sequence
 from pathlib import Path
 from typing import Annotated, NoReturn, Protocol
 
@@ -12,6 +13,9 @@ import structlog
 import typer
 
 from app_mission_control.module import run_command
+from app_mission_control.modules.collector.application.service import (
+    where_raised,
+)
 from app_mission_control.modules.collector.ports.inbound import (
     CollectorUseCases,
 )
@@ -31,6 +35,12 @@ ConfigOption = Annotated[
         "~/.config/app-mission-control/collector.toml).",
     ),
 ]
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+"""The signals that cancel a run, beside the interrupt asyncio already turns into a cancel."""
+STOPPED_EXIT = 128
+"""A run a signal stopped exits with this plus the signal's number, as a shell reports it."""
 
 
 class Sleep(Protocol):
@@ -77,15 +87,20 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         side: a cycle is one line naming its source, and a slow or failed one never delays the
         other. It keeps going whatever a cycle reports or raises, until interrupted. A source
         named twice is collected once. The report is all that goes to stdout: logs go to stderr.
+        SIGTERM and SIGHUP cancel the run, watch or not, as an interrupt does: the host command
+        under way is killed, and the exit code is 128 plus the signal's number.
         """
         chosen = list(dict.fromkeys(source)) if source else None
         try:
             if watch:
-                run_command(_watch(use_cases, sleep, config, chosen or SOURCES))
+                run_command(_stoppable(_watch(use_cases, sleep, config, chosen or SOURCES)))
                 return
-            report = run_command(use_cases.run(config, chosen))
+            report = run_command(_stoppable(use_cases.run(config, chosen)))
         except ConfigError as error:
             _usage(error)
+        except StoppedError as stopped:
+            typer.echo(str(stopped), err=True)
+            raise typer.Exit(STOPPED_EXIT + stopped.signum) from stopped
         typer.echo(report.model_dump_json())
         raise typer.Exit(0 if report.ok else 1)
 
@@ -122,7 +137,8 @@ async def _watch_source(
 
     Nothing a cycle raises ends the clock, or the other source's: the task group that holds them
     would cancel every clock for one error. It is logged, and the source tries again after its
-    interval. An interrupt is no ``Exception`` and still ends the watch.
+    interval. An interrupt or a stop signal (``_stoppable``) is no ``Exception`` and still ends
+    the watch.
 
     The log names the exception's type and where it was raised, and nothing else: its message
     and a traceback's local variables can hold what a tool printed or the config file names.
@@ -138,7 +154,7 @@ async def _watch_source(
                 "watch_cycle_raised",
                 source=source,
                 error=type(error).__qualname__,
-                where=_where(error),
+                where=where_raised(error),
                 retry_in_s=interval_s,
             )
         else:
@@ -146,15 +162,45 @@ async def _watch_source(
         await sleep(interval_s)
 
 
-def _where(error: BaseException) -> str:
-    """Where ``error`` was raised, ``file.py:line in function``: the file's name, not its path."""
-    trace = error.__traceback__
-    if trace is None:
-        return "unknown"
-    while trace.tb_next is not None:
-        trace = trace.tb_next
-    code = trace.tb_frame.f_code
-    return f"{Path(code.co_filename).name}:{trace.tb_lineno} in {code.co_name}"
+class StoppedError(Exception):
+    """The collector was told to stop by a signal, and its run was cancelled."""
+
+    def __init__(self, signum: signal.Signals) -> None:
+        super().__init__(f"stopped by {signum.name}")
+        self.signum = signum
+
+
+async def _stoppable[T](use_case: Coroutine[object, object, T]) -> T:
+    """Run ``use_case``, and cancel it when the collector is told to stop (``STOP_SIGNALS``).
+
+    Left to itself either signal ends the process on the spot, and nothing is cleaned up: a host
+    command, which runs in a process group of its own (``command.py``), would go on without the
+    collector. Cancelled instead, the run ends as an interrupt ends it, each command killed on
+    the way out. A second signal cancels again, which ends a clean-up that is still waiting.
+
+    Raises:
+        StoppedError: A stop signal cancelled the run.
+    """
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    received: list[signal.Signals] = []
+
+    def stop(signum: signal.Signals) -> None:
+        received.append(signum)
+        if task is not None:
+            task.cancel()
+
+    for signum in STOP_SIGNALS:
+        loop.add_signal_handler(signum, stop, signum)
+    try:
+        return await use_case
+    except asyncio.CancelledError:
+        if received:
+            raise StoppedError(received[0]) from None
+        raise
+    finally:
+        for signum in STOP_SIGNALS:
+            loop.remove_signal_handler(signum)
 
 
 def _usage(error: ConfigError) -> NoReturn:
