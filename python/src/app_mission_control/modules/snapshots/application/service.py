@@ -9,6 +9,9 @@ import structlog
 from app_mission_control.modules.common.ports.outbound import (
     Clock,
 )
+from app_mission_control.modules.snapshots.domain.limits import (
+    limit_broken,
+)
 from app_mission_control.modules.snapshots.domain.models import (
     SOURCES,
     Snapshot,
@@ -19,6 +22,7 @@ from app_mission_control.modules.snapshots.domain.models import (
     StoredSnapshot,
 )
 from app_mission_control.modules.snapshots.ports.inbound import (
+    SnapshotOverLimitError,
     SnapshotSourceMismatchError,
     SnapshotsUseCases,
     SnapshotUnreadableError,
@@ -62,10 +66,15 @@ class SnapshotsService(SnapshotsUseCases):
 
         Raises:
             SnapshotSourceMismatchError: The snapshot names another source; nothing is stored.
+            SnapshotOverLimitError: A ref's number is too long, or a parent chain too deep;
+                nothing is stored.
         """
         if snapshot.source != source:
             msg = f"the snapshot's source is {snapshot.source!r}, sent to {source!r}"
             raise SnapshotSourceMismatchError(msg)
+        broken = limit_broken(snapshot)
+        if broken is not None:
+            raise SnapshotOverLimitError(broken)
         async with self._ordering[source]:
             stored = StoredSnapshot(received_at=self._now(), snapshot=snapshot)
             await self._store.save(stored)

@@ -123,8 +123,14 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   a 2xx raises: `SnapshotRejectedError` (the app refused it; the status and its reason) or
   `AppUnreachableError` (no answer, or a 5xx).
 - Command runner (`adapters/command.py`): runs a host command without a shell and with no input,
-  and answers with its exit code, stdout and stderr. A command that cannot be started or does not
-  finish in time is a `CommandError`.
+  and answers with its exit code, stdout and stderr. A command that cannot be started (an argument
+  holding a NUL included), does not finish in time, or writes more than 32 MiB to stdout or to
+  stderr is a `CommandError`. The command runs in a process group of its own: when it runs out of
+  time, goes over the bound or the run is cancelled, it is killed with everything it started.
+- One source never stops another (`application/service.py`): a source that raises anything, one
+  of the module's errors or not, is reported as `failed` and the next source still runs. An
+  error that is not the module's own is logged with its traceback (`collection_crashed`) and
+  reported by its type alone.
 
 ## Shape
 

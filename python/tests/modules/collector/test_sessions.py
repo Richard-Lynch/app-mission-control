@@ -380,6 +380,8 @@ async def test_the_tools_states_become_the_contracts(
         ({"crew": {"parent": ""}}, "parent_session_id", None),
         ({"cwd": ""}, "repo_dir", "?"),
         ({"cwd": "/"}, "repo_dir", "?"),
+        ({"cwd": "/home/tester/work/rocket\n"}, "repo_dir", "?"),
+        ({"cwd": "/home/tester/work/roc\x07ket"}, "repo_dir", "?"),
         ({"started_at": None}, "started_at", NOW - timedelta(minutes=2)),
     ],
 )

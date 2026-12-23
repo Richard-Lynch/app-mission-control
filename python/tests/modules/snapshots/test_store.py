@@ -3,11 +3,14 @@
 import asyncio
 import json
 import os
+import stat
+import time
 from pathlib import Path
 
 import pytest
 
 from app_mission_control.modules.snapshots.adapters.json_store import (
+    STALE_TEMPORARY_S,
     JsonFileSnapshotStore,
 )
 from app_mission_control.modules.snapshots.domain.models import (
@@ -164,3 +167,102 @@ async def test_concurrent_saves_leave_one_whole_snapshot_and_nothing_else(
     assert await store.load("github") in candidates
     assert all(found is None or found in candidates for found in seen)
     assert listing(directory) == ["github.json"]
+
+
+@pytest.mark.anyio
+async def test_a_save_syncs_the_file_then_the_directory_after_the_rename(
+    store: JsonFileSnapshotStore, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rename is an entry in the directory: it is durable once the directory is synced."""
+    await store.save(stored())
+    later = stored(received_at="2026-01-01T13:00:00Z")
+    synced: list[tuple[str, list[str], bool]] = []
+    real = os.fsync
+
+    def record(descriptor: int) -> None:
+        kind = "directory" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file"
+        if kind == "directory":
+            assert os.path.samestat(os.fstat(descriptor), directory.stat())
+        renamed = (
+            json.loads(store.path("github").read_text())["received_at"] == "2026-01-01T13:00:00Z"
+        )
+        synced.append((kind, sorted(path.name for path in directory.iterdir()), renamed))
+        real(descriptor)
+
+    monkeypatch.setattr(os, "fsync", record)
+    await store.save(later)
+    (file, names, _), last = synced
+    assert (file, len(names)) == ("file", 2)  # the temporary file, beside the previous snapshot
+    assert last == ("directory", ["github.json"], True)  # after the rename, and nothing left over
+    assert await store.load("github") == later
+
+
+@pytest.mark.anyio
+async def test_a_directory_that_cannot_be_synced_fails_the_save(
+    store: JsonFileSnapshotStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Durable or an error: a save never says it is stored when the rename may not survive."""
+    real = os.fsync
+
+    def fail_on_the_directory(descriptor: int) -> None:
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError(5, "Input/output error")
+        real(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fail_on_the_directory)
+    with pytest.raises(OSError, match="Input/output error"):
+        await store.save(stored())
+
+
+def aged(path: Path, seconds: float) -> Path:
+    """``path``, written and last changed ``seconds`` ago."""
+    put(path, "{half a snapsh")
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+    return path
+
+
+def test_a_start_removes_the_temporary_files_of_writes_that_never_finished(directory: Path) -> None:
+    put(directory / "github.json", stored().model_dump_json())
+    aged(directory / ".github.json.abc123", STALE_TEMPORARY_S + 60)
+    aged(directory / ".sessions.json.x9", 86400)
+    JsonFileSnapshotStore(directory)
+    assert listing(directory) == ["github.json"]
+
+
+def test_a_start_removes_nothing_else(directory: Path) -> None:
+    """Not a snapshot, not a write that may be in progress, not a file it did not make."""
+    kept = [
+        aged(directory / "github.json", 86400),
+        aged(directory / "sessions.json", 86400),
+        aged(directory / ".github.json.fresh", 0),  # another process may be writing it
+        aged(directory / ".gitlab.json.abc123", 86400),
+        aged(directory / ".github.jsonx", 86400),
+        aged(directory / "github.json.abc123", 86400),
+        aged(directory / "notes.txt", 86400),
+    ]
+    JsonFileSnapshotStore(directory)
+    assert listing(directory) == sorted(path.name for path in kept)
+
+
+def test_a_start_with_no_directory_creates_none(directory: Path) -> None:
+    JsonFileSnapshotStore(directory)
+    assert listing(directory) is None
+
+
+def test_a_start_over_something_that_is_not_a_directory_is_not_an_error(tmp_path: Path) -> None:
+    file = tmp_path / "store"
+    file.write_text("not a directory")
+    JsonFileSnapshotStore(file)
+    assert file.read_text() == "not a directory"
+
+
+@pytest.mark.anyio
+async def test_a_stale_temporary_file_is_gone_after_a_restart_and_the_snapshot_is_kept(
+    store: JsonFileSnapshotStore, directory: Path
+) -> None:
+    await store.save(stored())
+    aged(directory / ".github.json.crashed", 3600)
+    restarted = JsonFileSnapshotStore(directory)
+    assert listing(directory) == ["github.json"]
+    assert await restarted.load("github") == stored()

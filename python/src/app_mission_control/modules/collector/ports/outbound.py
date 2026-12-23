@@ -27,7 +27,10 @@ class SourceError(Exception):
 
 
 class CommandError(Exception):
-    """A host command gave no answer: it could not be started, or did not finish in time."""
+    """A host command gave no answer.
+
+    It could not be started, did not finish in time, or wrote more than the runner reads.
+    """
 
 
 class SendError(Exception):
@@ -69,7 +72,9 @@ class CommandRunner(Protocol):
             Its exit code and what it wrote; a non-zero exit code is an answer, not an error.
 
         Raises:
-            CommandError: It could not be started, or did not finish in ``timeout_s``.
+            CommandError: It could not be started (an argument holding a NUL included), did
+                not finish in ``timeout_s``, or wrote more than the runner's bound. A command
+                that is still running then, or when the run is cancelled, is killed.
         """
         ...
 

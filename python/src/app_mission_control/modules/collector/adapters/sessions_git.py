@@ -53,7 +53,8 @@ def github_repo(remote_url: str) -> str | None:
 def directory_name(directory: str | None) -> str:
     """The directory's own name, never its path; ``?`` (as the tool shows it) when it has none."""
     name = Path(directory).name if directory else ""
-    return name if name and name not in {".", ".."} and "\\" not in name else "?"
+    plain = name.isprintable() and "\\" not in name  # no backslash, line break or control character
+    return name if name and name not in {".", ".."} and plain else "?"
 
 
 class GitInspector:

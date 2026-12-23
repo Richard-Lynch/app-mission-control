@@ -57,7 +57,7 @@ so every view is designed mobile-first and works at 360 px wide.
 | D4  | No database stack in v1: the store is validated JSON files on a volume behind a port       | Two small documents; a `db` stack can replace the adapter when history is wanted            |
 | D5  | A workstream is an open issue with sub-issues and no parent. Its tree is every descendant, in any repo; a child with children of its own is a sub-tree, never a second workstream. `sub_issues_*` in a snapshot count direct children; the app computes whole-tree progress | Matches how work is already tracked; needs no new bookkeeping |
 | D6  | Sessions attach to work by evidence only, first match wins: an explicit `attached_to` set by the collector from the host's attach rules, then branch → PR → issue → epic, then crew lineage (the nearest attached ancestor); otherwise they are listed as unattached | Guessing from names misleads; unattached is honest and visible. The rules stay on the host (D10); only their result travels |
-| D7  | The app publishes on `127.0.0.1` only. Every request (REST, MCP over HTTP, static) is refused (403) unless its `Host` is in an allowlist from settings and it carries no `Origin` outside that allowlist; no CORS headers are ever sent; writes, and any request of any method that carries a body, require `Content-Type: application/json` (415 otherwise) and a body within the size cap (413); a repeated `Host`, `Origin` or `Content-Length`, or a `Content-Length` that is not ASCII digits, is refused (400). An allowlist entry is a host with or without a port, and without one it allows any port: the default is `127.0.0.1` and `localhost` on any port, because Docker assigns the dev servers' host ports, and the local run (D13) pins its own (`127.0.0.1:<port>`, `localhost:<port>`) | Local v1 has no login. The Host check is what stops a web page that rebinds its DNS name to loopback from reading the data or forging snapshots; auth in front is a precondition of any hosted deployment |
+| D7  | The app publishes on `127.0.0.1` only. Every request (REST, MCP over HTTP, static) is refused (403) unless its `Host` is in an allowlist from settings and it carries no `Origin` outside that allowlist (an `Origin` is exactly `scheme://host[:port]`, lower-case `http` or `https`: one with a path, a query, a fragment, a user, a space or a tab is refused, never tidied up and matched); no CORS headers are ever sent; writes, and any request of any method that carries a body, require `Content-Type: application/json` (415 otherwise) and a body within the size cap (413); a repeated `Host`, `Origin` or `Content-Length`, or a `Content-Length` that is not ASCII digits, is refused (400). An allowlist entry is a host with or without a port, and without one it allows any port: the default is `127.0.0.1` and `localhost` on any port, because Docker assigns the dev servers' host ports, and the local run (D13) pins its own (`127.0.0.1:<port>`, `localhost:<port>`) | Local v1 has no login. The Host check is what stops a web page that rebinds its DNS name to loopback from reading the data or forging snapshots; auth in front is a precondition of any hosted deployment |
 | D8  | No transcript text, prompts or replies are collected in v1: only metadata                  | Keeps the data low-sensitivity until there is auth                                          |
 | D9  | The repo is public: fixtures, examples, screenshots and tests use invented data only       | Real repo, issue and session names never enter git; real data lives in the volume and `data/` |
 | D10 | Which owners, repos and attach rules to collect is collector config on the host, outside git | Same reason as D9                                                                         |
@@ -86,6 +86,9 @@ so every view is designed mobile-first and works at 360 px wide.
 
 The app rejects an unknown `schema`, a `source` that differs from the path, and a body that fails
 validation (422, nothing stored), a content type that is not JSON (415) and a body over 20 MB (413).
+A 422 says what is wrong and where, never what was sent: `{ "detail": [{ "type", "loc", "msg" }],
+"error_count" }` with the first 20 errors, each message and each step of a location cut to a fixed
+length, and no value from the request.
 A stored snapshot is answered with `{ "source", "received_at", "counts" }`. Every field is required
 (but a PR's `head_repo`, section 4.1) and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
 Timestamps are RFC 3339 in UTC to the second (`2026-01-01T12:00:00Z`); the collector converts
@@ -102,6 +105,15 @@ empty and the other fields are null.
 
 The models are `python/src/app_mission_control/modules/snapshots/domain/models.py`; an invented
 example of each source's snapshot is in `contract/examples/`.
+
+Ingest also holds two limits (422 with the limit in fixed words, nothing stored), so the read side
+never has to survive what no real source sends: the number in a ref (an issue's `ref`, `parent` and
+`blocked_by`, a PR's `ref` and `closes`, a session's `attached_to`) has 10 digits at most, and an
+issue or a session has at most 100 ancestors in its snapshot, following `parent` or
+`parent_session_id`; a chain that loops is refused the same way, and a parent outside the snapshot
+ends a chain. These are ingest's (`domain/limits.py`), not the models': a file already in the store
+is still read, and the read model keeps its own defences for it (section 5 nests a tree 100 deep at
+most).
 
 ### 4.1 `github` data
 
@@ -165,7 +177,7 @@ PRs: every open one, and those merged or closed in the last 14 days.
 | `kind`              | `background`, `interactive`, `transcript`, `record`; all are sent                                  |
 | `backend`           | `bg`, `tmux`, `ext` or null                                                                        |
 | `name`              | may be null (unnamed sessions)                                                                     |
-| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `repo_dir` is the directory's name, never a path: a value with a path separator, or `.` or `..`, is rejected |
+| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `repo_dir` is the directory's name, never a path: a value with a path separator, a control character or a line break (a trailing newline included), or `.` or `..`, is rejected |
 | `parent_session_id` | crew lineage; null for a root                                                                      |
 | `attached_to`       | an epic ref set by the host's attach rules (D6), else null                                         |
 | `remote_control`    | `ok`, `down` or `none`                                                                             |
@@ -279,7 +291,10 @@ defaults. No write actions.
   on an interval of its own from its section of the config (`interval_s`): 900 s for GitHub, whose
   cycle spends rate-limit points the host's other tools share (D14) and takes minutes, and 60 s
   for sessions, which are local and cheap. The two run side by side, so a slow or failed collection
-  of one never delays the other. A source is stale (R1) after its own limit: 15 minutes, and 30 for
+  of one never delays the other. Within one run a source that fails, in whatever way, is reported
+  as failed and the next still runs. A host command runs with no shell, in a process group of its
+  own: it is refused when an argument holds a NUL, and killed with everything it started when it
+  runs out of time, writes more than 32 MiB to stdout or to stderr, or the run is cancelled. A source is stale (R1) after its own limit: 15 minutes, and 30 for
   GitHub (two of its intervals). Scheduling it permanently is a Mac configuration change and is
   tracked separately.
 - The app serves the built web app itself, from the directory `APP_MISSION_CONTROL_WEB_DIR` names
@@ -293,7 +308,10 @@ defaults. No write actions.
   example, `docs/collector.example.toml`. A missing or invalid file is an error that names it.
 - The app keeps the snapshots in the directory `APP_MISSION_CONTROL_SNAPSHOTS_DIR` names. Its
   default is `../data/snapshots` from the working directory: the checkout's gitignored `data/` under
-  `make serve`, and `/data/snapshots` in the image, where the local run mounts its volume.
+  `make serve`, and `/data/snapshots` in the image, where the local run mounts its volume. A
+  snapshot is written to a temporary file, synced, renamed over the previous one, and the
+  directory synced after the rename; a start removes the temporary files that unfinished writes
+  left behind (those over a minute old, so a write in progress in another process is not touched).
 
 ## 8. Delivery plan
 
