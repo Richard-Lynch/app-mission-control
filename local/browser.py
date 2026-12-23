@@ -1,8 +1,8 @@
 """A headless browser for the end-to-end test (local/e2e.py): it lays the built web app out.
 
-The browser is the `browser` service of local/compose.yaml, a pinned image that holds nothing but
-a headless Chromium. Nothing is installed on the host or in the devcontainer, and no package is
-added: this module drives it with the standard library alone, over the DevTools protocol on the
+The browser is the `browser` service of local/compose.e2e.yaml, a pinned image that holds
+nothing but a headless Chromium. Nothing is installed on the host or in the devcontainer, and no
+package is added: this module drives it with the standard library alone, over the DevTools protocol on the
 browser's own pipe (`--remote-debugging-pipe`: one JSON message after another, each ended by a NUL
 byte), which the service hands to the container's stdin and stdout.
 

@@ -2,7 +2,7 @@
 # web app from one origin. This project's own Compose project, not the devcontainer's (the root
 # compose.yaml, the template's): start it with `make local-up`, stop it with `make local-down`
 # (project.mk), which hand over LOCAL_PORT. `make e2e` runs the same file under another name and
-# port (local/e2e.py).
+# port, with compose.e2e.yaml laid over it (local/e2e.py).
 #
 # It holds no credential and needs none: the collector on the host sends it snapshots (D1).
 name: ${LOCAL_PROJECT:-app-mission-control-local}
@@ -41,44 +41,11 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
-    # Back after a Docker or host restart, until `make local-down`. The end-to-end test asks for
-    # no restart (local/e2e.py): what a killed test left must stay stopped once it stops.
-    restart: ${LOCAL_RESTART:-unless-stopped}
+    # Back after a Docker or host restart, until `make local-down`. Written out, not read from
+    # the environment: nothing exported in a shell changes it. The end-to-end test alone runs
+    # without it, through a file of its own laid over this one (compose.e2e.yaml).
+    restart: unless-stopped
     # The app writes its volume and nothing else.
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-  # The end-to-end test's browser (local/e2e.py, local/browser.py): a headless Chromium and
-  # nothing else, so the test can lay the web app out on a 360 px screen. Its profile is the
-  # test's alone: `make local-up` never starts or pulls it. It shares the app's network, where the
-  # app listens on 8000, and asks for the origin a browser on the host would use (the one the
-  # request guard answers to), which the resolver rule takes to that port. The test talks to it
-  # over the DevTools pipe, handed to the container's stdin and stdout; the browser's own output
-  # goes to stderr. It runs as nobody, read-only, with no capability; `--no-sandbox` is because an
-  # unprivileged container cannot make Chromium's own sandbox, and all it ever opens is the app.
-  browser:
-    image: chromedp/headless-shell:159.0.8154.59@sha256:fe9b51771f64909f53ecc9386f2b459ffc671a829f780d8d55ae2b898ab2291f
-    profiles:
-      - e2e
-    network_mode: service:app
-    entrypoint:
-      - /bin/sh
-      - -c
-      - >-
-        exec /headless-shell/headless-shell
-        --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars
-        --disable-background-networking
-        --user-data-dir=/tmp/browser
-        --host-resolver-rules="MAP 127.0.0.1:${LOCAL_PORT} 127.0.0.1:8000"
-        --remote-debugging-pipe 3<&0 4>&1 1>&2
-    environment:
-      # A home its user can write to (the tmpfs below), for the font cache.
-      HOME: /tmp
-    user: "65534:65534"
     read_only: true
     tmpfs:
       - /tmp

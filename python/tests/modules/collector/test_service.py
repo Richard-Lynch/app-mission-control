@@ -171,7 +171,14 @@ async def test_a_source_whose_command_runner_raises_is_reported_and_the_next_sti
         "sessions",
         "error",
     )
-    assert crashed["exc_info"] is True  # the traceback is logged on the host
+    # Its type and where it was raised, and nothing else: no message, no traceback.
+    assert crashed == {
+        "event": "collection_crashed",
+        "source": "sessions",
+        "log_level": "error",
+        "error": "ValueError",
+        "where": f"test_service.py:{BrokenRunner.run.__code__.co_firstlineno + 4} in run",
+    }
     assert stored["event"] == "snapshot_sent"
     # the error's own text can hold anything: the report carries its type alone
     assert "/home/tester" not in report.model_dump_json()

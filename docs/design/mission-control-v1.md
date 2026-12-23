@@ -66,7 +66,7 @@ view out in a browser at that width and fails if anything reaches outside the sc
 | D12 | Every `url` in a snapshot must be an `https://github.com/` URL or the snapshot is rejected | The web app renders them as links                                                           |
 | D13 | The local run is its own Compose project with a stable, configurable loopback port; the template's "never hardcode a host port" rule is about the devcontainer's dev servers and still holds there | The collector and a bookmark need one address |
 | D14 | The GitHub collector lists repos with their open counts first, then details only repos with open items or activity inside the 14-day window, sequentially; it records the remaining rate limit and skips a cycle (sending nothing) below 1,000 points | The token's budget is shared with every agent's `gh`; an owner-wide nested query exceeds GitHub's node limit |
-| D15 | The GitHub collector reads an item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) one page each with the item, and asks again, for that list of that item alone, only when it is longer than the page; it reads the list again from its start. A failed `gh` command is named in fixed words, never by its stderr, and one that fails on an HTTP 5xx is run once more, at once | A PR with more than 100 checks would otherwise make every cycle partial, or show a wrong `checks.state`; a normal cycle, where nothing overflows, costs no more points. Reading from the start keeps one list against one count. stderr can hold a host path, and the app stores and shows `errors` |
+| D15 | The GitHub collector reads an item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) one page each with the item, and asks again, for that list of that item alone, only when it is longer than the page; it reads the list again from its start. A failed `gh` command is named in fixed words, never by its stderr, and one that fails on an HTTP 5xx is run once more, at once. A GraphQL error is named by its type, in fixed words, never by its message; a type not known to the collector is repeated only when it matches `[A-Z_]{1,40}`. A list is read for at most 100 pages, and one that goes on is an entry in `errors`. A PR whose check contexts could not be read whole is sent as `failing` when a failure is among those read and as `pending` otherwise, never as `passing` or `none` | A PR with more than 100 checks would otherwise make every cycle partial, or show a wrong `checks.state`; a normal cycle, where nothing overflows, costs no more points. Reading from the start keeps one list against one count. stderr can hold a host path, and GitHub writes a GraphQL error's message (it can name a repo outside the scan), and the app stores and shows `errors`. An answer stream that never ends must not hold a cycle for ever. `pending` rather than a fifth state for checks read in part: the contract and every view keep their four states, nothing reads `pending` as ready to merge, and the snapshot is already partial with an entry that names the PR; leaving the PR out would take its sessions and its closed issues' link with it |
 | D16 | A session the sessions tool lists in its state `unknown` is not sent and does not make the snapshot partial: the collector sets it aside and counts it in its own log on the host. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is the tool saying it has no evidence, not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is |
 | D17 | What the sessions tool and git print is held to a shape before it is sent, and again at ingest (section 4.2): a session's id, its crew parent and an account are plain short names (a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`), a session's name is one line of at most 80 characters with no path separator or control character, and a branch is at most 255 characters, none of them a space, a control character or one of `~ ^ : ? * [ \`, and does not start with `/`. A row whose id, parent or account is anything else is unreadable: left out, counted in `errors`, and the snapshot is partial. A name that is anything else is not sent, and its session is, unnamed; a branch that is anything else is sent as null. Neither makes the snapshot partial, and the collector counts each in its own log on the host (`session_names_not_sent`, `session_branches_not_sent`). The host's attach rules still see the name the tool gives | The app stores and shows these, and a tool's output can hold a host path or a line of a prompt (D8). The shapes are what the tools emit: ccs 0.40.0 gives every session a UUID (36 characters) as its id and its parent, its accounts are short names, and the names it lists are short labels of letters, digits, `-` and `.`; git refuses a space, an ASCII control character and `~ ^ : ? * [ \` in a branch. The 255-character cap, and refusing the other control characters and line separators (U+0080 to U+009F, U+2028, U+2029), are the contract's own and not git's: a branch git accepts can be longer or hold one of those, and it is then sent as null and counted. So an id or a name with dots and dashes, and a branch with slashes too, that the collector sends today is still accepted. Without its id or its lineage a session cannot be placed, so the row is unreadable, as for an account; a name is only a label, and the session is still shown by its id, so losing the name must not hide the session or keep the snapshot partial for as long as the session lives (D16). A stored sessions snapshot that holds a value outside these shapes is unreadable (section 4) until the next one replaces it, a minute later at the default interval |
 | D18 | The store tells a write in progress from one that never finished by a lock, never by a file's age: a write holds an advisory lock (`flock`) on the snapshots directory, shared, from before it makes its temporary file until it has renamed it, and a start removes temporary files only while it holds that lock alone. A start that finds the lock held, or cannot take it, removes nothing; a write that cannot take it fails | The kernel releases the lock when its holder ends, however it ends, so no clock is read: the container's clock and the file system's can disagree by any amount, where an age rule would remove a write in progress whose file looked old. The lock is on the directory, so it adds no file. A write on a file system with no `flock` fails loudly rather than run unprotected |
@@ -149,7 +149,9 @@ store still reads one written before the field existed.
 `not_planned`, `duplicate`, `reopened` or null, and its `milestone` is a milestone number in its own
 repo or null. `state` for a PR is `open`, `merged` or `closed`. `checks.state` is `passing`, `failing`, `pending`
 or `none`: it is `failing` only when a check ended in failure, timed out or failed to start (a
-cancelled or skipped check alone is not a failure), and `failing` names those checks.
+cancelled or skipped check alone is not a failure), and `failing` names those checks. It is
+`pending` while a check has not finished, and also when the collector could not read every check
+of the PR and saw no failure among those it read (D15): the snapshot is then partial.
 `review_decision` is `approved`, `changes_requested`, `review_required` or null. `merge_state` is
 GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unstable`, `has_hooks`,
 `draft` or `unknown`; it is what says a PR can merge now, whatever the review rules are.
@@ -307,7 +309,7 @@ How the views hold up with a real backlog and in the edge cases:
 | --- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group that first appears with at most 5 items starts open and a longer one folded, and from then on only the reader opens or closes it, until the view is left: a poll that takes an open group past 5 does not fold it under the reader, and one that shortens a folded group does not open it. A group that empties and later has items again is a new group, and so is every group when the scope (W2) changes: under another scope it is another list, so a group left open under a narrow scope is not left open over hundreds of rows when everything is shown. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
 | W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. A scope never hides that something outside it needs the reader: when `act` items are in repos the scope leaves out, the line that names the scope says how many ("3 that need you are outside this scope"), beside the link that shows everything. `watch` items left out are not counted there: the line already says how many of the items are shown. Choosing is following a link, never a form |
-| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only). The only other controls are the two filters of the sessions view, which write the URL. The tests press every button, click every in-app link (most of what can be pressed is a link) and set every filter on every view, and fail if anything but the API's reads was called or anything was sent (`web/src/modules/workstreams/test/readOnly.ts`) |
+| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only). The only other controls are the two filters of the sessions view, which write the URL. The tests press every button on every view twice (so each fold is seen open and shut, whichever way it starts), click the in-app links before any press and again after each press (most of what can be pressed is a link, and which links are on the page depends on the folds: a group of five or fewer starts open), and set every filter to each of its options, and fail if anything but the API's reads was called or anything was sent (`web/src/modules/workstreams/test/readOnly.ts`) |
 | W4  | Empty and not refreshed   | A source the last answer called current or partial is shown as "Not refreshed" as soon as a refresh has failed, and otherwise once the snapshot that answer told of passes the source's own limit: when `age_s` plus the seconds since the answer arrived is above `stale_after_s` (section 5). The page holds no stale limit of its own: until that moment the app itself would call the source current, and after it, with no newer answer, the page cannot know whether a newer snapshot came. Each source has its own moment (sessions before GitHub, by default). The one number that is the page's is the age of its own answer (W5). A source that was stale or had never reported stays as it was. Once a refresh has failed, any source is "Not refreshed" or the answer is too old (W5), an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3). "No session matches these filters" is such a sentence: the filters match none of the sessions the page holds, which is all it says when the sessions source is not current or the page is not refreshed |
 | W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers. Until the re-ask is answered, the rows on the page are from before the tab was hidden, however current their sources still are by their own limits, so a backstop applies: an answer older than two poll intervals (60 s) counts for no source. Every source it called current or partial is shown as "Not refreshed" and the empty sentences carry their doubt (W4), until an answer arrives. The rule is the answer's age alone, with no word from the poller on whether a request is out or owed: while the tab is shown a request goes out every interval and settles within its bound (W6), so an answer is at most 50 s old unless the asking stopped. When it stopped because the tab was hidden, the re-ask is out or owed from the moment the tab is shown. When the device slept with the tab showing, the browser tells the page nothing: nothing is asked at once, the ages are counted again at the clock's next tick (within 5 s), and the next ask is the poll's own next tick, up to one interval later. In both cases the answer's age alone marks the rows "Not refreshed" until an answer arrives. Two intervals is the shortest limit a healthy, visible page never reaches. The source's stale limit alone was not accepted: by default it lets rows up to 30 minutes old stand under "Current" |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
@@ -317,7 +319,7 @@ How the views hold up with a real backlog and in the edge cases:
 
 - `make local-up` builds and starts the local run: the API and the built web app behind one URL, with
   a named volume, published on loopback at a stable, configurable port (D13: `LOCAL_PORT`, 8642
-  unless set). It is a project-owned Compose project (`local/`), separate from the devcontainer's;
+  unless set; `project.mk` refuses a value that is not digits alone, before any recipe runs). It is a project-owned Compose project (`local/`), separate from the devcontainer's;
   the template-managed files are not edited: its image is the production image `python/Dockerfile`
   builds, with the built web app added. `make local-down` stops it; the volume and so the last
   snapshots survive.
@@ -326,14 +328,28 @@ How the views hold up with a real backlog and in the edge cases:
   cycle spends rate-limit points the host's other tools share (D14) and takes minutes, and 60 s
   for sessions, which are local and cheap. The two run side by side, so a slow or failed collection
   of one never delays the other. Within one run a source that fails, in whatever way, is reported
-  as failed and the next still runs. Under the watch an exception that still comes out of a cycle
-  is logged (its type and where it was raised, never its message or a traceback, which can hold a
-  tool's output) and retried after that source's interval: nothing a round does ends the watch.
+  as failed and the next still runs. An error that is not one of the collector's own is logged
+  the same way by both handlers that can meet it, the one inside a cycle (`collection_crashed`)
+  and, under the watch, the one around it (`watch_cycle_raised`): its type and where it was
+  raised, never its message or a traceback, which can hold a tool's output. The collector's own
+  errors are logged with their message (`collection_failed`, and the sessions source's
+  `sessions_command_failed` and `sessions_command_exited`), which can hold the app's address, an
+  HTTP client's error text, the operating system's reason a command did not start and up to 500
+  characters of the sessions tool's stderr: that stays in the host's log and the report on
+  stdout, and never goes into a snapshot. Under the watch a failed or raised round
+  is retried after that source's interval: nothing a round does ends the watch.
   The collector writes its JSON report to stdout and its logs to stderr. An app address already
   in the environment (`APP_MISSION_CONTROL_COLLECTOR_APP_URL`) is not replaced by the local
-  run's. A host command runs with no shell, in a process group of its
-  own: it is refused when an argument holds a NUL, and killed with everything it started when it
-  runs out of time, writes more than 32 MiB to stdout or to stderr, or the run is cancelled.
+  run's, and reaches the collector as it was exported: the recipe's shell hands it on, so make
+  expands nothing in it. A host command runs with no shell, as the leader of a process group of
+  its own: it is refused when an argument holds a NUL, and its whole group is killed (the command
+  and whatever it started that stayed in the group) when it runs out of time, writes more than
+  32 MiB to stdout or to stderr, or the run is cancelled, also when the command itself has
+  exited and a member of the group still holds its pipes; the collector's ends of the pipes are
+  closed then, whoever holds the others. SIGTERM and SIGHUP cancel the run as an interrupt does,
+  so a collector that is stopped kills its command first and exits with 128 plus the signal's
+  number. A second signal cancels every task of the run, so a stop that is still cleaning up
+  ends too, under the watch as in one run.
   Scheduling it permanently is a Mac configuration change and is tracked separately.
 - **Stale limits and intervals are a pair.** A source is stale (R1) after its own limit: 15
   minutes (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S`, 900), and 30 for GitHub
@@ -382,23 +398,29 @@ How the views hold up with a real backlog and in the edge cases:
   snapshots and checks every view's route, the web app, the request guard, the loopback-only port
   and that the snapshots survive a restart. It runs with `make smoke`, which CI requires.
   It also lays the built web app out in a browser on a 360 px screen (section 1): a headless
-  Chromium in a container of the test's own (the `browser` service of `local/compose.yaml`, a
-  pinned image under a profile the local run never starts), in the app's network, driven over the
+  Chromium in a container of the test's own (the `browser` service of `local/compose.e2e.yaml`,
+  the file only the test lays over the local run's: a pinned image the local run never names),
+  in the app's network, driven over the
   DevTools protocol by `local/browser.py` with the standard library. Nothing is installed on the
   host or in the devcontainer and no package is added. It opens the overview and a workstream
   with the examples, then the overview with an invented backlog added to them (hundreds of
   attention rows, with names that have nowhere to break), its groups folded and then all open,
   and with that backlog the sessions, pull requests and milestones views, a workstream and a
-  scoped overview, and fails if a page is not 360 px wide, scrolls sideways, or any element
+  scoped overview, each with one of those names on it, and fails if a page is not 360 px wide,
+  scrolls sideways, or any element
   reaches outside the screen. The image is pulled within a bound (180 s a try, two tries), and a
   pull that fails says it is the registry's, by name. The examples' pages are also written as
   screenshots to `logs/e2e/` (360 and 1280 px, light and dark); `docs/screenshots/` is a copy of
   those files.
-  The name and the port are the checkout's own (the port is derived from the name, 18000 to
-  18999), so two checkouts never want the same one. A stopped run leaves no container running:
+  The name is the checkout's own and the port is worked out from it (18000 to 18999), so two
+  checkouts rarely want the same port; when they do, the second to start fails on a port in use.
+  A stopped run leaves no container running:
   an interrupt or a termination signal removes what the run made; a run killed outright cannot,
-  so the test's container has no restart policy (the local run keeps `unless-stopped`) and ends
-  itself ten minutes after it started, and the checkout's next run removes it.
+  so the test's container has no restart policy and ends itself ten minutes after it started,
+  and the checkout's next run removes it. The timer is set as soon as the container has started,
+  before the wait for it to be healthy. The local run's own policy, `unless-stopped`, is written
+  in `local/compose.yaml` and no environment variable changes it: the test takes its policy from
+  a file of its own laid over that one (`local/compose.e2e.yaml`).
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented

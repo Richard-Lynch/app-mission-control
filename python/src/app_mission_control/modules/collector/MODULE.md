@@ -25,7 +25,13 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   exception out of a cycle is logged (`watch_cycle_raised`: its type and the file and line that
   raised it, never its message or a traceback, which can hold a tool's output) and that source
   tries again after its interval, the other's clock untouched. A `--source` given twice is
-  collected once. The JSON is all that goes to stdout; logs go to stderr. GitHub's is
+  collected once. The JSON is all that goes to stdout; logs go to stderr. SIGTERM and SIGHUP
+  cancel a run, watch or not, as an interrupt does (`stoppable` in `adapters/cli.py`): the
+  host command under way is killed with its process group before the collector exits, with 128
+  plus the number of the first signal received and `stopped by <signal>` on stderr. A second
+  signal, while the first is still cleaning up, cancels every task of the run, a watch's clocks
+  included, so a clean-up that cannot finish does not keep the collector alive. Once stopped,
+  the collector ignores both signals for the moment it takes to exit. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).
 - `<app> collector config [--config FILE]`: check the config file and print it as read.
@@ -67,6 +73,13 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
   that is longer is asked for again on its own, by the item's number, and paged to its end, so a
   PR with more than 100 check contexts gets its `checks.state` from all of them and the snapshot
   stays complete. A cycle in which no list overflows sends none of those queries.
+- A PR whose check contexts could not be read whole (the read on its own failed, or GitHub
+  withheld one) is never sent as `passing`, nor as `none`: `failing` when a failure is among
+  those read, else `pending`, with the entry in `errors` that says the list is not whole
+  (`to_checks` in `github_wire.py`).
+- A list is read for at most 100 pages (`MAX_PAGES`): one that still names a next page then is an
+  entry in `errors` (`stopped after 100 pages, with more to read`), what was read is kept, and
+  the cycle goes on to the next list.
 - A failed query, a count that differs, paging that does not advance (a cursor seen before, a
   page with nothing in it, more items than the count), an item GitHub withholds (a null node), an
   item the contract refuses, a repo node that is not what was asked for, a nested list that
@@ -77,8 +90,16 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
   every command only reads. Nothing else is retried.
 - What `gh` writes to stderr never goes into `errors` or a `SourceError`: a failure it knows
   (not signed in, rate limit, not found, refused, a server error, unreachable) is named in fixed
-  words, with at most the HTTP status, and any other is `gh exited <code>`. A GraphQL error's
-  own message, from the answer's `errors`, is kept.
+  words, with at most the HTTP status, and any other is `gh exited <code>`. A text with an HTTP
+  status in it means GitHub answered: a 504 (`Gateway Timeout`) is a server error, and
+  unreachable is only said when no status is there.
+- The message of a GraphQL error (the answer's `errors`) never goes into `errors` or a
+  `SourceError` either: GitHub wrote it. The error's type picks fixed words (`RATE_LIMITED`,
+  `NOT_FOUND`, `FORBIDDEN`, `INSUFFICIENT_SCOPES`, `MAX_NODE_LIMIT_EXCEEDED`); any other type is
+  named as it is (`GitHub answered an error of type <TYPE>`) only when it matches
+  `[A-Z_]{1,40}`, and otherwise not at all (`GitHub answered an error of no known type`). An
+  answer's different reasons are told once each, the first three, and the rest counted. A
+  message that speaks of a rate limit still stops the cycle, as the type `RATE_LIMITED` does.
 - A timestamp in an answer must carry its time zone; one without is refused with the answer.
 - A PR's `headRepository` must be in the answer, null or not: the wire model has no default for
   it, so a query that stops asking for it fails (an entry in `errors`) instead of sending every
@@ -138,12 +159,29 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
 - Command runner (`adapters/command.py`): runs a host command without a shell and with no input,
   and answers with its exit code, stdout and stderr. A command that cannot be started (an argument
   holding a NUL included), does not finish in time, or writes more than 32 MiB to stdout or to
-  stderr is a `CommandError`. The command runs in a process group of its own: when it runs out of
-  time, goes over the bound or the run is cancelled, it is killed with everything it started.
+  stderr is a `CommandError`. The command leads a process group of its own: when it runs out of
+  time, goes over the bound or the run is cancelled, the whole group is killed (the command and
+  whatever it started that stayed in the group), also when the command itself has already
+  exited and left a member of the group holding its pipes, and the runner's ends of the pipes
+  are closed, whoever still holds the other ends. To make that kill safe the runner starts the
+  command with `subprocess.Popen` and reaps it itself, only after the pipes have ended or the
+  group was killed: until then the group's id cannot have passed to another process. A command
+  that ends by itself is not killed, nor is what it started.
 - One source never stops another (`application/service.py`): a source that raises anything, one
   of the module's errors or not, is reported as `failed` and the next source still runs. An
-  error that is not the module's own is logged with its traceback (`collection_crashed`) and
-  reported by its type alone.
+  error that is not the module's own is logged as `collection_crashed` with what
+  `watch_cycle_raised` logs and no more (its type, and the file and line that raised it: never
+  its message, never a traceback), and reported by its type alone.
+- What the host's log can hold, beside those two events. One of the module's own errors is
+  logged as `collection_failed` with its message, which is also the report's `detail`: the
+  module puts it together, but not only from its own words. It can carry the app's address as
+  configured, the HTTP client's own text for a request that got no answer and the start of a
+  refusal's body (`adapters/http.py`), the operating system's reason a command could not be
+  started, which names the command (`adapters/command.py`), and a validation error's field
+  names. The sessions source logs `sessions_command_failed` with the same `CommandError` text,
+  and `sessions_command_exited` with the last 500 characters of what the sessions tool wrote to
+  stderr. All of it goes to stderr on the host and to the JSON report on stdout: none of it is
+  put in a snapshot, whose `errors` are fixed words (above, per source).
 
 ## Shape
 
