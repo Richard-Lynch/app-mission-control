@@ -9,26 +9,54 @@ only, the container holds no credential, and the snapshots survive a restart.
 It runs in the devcontainer, where the published port is the Docker host's and out of reach, so
 each request is made inside the app's container (`docker compose exec`), with the `Host` a
 browser on the host would send. Standard library only.
+
+A run that is stopped leaves no container running, however it is stopped:
+- an interrupt or a termination signal removes what the run made, as its end does;
+- a run killed outright cannot: its container has no restart policy and stops itself
+  `E2E_LIFETIME_S` seconds after it started, which frees the port, and the next run of this
+  checkout removes it.
 """
 
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
-PORT = os.environ.get("E2E_PORT", "18642")
 # One per checkout, so a run that was killed is cleaned up by the next one.
 PROJECT = "e2e-" + re.sub(
     r"[^a-z0-9_-]", "-", os.environ.get("CHECKOUT_ID", "local").lower()
 )
+# A port of the checkout's own too (18000 to 18999, from its name), so two checkouts' runs, or one
+# checkout's run and what another's killed run left, never want the same one. E2E_PORT names
+# another, where the run can see it: the make bridge passes no such variable into the devcontainer.
+PORT = os.environ.get("E2E_PORT") or str(18000 + zlib.crc32(PROJECT.encode()) % 1000)
 ORIGIN = f"127.0.0.1:{PORT}"
 COMPOSE = ("docker", "compose", "--file", str(ROOT / "local" / "compose.yaml"))
-ENVIRONMENT = {**os.environ, "LOCAL_PROJECT": PROJECT, "LOCAL_PORT": PORT}
+ENVIRONMENT = {
+    **os.environ,
+    "LOCAL_PROJECT": PROJECT,
+    "LOCAL_PORT": PORT,
+    # The local run comes back after a restart; a test's container must not (compose.yaml).
+    "LOCAL_RESTART": "no",
+}
+# How long a container of the test lives. A run takes a fraction of it, so only one whose run
+# was killed ever gets there.
+LIFETIME_S = os.environ.get("E2E_LIFETIME_S") or "600"
+# Runs inside the app's container, detached: it ends the app (process 1, the same user) when the
+# container's time is up. With no restart policy the container then stays stopped.
+REAPER = """
+import os, signal, sys, time
+time.sleep(float(sys.argv[1]))
+os.kill(1, signal.SIGTERM)
+"""
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CREDENTIAL = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE|AUTH", re.I
 )
@@ -89,6 +117,19 @@ def compose(*args: str, stdin: str | None = None) -> str:
             f"e2e: docker compose {' '.join(args)} failed ({done.returncode})"
         )
     return done.stdout
+
+
+def start(*args: str) -> None:
+    """Start the app and wait until it is healthy, its lifetime bounded from the first moment."""
+    compose("up", *args, "--detach", "--wait")
+    compose("exec", "--detach", "app", "python", "-c", REAPER, LIFETIME_S)
+
+
+def stopped(signum: int, _frame: object) -> None:
+    """A signal that would end the run ends it through `main`'s clean-up, which nothing interrupts."""
+    for stop in STOP_SIGNALS:
+        signal.signal(stop, signal.SIG_IGN)
+    raise SystemExit(f"e2e: stopped by {signal.Signals(signum).name}")
 
 
 def request(
@@ -153,6 +194,10 @@ def check_container() -> None:
             for name in names
             if CREDENTIAL.search(name) or name.startswith(("GH_", "GITHUB"))
         ],
+    )
+    check(
+        "it has no restart policy: what a killed run leaves stays stopped",
+        details["HostConfig"]["RestartPolicy"]["Name"] in {"", "no"},
     )
     mounts = {mount["Destination"]: mount["Type"] for mount in details["Mounts"]}
     check(
@@ -265,20 +310,22 @@ def main() -> None:
         "local",
         "--remove-orphans",
     )
+    for stop in STOP_SIGNALS:
+        signal.signal(stop, stopped)
     compose(*down)  # what a killed run left behind
     try:
         print(
             f"e2e: building and starting the local run as {PROJECT} on port {PORT}",
             flush=True,
         )
-        compose("up", "--build", "--detach", "--wait")
+        start("--build")
         check_container()
         check_web_app()
         check_guard()
         check_snapshots_and_reads()
         print("e2e: restarting it: the volume keeps the snapshots", flush=True)
         compose("down")
-        compose("up", "--detach", "--wait")
+        start()
         check("both sources are still reported", reported() == ["reported", "reported"])
         check(
             "and the overview still answers",

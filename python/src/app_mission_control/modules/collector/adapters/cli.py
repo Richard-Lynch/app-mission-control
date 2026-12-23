@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, NoReturn, Protocol
 
+import structlog
 import typer
 
 from app_mission_control.module import run_command
@@ -74,13 +75,15 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         Exits 1 when a source failed or the app refused a snapshot. With --watch each source
         repeats on its own interval (`[github] interval_s`, `[sessions] interval_s`), side by
         side: a cycle is one line naming its source, and a slow or failed one never delays the
-        other. It keeps going whatever a cycle reports, until interrupted.
+        other. It keeps going whatever a cycle reports or raises, until interrupted. A source
+        named twice is collected once. The report is all that goes to stdout: logs go to stderr.
         """
+        chosen = list(dict.fromkeys(source)) if source else None
         try:
             if watch:
-                run_command(_watch(use_cases, sleep, config, source or SOURCES))
+                run_command(_watch(use_cases, sleep, config, chosen or SOURCES))
                 return
-            report = run_command(use_cases.run(config, source))
+            report = run_command(use_cases.run(config, chosen))
         except ConfigError as error:
             _usage(error)
         typer.echo(report.model_dump_json())
@@ -115,15 +118,43 @@ async def _watch_source(
     source: SourceName,
     interval_s: int,
 ) -> None:
-    """One source's clock: collect, report on a line, wait its interval, until interrupted."""
+    """One source's clock: collect, report on a line, wait its interval, until interrupted.
+
+    Nothing a cycle raises ends the clock, or the other source's: the task group that holds them
+    would cancel every clock for one error. It is logged, and the source tries again after its
+    interval. An interrupt is no ``Exception`` and still ends the watch.
+
+    The log names the exception's type and where it was raised, and nothing else: its message
+    and a traceback's local variables can hold what a tool printed or the config file names.
+    """
     while True:
         try:
             report = await use_cases.run(config, [source])
         except ConfigError as error:  # the file broke under the watch: say so and keep going
             typer.echo(str(error), err=True)
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] whatever it is, the watch goes on: logged, retried
+            # A logger per call: a cached one would ignore later configuration (logs_to_stderr).
+            structlog.get_logger(__name__).error(
+                "watch_cycle_raised",
+                source=source,
+                error=type(error).__qualname__,
+                where=_where(error),
+                retry_in_s=interval_s,
+            )
         else:
             typer.echo(report.model_dump_json())
         await sleep(interval_s)
+
+
+def _where(error: BaseException) -> str:
+    """Where ``error`` was raised, ``file.py:line in function``: the file's name, not its path."""
+    trace = error.__traceback__
+    if trace is None:
+        return "unknown"
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    code = trace.tb_frame.f_code
+    return f"{Path(code.co_filename).name}:{trace.tb_lineno} in {code.co_name}"
 
 
 def _usage(error: ConfigError) -> NoReturn:

@@ -21,7 +21,11 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   exits 1 when one failed or the app refused a snapshot. With `--watch` each source repeats on
   the `interval_s` of its own config section (GitHub 900 s by default, sessions 60 s), each on a
   clock of its own (`adapters/cli.py`): a cycle is one line of JSON naming its source, a slow or
-  failed cycle of one source never delays the other, and it runs until interrupted. GitHub's is
+  failed cycle of one source never delays the other, and it runs until interrupted: an
+  exception out of a cycle is logged (`watch_cycle_raised`: its type and the file and line that
+  raised it, never its message or a traceback, which can hold a tool's output) and that source
+  tries again after its interval, the other's clock untouched. A `--source` given twice is
+  collected once. The JSON is all that goes to stdout; logs go to stderr. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).
 - `<app> collector config [--config FILE]`: check the config file and print it as read.

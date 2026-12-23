@@ -33,9 +33,12 @@ local-down: ## host: stop the local run; its volume, and so the last snapshots, 
 # python/.venv is ever made, so the two never touch. --locked fails rather than rewrite uv.lock.
 # The environment is this checkout's alone (its name ends in a checksum of the checkout's path):
 # the package is installed editable, so two checkouts sharing one would each run the other's code.
-# A config file that names no `app_url` sends to the local run above.
+# A config file that names no `app_url` sends to the local run above, unless the environment
+# already names an app (APP_MISSION_CONTROL_COLLECTOR_APP_URL, exported or on the command line):
+# that address is handed on as it is, never replaced by the local run's.
+COLLECTOR_APP_URL := $(or $(APP_MISSION_CONTROL_COLLECTOR_APP_URL),$(LOCAL_URL))
 COLLECTOR_VENV ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/app-mission-control/collector-venv-$(shell printf %s "$(CURDIR)" | cksum | cut -d " " -f 1)
-COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$(LOCAL_URL)" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
+COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$(COLLECTOR_APP_URL)" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
 
 HOST_TARGETS += collect collect-watch
 .PHONY: collect collect-watch
@@ -46,7 +49,7 @@ collect-watch: ## host: the same, repeated, each source on the interval_s of its
 
 ifeq ($(IN_DEVCONTAINER),1)
 .PHONY: e2e
-e2e: web-build ## end-to-end: build and start the local run's image, send the example snapshots, check the views' API, the web app and the request guard
+e2e: web-build ## end-to-end: build and start the local run's image under a name and port of this checkout's own, send the example snapshots, check the views' API, the web app and the request guard; a killed run's container stops by itself
 	python3 local/e2e.py
 
 # CI's required `make smoke` check (the python workflow, the template's) builds the production
