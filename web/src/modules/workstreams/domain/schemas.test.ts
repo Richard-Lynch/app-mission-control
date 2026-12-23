@@ -6,6 +6,7 @@ import sessions from '../../../../../contract/examples/read-sessions.json';
 import workstream from '../../../../../contract/examples/read-workstream.json';
 import {
   Milestones,
+  NotFound,
   Overview,
   Pulls,
   Sessions,
@@ -61,6 +62,39 @@ test('a source that never reported is null, not missing', () => {
   const never = { ...overview, freshness: { github: null, sessions: null } };
   expect(Overview.parse(never).freshness.github).toBeNull();
   expect(Overview.safeParse({ ...overview, freshness: {} }).success).toBe(false);
+});
+
+test("each source's freshness names its stale limit, and an answer without one is refused", () => {
+  const { freshness } = Overview.parse(overview);
+  expect(freshness.github?.stale_after_s).toBe(1800);
+  expect(freshness.sessions?.stale_after_s).toBe(900);
+  const without = Object.fromEntries(
+    Object.entries(overview.freshness.github).filter(([key]) => key !== 'stale_after_s'),
+  );
+  const old = { ...overview, freshness: { ...overview.freshness, github: without } };
+  expect(Overview.safeParse(old).success).toBe(false);
+  const zero = { ...overview.freshness.github, stale_after_s: 0 };
+  expect(
+    Overview.safeParse({ ...overview, freshness: { ...overview.freshness, github: zero } }).success,
+  ).toBe(false);
+});
+
+test("a card's progress carries its gap, and one without is refused", () => {
+  const [card] = Overview.parse(overview).workstreams;
+  expect(card?.progress).toEqual({ total: 4, completed: 1, missing: 0 });
+  const [raw] = overview.workstreams;
+  const without = { ...raw, progress: { total: 4, completed: 1 } };
+  expect(Overview.safeParse({ ...overview, workstreams: [without] }).success).toBe(false);
+});
+
+test("a workstream's 404 is its detail beside the freshness, and nothing else", () => {
+  const body = { detail: 'acme/rocket#9 is not a workstream', freshness: overview.freshness };
+  expect(NotFound.parse(body)).toEqual(body);
+  expect(
+    NotFound.parse({ ...body, freshness: { github: null, sessions: null } }).freshness,
+  ).toEqual({ github: null, sessions: null });
+  expect(NotFound.safeParse({ detail: 'Not Found' }).success).toBe(false);
+  expect(NotFound.safeParse({ ...body, extra: 1 }).success).toBe(false);
 });
 
 test('a timestamp is UTC to the second, as the contract has it', () => {

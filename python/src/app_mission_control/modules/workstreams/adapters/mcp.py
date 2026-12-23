@@ -4,18 +4,21 @@ The same queries as the REST routes, so an agent can ask what a person sees (des
 """
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 
 from app_mission_control.modules.snapshots.ports.models import (
     ItemRef,
 )
 from app_mission_control.modules.workstreams.domain.models import (
     MilestonesResponse,
+    NotFoundResponse,
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
+    WorkstreamNotFoundError,
     WorkstreamsUseCases,
 )
 
@@ -34,8 +37,20 @@ def build_mcp_server(use_cases: WorkstreamsUseCases) -> FastMCP:
 
     @server.tool(annotations=_READ_ONLY)
     async def get(ref: ItemRef) -> WorkstreamResponse:
-        """One workstream by its id (its epic's ref, owner/name#number)."""
-        return await use_cases.get(ref)
+        """One workstream by its id (its epic's ref, owner/name#number).
+
+        What is not a workstream is an error whose text is the REST 404's JSON: `detail`, and
+        `freshness`, which says whether the GitHub data it was looked for in is there, current
+        and complete.
+
+        Raises:
+            ToolError: `ref` is not a workstream in the latest GitHub snapshot.
+        """
+        try:
+            return await use_cases.get(ref)
+        except WorkstreamNotFoundError as error:
+            body = NotFoundResponse(freshness=error.freshness, detail=str(error))
+            raise ToolError(body.model_dump_json()) from error
 
     @server.tool(annotations=_READ_ONLY)
     async def sessions() -> SessionsResponse:

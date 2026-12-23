@@ -80,10 +80,14 @@ def test_every_response_carries_the_snapshots_freshness() -> None:
     github, sessions = OVERVIEW.freshness.github, OVERVIEW.freshness.sessions
     assert github is not None
     assert sessions is not None
-    for fresh, snapshot, age_s in ((github, GITHUB, 60), (sessions, SESSIONS, 30)):
+    for fresh, snapshot, age_s, limit_s in (
+        (github, GITHUB, 60, 1800),
+        (sessions, SESSIONS, 30, 900),
+    ):
         assert fresh.collected_at == snapshot.collected_at
         assert (fresh.complete, fresh.errors) == (snapshot.complete, snapshot.errors)
         assert (fresh.age_s, fresh.stale) == (age_s, False)
+        assert fresh.stale_after_s == limit_s  # each source's default limit (rule R1)
 
 
 def test_the_pulls_are_the_snapshots_placed() -> None:
@@ -176,7 +180,9 @@ def test_the_tree_is_the_epic_and_every_descendant() -> None:
     assert card.progress.model_dump() == {
         "total": len(below),
         "completed": sum(issue.state == "closed" for issue in below),
+        "missing": 0,  # the snapshot holds all four of the sub-issues the epic counts
     }
+    assert issues[EPIC].sub_issues_total == len(below)
     assert (card.id, card.title, card.url) == (EPIC, issues[EPIC].title, issues[EPIC].url)
 
 

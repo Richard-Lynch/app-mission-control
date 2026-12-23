@@ -3,7 +3,7 @@
 // and milestones.
 import { memo, useCallback, useMemo } from 'react';
 
-import { flattenIssues, plural } from '../domain/rules.ts';
+import { flattenIssues, notAWorkstreamText, plural } from '../domain/rules.ts';
 import type { IssueNode, Pull, Session, Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { Attention } from './Attention.tsx';
@@ -148,12 +148,15 @@ function IssueItem({ node, index }: { node: IssueNode; index: Index }) {
  */
 const IssueTree = memo(function IssueTree({ data }: { data: Workstream }) {
   const index = useMemo(() => indexOf(data), [data]);
-  const { total, completed } = data.workstream.progress;
+  const { total, completed, missing } = data.workstream.progress;
   return (
     <Section title="Issues">
       {/* The count is the API's: every issue below the epic, which the tree lists first. */}
       <p className="tally">
         {plural(total, 'issue')} under the epic, {completed} done
+        {/* G10: what GitHub counts in the tree and the snapshot does not hold is never left out. */}
+        {missing > 0 &&
+          `. GitHub counts ${plural(missing, 'more sub-issue')} that ${missing === 1 ? 'is' : 'are'} not in the snapshot, so this is not the whole tree.`}
       </p>
       <ul className="tree">
         <IssueItem node={data.tree} index={index} />
@@ -173,7 +176,7 @@ export function WorkstreamView({ api, id }: { api: WorkstreamsApi; id: string })
       <Frame
         polled={polled}
         what={`workstream ${id}`}
-        notFound={`${id} is not a workstream: it may be closed, or have no sub-issues any more.`}
+        notAWorkstream={(freshness) => notAWorkstreamText(id, freshness)}
       >
         {(data, time) => (
           <>

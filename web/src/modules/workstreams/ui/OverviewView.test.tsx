@@ -16,6 +16,7 @@ const current: SourceFreshness = {
   collected_at: '2026-01-01T12:00:00Z',
   age_s: 60,
   stale: false,
+  stale_after_s: 900,
   complete: true,
   errors: [],
 };
@@ -159,7 +160,7 @@ describe('loaded with the example', () => {
       ...card,
       failing_pulls: 1,
       blocked: 0,
-      progress: { total: 0, completed: 0 },
+      progress: { total: 0, completed: 0, missing: 0 },
       attention: { act: 0, watch: 0 },
     };
     await loaded(answering({ workstreams: [quiet] }));
@@ -173,6 +174,28 @@ describe('loaded with the example', () => {
       'max',
       '1',
     );
+  });
+
+  test('an epic whose children are not in the snapshot is not shown as 0 of 0', async () => {
+    const lacking = { ...card, progress: { total: 0, completed: 0, missing: 5 } };
+    await loaded(answering({ workstreams: [lacking] }));
+    const section = within(screen.getByRole('region', { name: 'Workstreams' }));
+    expect(section.queryByRole('progressbar', { name: '0 of 0 issues done' })).toBeNull();
+    const bar = section.getByRole('progressbar', {
+      name: 'Progress not known: 5 sub-issues not in the snapshot',
+    });
+    expect(bar.parentElement).toHaveTextContent('5 not collected');
+    expect(bar.parentElement).not.toHaveTextContent('0/0');
+  });
+
+  test('a tree the snapshot holds part of shows its count and the gap beside it', async () => {
+    const partly = { ...card, progress: { total: 4, completed: 1, missing: 2 } };
+    await loaded(answering({ workstreams: [partly] }));
+    const section = within(screen.getByRole('region', { name: 'Workstreams' }));
+    const bar = section.getByRole('progressbar', {
+      name: '1 of 4 issues done, and 2 sub-issues not in the snapshot',
+    });
+    expect(bar.parentElement).toHaveTextContent('1/4, 2 not collected');
   });
 
   test('what is in no workstream is counted per repo, and once for sessions with no repo', async () => {
@@ -468,7 +491,7 @@ describe('over time', () => {
     expect(screen.getByText('Checked 0 s ago, every 30 seconds')).toBeInTheDocument();
   });
 
-  test('a refresh that hangs: no second request, and after three missed polls nothing reads as current', async () => {
+  test('a refresh that hangs: no second request, and each source stops reading as current at its own stale limit', async () => {
     vi.useFakeTimers();
     const overview = vi
       .fn<WorkstreamsApi['overview']>()
@@ -477,13 +500,24 @@ describe('over time', () => {
     render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
     await pass(0);
 
-    // Three intervals: still within what the page will call current.
-    await pass(90_000);
+    // The example's limits, from the answer itself: sessions 30 s old against 900 s, GitHub 60 s
+    // against 1800 s. Far past three poll intervals, both are still inside them.
+    await pass(870_000);
     expect(overview).toHaveBeenCalledTimes(2);
     expect(nth(cells(), 0)).toHaveTextContent('Current');
+    expect(nth(cells(), 1)).toHaveTextContent('Partial');
 
+    // The sessions snapshot passes its limit: that source alone is no longer vouched for.
     await pass(5000);
     expect(overview).toHaveBeenCalledTimes(2);
+    expect(nth(cells(), 0)).toHaveTextContent('Current');
+    expect(nth(cells(), 1)).toHaveClass('source--unrefreshed');
+    expect(nth(cells(), 1)).toHaveTextContent('Not refreshed');
+
+    // Then GitHub's passes its own, later one.
+    await pass(865_000);
+    expect(nth(cells(), 0)).toHaveTextContent('Current');
+    await pass(5000);
     const [github, sessions] = cells();
     expect(github).toHaveClass('source--unrefreshed');
     expect(github).toHaveTextContent('Not refreshed');

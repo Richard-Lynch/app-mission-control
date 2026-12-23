@@ -5,8 +5,9 @@ import overview from '../../../../../contract/examples/read-overview.json';
 import pulls from '../../../../../contract/examples/read-pulls.json';
 import sessions from '../../../../../contract/examples/read-sessions.json';
 import workstream from '../../../../../contract/examples/read-workstream.json';
-import { HttpError, NetworkError } from '../../../common/errors.ts';
-import { failingWorkstreamsApi, fakeWorkstreamsApi, nth } from './fakeWorkstreamsApi.ts';
+import { NetworkError } from '../../../common/errors.ts';
+import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
+import { examples, failingWorkstreamsApi, fakeWorkstreamsApi, nth } from './fakeWorkstreamsApi.ts';
 
 test('the fake serves the committed examples, one per endpoint', async () => {
   const api = fakeWorkstreamsApi();
@@ -21,8 +22,12 @@ test('as the API, it answers 404 for what is not a workstream', async () => {
   const error = await fakeWorkstreamsApi()
     .workstream('acme/launchpad#7')
     .catch((e: unknown) => e);
-  expect(error).toBeInstanceOf(HttpError);
-  expect(error).toMatchObject({ status: 404, url: '/api/workstreams/items/acme/launchpad/7' });
+  expect(error).toBeInstanceOf(NotAWorkstreamError);
+  expect(error).toMatchObject({
+    status: 404,
+    url: '/api/workstreams/items/acme/launchpad/7',
+    freshness: examples.overview.freshness,
+  });
 });
 
 test('a test can answer one call differently', async () => {

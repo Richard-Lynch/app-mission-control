@@ -67,6 +67,11 @@ def _print[T: Response](use_case: Coroutine[object, object, T]) -> None:
     """Run a query and print its response, or say why there is none and exit 1."""
     try:
         typer.echo(run_command(use_case).model_dump_json())
-    except (WorkstreamNotFoundError, SnapshotUnreadableError) as error:
+    except WorkstreamNotFoundError as error:
+        # With the freshness, as the 404 has it: it says how far "not a workstream" can be trusted.
+        typer.echo(str(error), err=True)
+        typer.echo(f"freshness: {error.freshness.model_dump_json()}", err=True)
+        raise typer.Exit(1) from error
+    except SnapshotUnreadableError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

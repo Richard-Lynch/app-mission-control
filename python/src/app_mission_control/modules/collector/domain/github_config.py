@@ -31,7 +31,10 @@ class GithubConfig(Model):
         default=900,
         description=(
             "Seconds between GitHub collections under --watch. A cycle costs rate-limit points "
-            "that everything else using the host's gh sign-in shares, so it is the slow clock."
+            "that everything else using the host's gh sign-in shares, so it is the slow clock. "
+            "Paired with the app's GitHub stale limit, APP_MISSION_CONTROL_WORKSTREAMS_"
+            "GITHUB_STALE_AFTER_S (default 1800): keep that at twice this interval, or a healthy "
+            "source is shown stale between two snapshots (design section 7)."
         ),
     )
     rate_limit_floor: NonNegativeInt = Field(

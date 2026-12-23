@@ -102,6 +102,41 @@ async def test_only_an_epic_is_a_workstream(
     with pytest.raises(WorkstreamNotFoundError, match=f"{ref} is not a workstream") as raised:
         await service.get(ref)
     assert raised.value.ref == ref
+    # the error says how far it can be trusted: here both sources are there, and GitHub current
+    assert raised.value.freshness == (await service.freshness())
+    assert raised.value.freshness.github is not None
+
+
+@pytest.mark.anyio
+async def test_not_a_workstream_carries_the_freshness_that_says_github_may_be_why(
+    snapshots: FakeSnapshots,
+) -> None:
+    """The epic is not found for three reasons that are not "it is not one": the error tells."""
+    service = WorkstreamsService(snapshots=snapshots, clock=FixedClock(EXAMPLE_NOW))
+    with pytest.raises(WorkstreamNotFoundError) as never:
+        await service.get(EPIC)
+    assert never.value.freshness.model_dump() == NEVER
+
+    partial = changed(example("snapshot-github"), ("complete",), False)
+    partial = changed(partial, ("errors",), [{"target": "acme/rocket", "message": "timed out"}])
+    partial = changed(partial, ("data", "issues"), [])
+    snapshots.stored = {
+        "github": StoredSnapshot.model_validate({"received_at": RECEIVED, "snapshot": partial})
+    }
+    with pytest.raises(WorkstreamNotFoundError) as lacking:
+        await service.get(EPIC)
+    github = lacking.value.freshness.github
+    assert github is not None
+    assert (github.complete, github.stale) == (False, False)
+    assert [error.target for error in github.errors] == ["acme/rocket"]
+
+    later = WorkstreamsService(
+        snapshots=snapshots, clock=FixedClock(EXAMPLE_NOW + timedelta(hours=1))
+    )
+    with pytest.raises(WorkstreamNotFoundError) as old:
+        await later.get(EPIC)
+    assert old.value.freshness.github is not None
+    assert old.value.freshness.github.stale is True
 
 
 # --- freshness, as G9 reads it
@@ -141,6 +176,7 @@ async def test_a_source_is_stale_past_the_limit(
     github = (await service.freshness()).github
     assert github is not None
     assert (github.age_s, github.stale) == (age_s, stale)
+    assert github.stale_after_s == 900  # the limit it was judged against is in the answer
     assert (("stale-source", "source:github") in rules(await service.overview())) is stale
 
 
@@ -172,6 +208,8 @@ async def test_the_github_source_has_a_limit_of_its_own(snapshots: FakeSnapshots
     assert freshness.github is not None
     assert freshness.sessions is not None
     assert (freshness.github.stale, freshness.sessions.stale) == (False, True)
+    # each source's freshness names its own limit, the one `stale` was judged against
+    assert (freshness.github.stale_after_s, freshness.sessions.stale_after_s) == (60, 29)
     assert WorkstreamsSettings().stale_after_s == 15 * 60
     assert WorkstreamsSettings().github_stale_after_s == 30 * 60  # two collection intervals
 
@@ -243,7 +281,7 @@ async def test_with_only_github_the_work_is_joined_and_sessions_are_flagged_miss
     assert (overview.counts.workstreams, overview.counts.live_sessions) == (1, 0)
     (card,) = overview.workstreams
     assert card.sessions.model_dump() == {"busy": 0, "idle": 0, "ended": 0}
-    assert card.progress.model_dump() == {"total": 4, "completed": 1}
+    assert card.progress.model_dump() == {"total": 4, "completed": 1, "missing": 0}
 
     for response in (
         await service.get(EPIC),
@@ -305,6 +343,7 @@ async def test_with_both_sources_stale_and_partial_the_data_is_still_answered_an
             "collected_at": "2026-01-01T12:00:00Z",
             "age_s": 3660,
             "stale": True,
+            "stale_after_s": 900,
             "complete": False,
             "errors": [{"target": "acme/rocket", "message": "timed out"}],
         },
@@ -312,6 +351,7 @@ async def test_with_both_sources_stale_and_partial_the_data_is_still_answered_an
             "collected_at": "2026-01-01T12:00:30Z",
             "age_s": 3630,
             "stale": True,
+            "stale_after_s": 900,
             "complete": False,
             "errors": [{"target": "a2", "message": "crew approvals could not be read"}],
         },

@@ -88,7 +88,7 @@ def test_an_issue_tree_of_any_depth_is_answered_whole_and_no_deeper_than_the_cap
     assert r.status_code == 200
     tree = r.json()["tree"]
     assert (count(tree), depth(tree)) == (length + 1, min(length, MAX_DEPTH))
-    assert r.json()["workstream"]["progress"] == {"total": length, "completed": 0}
+    assert r.json()["workstream"]["progress"] == {"total": length, "completed": 0, "missing": 0}
     assert r.json()["workstream"]["ready"] == 1
 
 

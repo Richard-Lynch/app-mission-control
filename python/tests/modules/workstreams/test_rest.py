@@ -3,17 +3,21 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app_mission_control.modules.snapshots.ports.models import (
+    StoredSnapshot,
+)
 from app_mission_control.modules.workstreams.domain.models import (
     RESPONSE_MODELS,
     SHAPES,
     MilestonesResponse,
+    NotFoundResponse,
     OverviewResponse,
     PullsResponse,
     Response,
     SessionsResponse,
 )
-from tests.conftest import example
-from tests.modules.workstreams.fakes import ExampleUseCases, FakeSnapshots, stored
+from tests.conftest import changed, example
+from tests.modules.workstreams.fakes import RECEIVED, ExampleUseCases, FakeSnapshots, stored
 
 BASE = "/api/workstreams"
 NEVER = {"github": None, "sessions": None}
@@ -89,6 +93,7 @@ def test_every_route_says_which_source_it_lacks(
             "collected_at": "2026-01-01T12:00:00Z",
             "age_s": 60,
             "stale": False,
+            "stale_after_s": 1800,
             "complete": True,
             "errors": [],
         },
@@ -99,9 +104,52 @@ def test_every_route_says_which_source_it_lacks(
         assert (r.status_code, r.json()["freshness"]) == (200, freshness)
 
 
-def test_an_item_that_is_not_a_workstream_is_a_404(client: TestClient) -> None:
+def test_an_item_that_is_not_a_workstream_is_a_404_that_says_no_source_reported(
+    client: TestClient,
+) -> None:
+    """Nothing is stored: the 404 is "GitHub data is missing", and its freshness says so."""
     r = client.get(f"{BASE}/items/acme/rocket/1")
-    assert (r.status_code, r.json()) == (404, {"detail": "acme/rocket#1 is not a workstream"})
+    assert (r.status_code, r.json()) == (
+        404,
+        {"detail": "acme/rocket#1 is not a workstream", "freshness": NEVER},
+    )
+    NotFoundResponse.model_validate(r.json())
+
+
+@pytest.mark.usefixtures("stocked")
+def test_a_404_over_current_complete_github_data_says_it_is_not_a_workstream(
+    client: TestClient,
+) -> None:
+    """The same status with GitHub there, current and complete: it really is not a workstream."""
+    r = client.get(f"{BASE}/items/acme/rocket/999")
+    assert r.status_code == 404
+    assert r.headers["content-type"] == "application/json"
+    assert r.json() == {
+        "detail": "acme/rocket#999 is not a workstream",
+        "freshness": example("read-overview")["freshness"],
+    }
+    github = r.json()["freshness"]["github"]
+    assert (github["stale"], github["complete"], github["errors"]) == (False, True, [])
+
+
+def test_a_404_over_partial_github_data_says_so(
+    client: TestClient, snapshots: FakeSnapshots
+) -> None:
+    """The epic's repo could not be read: the 404 carries that, so it is not read as "gone"."""
+    partial = changed(example("snapshot-github"), ("complete",), False)
+    partial = changed(partial, ("errors",), [{"target": "acme/rocket", "message": "timed out"}])
+    partial = changed(partial, ("data", "issues"), [])
+    snapshots.stored = {
+        "github": StoredSnapshot.model_validate({"received_at": RECEIVED, "snapshot": partial})
+    }
+    r = client.get(f"{BASE}/items/acme/rocket/1")
+    assert r.status_code == 404
+    github = r.json()["freshness"]["github"]
+    assert (github["complete"], github["errors"]) == (
+        False,
+        [{"target": "acme/rocket", "message": "timed out"}],
+    )
+    assert r.json()["freshness"]["sessions"] is None
 
 
 @pytest.mark.parametrize(
@@ -148,7 +196,14 @@ def test_routes_delegate_to_the_use_case_port(
 ) -> None:
     for path in ("/overview", "/items/acme/rocket/1", "/sessions", "/milestones", "/pulls"):
         example_client.get(f"{BASE}{path}")
-    assert example_client.get(f"{BASE}/items/acme/launchpad/7").status_code == 404
+    missing = example_client.get(f"{BASE}/items/acme/launchpad/7")
+    assert (missing.status_code, missing.json()) == (
+        404,
+        {
+            "detail": "acme/launchpad#7 is not a workstream",
+            "freshness": example("read-overview")["freshness"],
+        },
+    )
     assert examples.asked == [
         "overview",
         "get acme/rocket#1",
@@ -200,6 +255,13 @@ def test_the_openapi_document_names_every_model(client: TestClient) -> None:
         if path.startswith(BASE)
     }
     assert answers == {model.__name__ for model in RESPONSE_MODELS}
+    not_found = spec["paths"][f"{BASE}/items/{{owner}}/{{repo}}/{{number}}"]["get"]["responses"]
+    assert not_found["404"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/NotFoundResponse"
+    )
+    assert set(schemas["NotFoundResponse"]["required"]) == {"freshness", "detail"}
+    assert "stale_after_s" in schemas["SourceFreshness"]["required"]
+    assert "missing" in schemas["Progress"]["required"]
     # the section 4 fields a read shape repeats are there, and attached_to is not
     assert "attached_to" not in schemas["Session"]["properties"]
     assert {"merge_state", "workstream", "sessions"} <= set(schemas["Pull"]["properties"])

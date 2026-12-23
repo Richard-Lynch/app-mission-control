@@ -68,7 +68,8 @@ class ExampleUseCases:
     async def get(self, ref: ItemRef) -> WorkstreamResponse:
         self.asked.append(f"get {ref}")
         if ref != "acme/rocket#1":
-            raise WorkstreamNotFoundError(ref)
+            freshness = OverviewResponse.model_validate(example("read-overview")).freshness
+            raise WorkstreamNotFoundError(ref, freshness)
         return WorkstreamResponse.model_validate(example("read-workstream"))
 
     async def sessions(self) -> SessionsResponse:

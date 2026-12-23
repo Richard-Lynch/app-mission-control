@@ -4,7 +4,6 @@ import pullsExample from '../../../../../contract/examples/read-pulls.json';
 import sessionsExample from '../../../../../contract/examples/read-sessions.json';
 import workstreamExample from '../../../../../contract/examples/read-workstream.json';
 import {
-  MISSED_POLLS,
   POLL_MS,
   SESSION_FILTERS,
   answeredAt,
@@ -21,12 +20,15 @@ import {
   isLive,
   isRefreshed,
   isSessionFilter,
+  notAWorkstreamText,
   plural,
+  progressText,
   pullGroup,
   refFromPath,
   refPath,
   secondsSince,
   shownHealth,
+  sourceRefreshed,
   unhealthy,
 } from './rules.ts';
 import { nth } from '../test/fakeWorkstreamsApi.ts';
@@ -37,6 +39,7 @@ const current: SourceFreshness = {
   collected_at: '2026-01-01T12:00:00Z',
   age_s: 60,
   stale: false,
+  stale_after_s: 900,
   complete: true,
   errors: [],
 };
@@ -55,13 +58,75 @@ describe('health', () => {
     expect(healthOf({ ...stale, complete: false })).toBe('stale');
   });
 
-  test('an answer counts as refreshed for three poll intervals, unless a refresh has failed', () => {
+  test("a source counts as refreshed until its snapshot passes the source's own stale limit", () => {
     expect(POLL_MS).toBe(30_000);
-    expect(MISSED_POLLS).toBe(3);
-    expect(isRefreshed(0, false)).toBe(true);
-    expect(isRefreshed(90, false)).toBe(true);
-    expect(isRefreshed(91, false)).toBe(false);
-    expect(isRefreshed(0, true)).toBe(false);
+    // 60 s old when answered, against a limit of 900 s: 840 s later it is at the limit.
+    expect(sourceRefreshed(current, 0, false)).toBe(true);
+    expect(sourceRefreshed(current, 840, false)).toBe(true);
+    expect(sourceRefreshed(current, 841, false)).toBe(false);
+    // The limit is the source's, as the API says it: no number of the page's own.
+    const slow = { ...current, stale_after_s: 1800 };
+    expect(sourceRefreshed(slow, 841, false)).toBe(true);
+    expect(sourceRefreshed(slow, 1740, false)).toBe(true);
+    expect(sourceRefreshed(slow, 1741, false)).toBe(false);
+    expect(sourceRefreshed(partial, 841, false)).toBe(false);
+  });
+
+  test('a failed refresh ends it at once, whatever the limit', () => {
+    expect(sourceRefreshed(current, 0, true)).toBe(false);
+    expect(sourceRefreshed(null, 0, true)).toBe(false);
+    expect(isRefreshed({ github: current, sessions: current }, 0, true)).toBe(false);
+  });
+
+  test('a source that was stale already, or never reported, has no later moment to pass', () => {
+    expect(sourceRefreshed(stale, 100_000, false)).toBe(true);
+    expect(sourceRefreshed(null, 100_000, false)).toBe(true);
+    expect(isRefreshed({ github: stale, sessions: null }, 100_000, false)).toBe(true);
+  });
+
+  test('the answer as a whole is refreshed while every source is: the first limit passed ends it', () => {
+    const freshness = { github: { ...current, stale_after_s: 1800 }, sessions: current };
+    expect(isRefreshed(freshness, 0, false)).toBe(true);
+    expect(isRefreshed(freshness, 840, false)).toBe(true);
+    expect(isRefreshed(freshness, 841, false)).toBe(false);
+    expect(isRefreshed({ ...freshness, sessions: null }, 841, false)).toBe(true);
+    expect(isRefreshed({ ...freshness, sessions: null }, 1741, false)).toBe(false);
+  });
+
+  test("a workstream's 404 is 'not a workstream' only over current GitHub data", () => {
+    const id = 'acme/rocket#9';
+    const gone =
+      'acme/rocket#9 is not a workstream: it may be closed, or have no sub-issues any more.';
+    const held = 'acme/rocket#9 is not among the workstreams the app holds. But';
+    const after = 'so it may still be one: collect GitHub again to know.';
+    expect(notAWorkstreamText(id, { github: current, sessions: current })).toBe(gone);
+    // Sessions say nothing of what is a workstream: their state does not change the sentence.
+    expect(notAWorkstreamText(id, { github: current, sessions: null })).toBe(gone);
+    expect(notAWorkstreamText(id, { github: current, sessions: partial })).toBe(gone);
+    expect(notAWorkstreamText(id, { github: null, sessions: current })).toBe(
+      `${held} GitHub has never reported, ${after}`,
+    );
+    expect(notAWorkstreamText(id, { github: partial, sessions: current })).toBe(
+      `${held} GitHub data is partial, ${after}`,
+    );
+    expect(notAWorkstreamText(id, { github: stale, sessions: current })).toBe(
+      `${held} GitHub data is stale, ${after}`,
+    );
+  });
+
+  test('progress in words: a gap is always said, and 0 of 0 with a gap is not known', () => {
+    expect(progressText(1, 4, 'issue')).toBe('1 of 4 issues done');
+    expect(progressText(0, 0, 'issue')).toBe('0 of 0 issues done');
+    expect(progressText(0, 1, 'issue', 0)).toBe('0 of 1 issue done');
+    expect(progressText(1, 4, 'issue', 2)).toBe(
+      '1 of 4 issues done, and 2 sub-issues not in the snapshot',
+    );
+    expect(progressText(0, 0, 'issue', 5)).toBe(
+      'Progress not known: 5 sub-issues not in the snapshot',
+    );
+    expect(progressText(0, 0, 'issue', 1)).toBe(
+      'Progress not known: 1 sub-issue not in the snapshot',
+    );
   });
 
   test('once the answer is not refreshed, current and partial are shown as not refreshed', () => {
