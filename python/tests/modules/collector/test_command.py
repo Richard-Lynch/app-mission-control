@@ -1,11 +1,15 @@
 """The command runner, against real child processes (this interpreter)."""
 
+import asyncio
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from app_mission_control.modules.collector.adapters.command import (
+    MAX_OUTPUT_BYTES,
     SubprocessRunner,
 )
 from app_mission_control.modules.collector.ports.outbound import (
@@ -57,3 +61,117 @@ async def test_a_file_that_is_not_a_program_cannot_be_started(tmp_path: Path) ->
 async def test_a_command_that_does_not_finish_in_time_is_killed() -> None:
     with pytest.raises(CommandError, match=r"did not finish in 0\.2 s"):
         await SubprocessRunner().run(python("import time; time.sleep(60)"), timeout_s=0.2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["echo", "before\0after"],
+        ["echo", "fine", "\0"],
+        ["ec\0ho", "fine"],
+    ],
+)
+async def test_an_argument_with_a_nul_is_refused_before_anything_runs(argv: list[str]) -> None:
+    with pytest.raises(CommandError, match="could not be started: an argument contains a NUL") as e:
+        await SubprocessRunner().run(argv)
+    assert "\0" not in str(e.value)
+
+
+FLOOD = "import sys\nwhile True: sys.{stream}.write('x' * 65536)"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+async def test_a_command_that_writes_more_than_the_bound_is_killed(stream: str) -> None:
+    """It would write for ever: the runner stops reading at the bound, and stops the command."""
+    runner = SubprocessRunner(max_output_bytes=100_000)
+    started = time.monotonic()
+    with pytest.raises(CommandError, match="wrote more than 100000 bytes"):
+        await runner.run(python(FLOOD.format(stream=stream)), timeout_s=30)
+    assert time.monotonic() - started < 20  # the bound ended it, not the timeout
+
+
+@pytest.mark.anyio
+async def test_output_up_to_the_bound_is_an_answer() -> None:
+    code = "import sys; sys.stdout.write('o' * 1000); sys.stderr.write('e' * 1000)"
+    result = await SubprocessRunner(max_output_bytes=1000).run(python(code))
+    assert (result.returncode, result.stdout, result.stderr) == (0, "o" * 1000, "e" * 1000)
+    with pytest.raises(CommandError, match="wrote more than 999 bytes"):
+        await SubprocessRunner(max_output_bytes=999).run(python(code))
+
+
+def test_the_default_bound_is_32_mib() -> None:
+    assert MAX_OUTPUT_BYTES == 32 * 1024 * 1024
+
+
+BEAT = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.02)"
+FAMILY = f"""
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", {BEAT!r}, sys.argv[1]])
+open(sys.argv[2], "w").write("up")
+time.sleep(60)
+"""
+"""A command that starts a child of its own, which writes to a file until it dies."""
+
+
+def written(file: Path) -> str:
+    """What ``file`` holds, once it holds something (sync: run in a thread beside the command)."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if file.exists() and (text := file.read_text()):
+            return text
+        time.sleep(0.02)
+    msg = f"nothing was written to {file.name}"
+    raise AssertionError(msg)
+
+
+def still(file: Path) -> bool:
+    """Whether nothing writes to ``file`` any more."""
+    time.sleep(0.2)  # a write under way when the kill landed
+    size = file.stat().st_size
+    time.sleep(0.5)
+    return file.stat().st_size == size
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+PID = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)"
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_run_leaves_no_child_process_alive(tmp_path: Path) -> None:
+    file = tmp_path / "pid"
+    run = asyncio.create_task(SubprocessRunner().run([*python(PID), str(file)]))
+    pid = int(await asyncio.to_thread(written, file))
+    assert alive(pid)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert not alive(pid)  # killed and reaped before the cancellation went on
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_run_kills_what_the_command_started_too(tmp_path: Path) -> None:
+    beat, up = tmp_path / "beat", tmp_path / "up"
+    run = asyncio.create_task(SubprocessRunner().run([*python(FAMILY), str(beat), str(up)]))
+    await asyncio.to_thread(written, beat)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert await asyncio.to_thread(still, beat)
+
+
+@pytest.mark.anyio
+async def test_a_command_out_of_time_is_killed_with_what_it_started(tmp_path: Path) -> None:
+    beat, up = tmp_path / "beat", tmp_path / "up"
+    with pytest.raises(CommandError, match="did not finish in 5 s"):
+        await SubprocessRunner().run([*python(FAMILY), str(beat), str(up)], timeout_s=5)
+    assert await asyncio.to_thread(written, beat)
+    assert await asyncio.to_thread(still, beat)

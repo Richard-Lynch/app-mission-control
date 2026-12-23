@@ -34,7 +34,15 @@ _NAME = r"[A-Za-z0-9_.-]+"
 # A directory's name: no separator, and not "." or "..", which name one relative to somewhere.
 # Three alternatives and no lookahead, which pydantic's regex engine does not have: a name that
 # starts with no dot, one that starts with a single dot, one that starts with two and goes on.
-DIRECTORY_NAME_PATTERN = r"^(?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)$"
+# No control character or line separator anywhere either: "not a separator" alone would take a
+# name that ends in a newline. The control characters are spelled as ranges every regex engine
+# reads alike, since the pattern is also published in the API's and the tools' schemas.
+_CONTROL = r"\x00-\x1f\x7f-\x9f\u2028\u2029"
+_IN_NAME = rf"[^/\\{_CONTROL}]"
+_NAME_START = rf"[^/\\.{_CONTROL}]"
+DIRECTORY_NAME_PATTERN = (
+    rf"^(?:{_NAME_START}{_IN_NAME}*|\.{_NAME_START}{_IN_NAME}*|\.\.{_IN_NAME}+)$"
+)
 REPO_PATTERN = rf"^{_NAME}/{_NAME}$"
 ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
 
@@ -241,7 +249,10 @@ class SessionFields(Contract):
         )
     )
     repo_dir: Annotated[str, Field(min_length=1, pattern=DIRECTORY_NAME_PATTERN)] = Field(
-        description="The working directory's name, never a path (nor . or ..)."
+        description=(
+            "The working directory's name, never a path (nor . or ..), with no control "
+            "character or line break."
+        )
     )
     branch: Text | None = Field(description="Null as for repo, or when the head is detached.")
     worktree: bool

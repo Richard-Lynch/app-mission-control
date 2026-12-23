@@ -6,7 +6,9 @@ is this middleware, in front of every route: REST, MCP over HTTP, the docs and s
 
 - ``Host`` must be in the allowlist (403 otherwise): a rebinding page's requests carry its own name.
 - ``Origin``, when sent, must be in the allowlist too (403): a browser sends it on every
-  cross-origin request and on every same-origin write.
+  cross-origin request and on every same-origin write. It is exactly ``scheme://host[:port]``,
+  as a browser writes it: a value with anything more (a path, a query, a fragment, a user, a
+  space or a tab) is refused, never tidied up and then matched.
 - A request with a body, of any method, must be ``Content-Type: application/json`` (415), and no
   larger than the cap (413), whether it declares its length or streams it. A writing method
   (POST, PUT, PATCH, DELETE) must be JSON even with no body.
@@ -23,9 +25,9 @@ An allowlist entry is a host name or address, with or without a port: ``localhos
 name on any port, ``localhost:8000`` on that port only.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from http import HTTPStatus
-from urllib.parse import urlsplit
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -34,6 +36,12 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 JSON = "application/json"
 SENT_ONCE = ("host", "origin", "content-length")
 CORS_PREFIX = b"access-control-"
+
+# An origin as a browser serialises it: a lower-case scheme, then a host name, an IPv4 address
+# or a bracketed IPv6 address, then a port or nothing. Matched whole (``fullmatch``), in ASCII.
+ORIGIN = re.compile(
+    r"https?://(?P<authority>(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?)", re.ASCII
+)
 
 type Refusal = tuple[HTTPStatus, str]
 
@@ -77,12 +85,13 @@ class HostAllowlist:
         return bool(name) and ((name, None) in self._entries or (name, port) in self._entries)
 
     def allows_origin(self, origin: str) -> bool:
-        """Whether an ``Origin`` header names an http(s) origin whose authority is in the list."""
-        try:
-            parts = urlsplit(origin)
-        except ValueError:  # an authority that cannot be parsed, such as an unclosed bracket
-            return False
-        return parts.scheme in {"http", "https"} and self.allows(parts.netloc)
+        """Whether an ``Origin`` header is exactly an http(s) origin whose authority is listed.
+
+        Never parsed as a URL: a URL parser drops tabs and line breaks and sets a path, a query
+        and a fragment aside, so a value that is not an origin would come out looking like one.
+        """
+        match = ORIGIN.fullmatch(origin)
+        return match is not None and self.allows(match["authority"])
 
 
 class RequestGuard:

@@ -131,6 +131,58 @@ def test_an_origin_that_cannot_be_parsed_is_a_403(origin: bytes) -> None:
     assert (answer.status, answer.bodies) == (403, [])
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        b"http://local\thost:8000",  # a URL parser drops the tab and reads localhost
+        b"http://localhost:8000\t",
+        b"\thttp://localhost:8000",
+        b"http://localhost:8000#fragment",
+        b"http://localhost:8000?query=1",
+        b"http://localhost:8000/",
+        b"http://localhost:8000/path",
+        b"http://localhost:8000 ",
+        b" http://localhost:8000",
+        b"http://user@localhost:8000",
+        b"http://localhost:",
+        b"http://localhost:8000:8000",
+        b"http://:8000",
+        b"http:///localhost:8000",
+        b"http:localhost:8000",
+        b"HTTP://localhost:8000",
+        b"http://localhost:8000\n",
+        b"http://localhost:8000\x00",
+        b"http://localhost:\xb2",
+        b"http://localhost:8000, http://localhost:8000",
+    ],
+)
+def test_an_origin_that_is_more_than_scheme_host_and_port_is_a_403(origin: bytes) -> None:
+    """Each of these names an allowed host to a parser that tidies its input: none is an origin."""
+    assert not HostAllowlist(["localhost"]).allows_origin(origin.decode("latin-1"))
+    answer = ask("GET", [HOST, (b"origin", origin)])
+    assert (answer.status, answer.bodies) == (403, [])
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        b"http://localhost:8000",
+        b"https://localhost:8000",
+        b"http://localhost",
+        b"http://LOCALHOST:1",
+    ],
+)
+def test_an_exact_origin_of_an_allowed_host_passes(origin: bytes) -> None:
+    assert ask("GET", [HOST, (b"origin", origin)]).status == 200
+
+
+def test_an_ipv6_origin_is_matched_with_its_brackets() -> None:
+    hosts = HostAllowlist(["[::1]:8000"])
+    assert hosts.allows_origin("http://[::1]:8000")
+    for refused in ("http://[::1]", "http://[::1]:8001", "http://::1:8000", "http://[::1]:8000/"):
+        assert not hosts.allows_origin(refused), refused
+
+
 HEADER_VALUES = st.one_of(
     st.binary(max_size=24),
     st.text(alphabet="[]:/@.%#?0123456789\xb2 \t-+htplocas", max_size=24).map(

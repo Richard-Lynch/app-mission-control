@@ -85,6 +85,13 @@ class CollectorService(CollectorUseCases):
         except (SourceError, SendError) as error:
             log.error("collection_failed", detail=str(error))  # ruff: ignore[logging-error-instead-of-exception]  (no traceback: told)
             return SourceResult(source=source.name, outcome="failed", detail=str(error))
+        except Exception as error:
+            # Not one of the module's own errors: a command runner or a source that raised what
+            # it should not. The traceback is logged here, on the host; the report carries the
+            # error's type alone, since its text can hold anything (a host path, say).
+            log.exception("collection_crashed")
+            detail = f"unexpected error: {type(error).__name__}"
+            return SourceResult(source=source.name, outcome="failed", detail=detail)
         log.info("snapshot_sent", complete=collection.complete)
         return SourceResult(source=source.name, outcome="sent", detail=None)
 
