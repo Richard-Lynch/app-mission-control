@@ -30,7 +30,9 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   host command under way is killed with its process group before the collector exits, with 128
   plus the number of the first signal received and `stopped by <signal>` on stderr. A second
   signal, while the first is still cleaning up, cancels every task of the run, a watch's clocks
-  included, so a clean-up that cannot finish does not keep the collector alive. Once stopped,
+  included, so a clean-up that cannot finish does not keep the collector alive: the command is
+  killed before the clean-up waits, so a second signal cuts short only the wait to reap it, and
+  the collector may exit with its command dead and not yet reaped. Once stopped,
   the collector ignores both signals for the moment it takes to exit. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).

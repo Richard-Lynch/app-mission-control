@@ -365,7 +365,9 @@ How the views hold up with a real backlog and in the edge cases:
   closed then, whoever holds the others. SIGTERM and SIGHUP cancel the run as an interrupt does,
   so a collector that is stopped kills its command first and exits with 128 plus the signal's
   number. A second signal cancels every task of the run, so a stop that is still cleaning up
-  ends too, under the watch as in one run.
+  ends too, under the watch as in one run. The command was killed before that clean-up began to
+  wait, so what a second signal can cut short is only the wait to reap it: the collector then
+  exits with its command dead and not yet reaped, and the host's first process reaps it.
   Scheduling it permanently is a Mac configuration change and is tracked separately.
 - **Stale limits and intervals are a pair.** A source is stale (R1) after its own limit: 15
   minutes (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S`, 900), and 30 for GitHub

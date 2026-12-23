@@ -344,11 +344,47 @@ time.sleep(120)
 
 
 def alive(pid: int) -> bool:
+    """Whether ``pid`` is still in the process table: running, or exited and not yet reaped."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     return True
+
+
+def killed(pid: int, *, within_s: float = 10.0) -> bool:
+    """Whether ``pid`` has stopped running within ``within_s``: gone, or exited and unreaped.
+
+    For a stop the collector may leave before it has reaped the command it killed (a second
+    signal ends the clean-up: ``stoppable``). The command is then dead and whatever adopts it
+    reaps it, which a container whose first process reaps nothing never does: the process id
+    stays, as a zombie, and ``alive`` alone would call a killed command running.
+    """
+    deadline = time.monotonic() + within_s
+    while alive(pid) and not _is_zombie(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _is_zombie(pid: int) -> bool:
+    """Whether ``pid`` has exited and waits to be reaped (Linux's ``/proc``, else ``ps``)."""
+    try:
+        # The state is the first field after the command's name, which is in brackets.
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+    except OSError, IndexError:
+        pass
+    try:
+        state = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] no shell: a fixed argv and a number
+            ["ps", "-o", "stat=", "-p", str(pid)],  # ruff: ignore[start-process-with-partial-path] ps from PATH, in a test
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+    except OSError:
+        return False
+    return state.strip().startswith("Z")
 
 
 @pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
@@ -471,7 +507,13 @@ def test_a_watch_told_to_stop_between_two_rounds_stops(
 def test_two_stop_signals_in_a_row_stop_the_collector_as_one_does(
     mode: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The second finds the run already stopping, or stopped: the exit is the first one's."""
+    """The second finds the run already stopping, or stopped: the exit is the first one's.
+
+    The command is killed either way. Whether the collector also reaped it depends on where the
+    second signal found the stop: one that arrives after the kill, while the collector waits to
+    reap, ends that wait (a second signal ends a stuck clean-up), and the collector goes with
+    its command dead and not yet reaped. So this holds ``killed``, not ``not alive``.
+    """
     collector, marks = collector_process(tmp_path, monkeypatch, SLOW_GH, *mode)
     gh_pid = None
     try:
@@ -483,7 +525,7 @@ def test_two_stop_signals_in_a_row_stop_the_collector_as_one_does(
             collector.send_signal(signal.SIGTERM)  # and one more, wherever the stop has got to
         _, stderr = collector.communicate(timeout=60)
         assert collector.returncode in {128 + signal.SIGTERM, 128 + signal.SIGHUP}, stderr
-        assert not alive(gh_pid)
+        assert killed(gh_pid)
         assert "stopped by SIG" in stderr
         assert "Traceback" not in stderr
     finally:
