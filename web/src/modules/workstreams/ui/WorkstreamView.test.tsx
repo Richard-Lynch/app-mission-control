@@ -149,9 +149,18 @@ describe('loaded with the example', () => {
     );
   });
 
-  test('there is nothing to press', async () => {
+  test('nothing to press changes data: a button only shows or hides a group of attention items', async () => {
     await loaded();
-    expect(screen.queryAllByRole('button')).toEqual([]);
+    const buttons = screen.getAllByRole('button');
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Session failed 1',
+      'Ready to start 1',
+    ]);
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+    }
+    expect(region('Attention').queryByRole('status')).toBeNull();
   });
 });
 

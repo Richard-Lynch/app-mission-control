@@ -259,6 +259,18 @@ zod schemas for section 5, a port, an HTTP adapter and a fake for tests.
 Every row links out to GitHub. Empty, loading, partial and stale states are designed, not left to
 defaults. No write actions.
 
+How the views hold up with a real backlog and in the edge cases:
+
+| ID  | Point                     | What holds                                                                                               |
+| --- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group of at most 5 items starts open and a longer one folded; once the reader has opened or closed a group that choice holds until the view is left. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
+| W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. Choosing is following a link, never a form |
+| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only) |
+| W4  | Empty and not refreshed   | Once a refresh has failed or three polls have been missed, the banner says "Not refreshed"; from then an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3) |
+| W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers |
+| W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
+| W7  | Favicon                   | `web/public/favicon.svg`, linked from `index.html` and served with the built app from `/`                |
+
 ## 7. Running locally
 
 - `make local-up` builds and starts the local run: the API and the built web app behind one URL, with

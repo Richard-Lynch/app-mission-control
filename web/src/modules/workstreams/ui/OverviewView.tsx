@@ -2,13 +2,15 @@
 // flight (a card per workstream), and what is in no workstream at all.
 import { useCallback } from 'react';
 
-import { plural } from '../domain/rules.ts';
+import type { Scope } from '../domain/rules.ts';
+import { EVERYTHING, plural } from '../domain/rules.ts';
 import type { Card, Overview } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { Attention } from './Attention.tsx';
 import { Empty, Frame } from './Frame.tsx';
 import { Out, Section } from './parts.tsx';
 import { workstreamHref } from './route.ts';
-import { Attention, CardFacts } from './rows.tsx';
+import { CardFacts } from './rows.tsx';
 import { usePolled } from './usePolled.ts';
 
 function WorkstreamCard({ card, time }: { card: Card; time: number }) {
@@ -52,7 +54,15 @@ function Unattached({ rows }: { rows: Overview['unattached'] }) {
   );
 }
 
-export function OverviewView({ api }: { api: WorkstreamsApi }) {
+/** V1. The attention list's scope lives in the URL, so a scoped overview can be reloaded or bookmarked. */
+export function OverviewView({
+  api,
+  scope = EVERYTHING,
+}: {
+  api: WorkstreamsApi;
+  /** The owners and repos the attention list is scoped to. It scopes nothing else on the page. */
+  scope?: Scope;
+}) {
   const polled = usePolled(useCallback(() => api.overview(), [api]));
   return (
     <>
@@ -66,7 +76,7 @@ export function OverviewView({ api }: { api: WorkstreamsApi }) {
               {plural(counts.live_sessions, 'live session')}
             </p>
             <div className="split">
-              <Attention items={attention} freshness={freshness} />
+              <Attention items={attention} freshness={freshness} scope={scope} />
               <div>
                 <Section title="Workstreams" count={workstreams.length}>
                   {workstreams.length === 0 ? (

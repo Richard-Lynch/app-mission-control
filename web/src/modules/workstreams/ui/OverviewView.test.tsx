@@ -74,19 +74,28 @@ describe('loaded with the example', () => {
       'Guidance loop acme/rocket#5Ready to merge in acme/rocket#1',
       'guidance-leadWaiting on you in acme/rocket#1',
     ]);
+    // What is worth a look is grouped per rule, in the rules' order; a group this short is open.
     const watch = within(attention.getByRole('list', { name: 'Worth a look' }));
-    expect(watch.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'Fuel line checks acme/launchpad#8Ready to start in acme/rocket#1',
-      'Repaint the gantry acme/launchpad#7In no workstream',
+    expect(watch.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Partial data 1',
+      'Session failed 1',
+      'Ready to start 1',
+      'In no workstream 1',
+    ]);
+    expect(
+      [...document.querySelectorAll('.attention--watch .row')].map((row) => row.textContent),
+    ).toEqual([
       'sessions collectorPartial data',
       'survey-fuel-linesSession failed in acme/rocket#1',
+      'Fuel line checks acme/launchpad#8Ready to start in acme/rocket#1',
+      'Repaint the gantry acme/launchpad#7In no workstream',
     ]);
   });
 
   test('act comes first even when the items arrive in another order', async () => {
     await loaded(answering({ attention: [...examples.overview.attention].reverse() }));
     const lists = within(screen.getByRole('region', { name: 'Attention' })).getAllByRole('list');
-    expect(lists.map((list) => list.getAttribute('aria-label'))).toEqual([
+    expect(lists.map((list) => list.getAttribute('aria-label')).slice(0, 2)).toEqual([
       'Needs you',
       'Worth a look',
     ]);
@@ -181,10 +190,15 @@ describe('loaded with the example', () => {
     expect(table.getByRole('rowheader', { name: 'No repo' })).toBeInTheDocument();
   });
 
-  test('there is nothing to press: the overview is read-only', async () => {
+  test('nothing to press changes data: every button only shows or hides a list', async () => {
     await loaded();
-    expect(screen.queryAllByRole('button')).toEqual([]);
-    expect(document.querySelector('form, input, textarea')).toBeNull();
+    const buttons = screen.getAllByRole('button');
+    expect(buttons).toHaveLength(5);
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button).toHaveAttribute('aria-expanded');
+    }
+    expect(document.querySelector('form, input, select, textarea')).toBeNull();
   });
 });
 
@@ -506,7 +520,9 @@ describe('what the contract does not send, shown safely all the same', () => {
       workstream: null,
     };
     await loaded(answering({ attention: [item] }));
-    const row = within(screen.getByRole('list', { name: 'Worth a look' })).getByRole('listitem');
+    const row = within(screen.getByRole('list', { name: 'In no workstream' })).getByRole(
+      'listitem',
+    );
     expect(row).toHaveTextContent('Repaint the gantry acme/launchpad#7In no workstream');
     expect(row).not.toHaveTextContent('collector');
     expect(within(row).queryByRole('link')).toBeNull();

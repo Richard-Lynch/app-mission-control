@@ -1,5 +1,6 @@
 // The app's frame: its name, the four views' navigation, and the view the URL names. Read-only by
-// design (section 1): there is no control here that changes an issue, a PR or a session.
+// design (section 1): there is no control here that changes an issue, a PR or a session. The only
+// buttons in the app show or hide part of a list (Attention.tsx).
 import { useEffect, useRef } from 'react';
 
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
@@ -38,7 +39,7 @@ const TITLES: Record<Route['view'], string> = {
 function View({ api, route }: { api: WorkstreamsApi; route: Route }) {
   switch (route.view) {
     case 'overview':
-      return <OverviewView api={api} />;
+      return <OverviewView api={api} scope={route.scope} />;
     case 'workstream':
       return <WorkstreamView api={api} id={route.id} />;
     case 'sessions':

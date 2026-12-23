@@ -162,7 +162,11 @@ describe('the frame', () => {
     async (hash) => {
       await open(hash);
       await screen.findByRole('region', { name: 'Data freshness' });
-      expect(screen.queryAllByRole('button')).toEqual([]);
+      // The only buttons show or hide part of a list (the attention list's folds).
+      for (const button of screen.queryAllByRole('button')) {
+        expect(button).toHaveAttribute('type', 'button');
+        expect(button).toHaveAttribute('aria-expanded');
+      }
       expect(document.querySelector('form, input, textarea, [contenteditable]')).toBeNull();
       // Every link out goes to GitHub, and nowhere else.
       const out = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];
