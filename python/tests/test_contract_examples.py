@@ -92,24 +92,28 @@ def test_every_response_carries_the_snapshots_freshness() -> None:
         assert fresh.stale_after_s == limit_s  # each source's default limit (rule R1)
 
 
+def repo_then_number(ref: str) -> tuple[str, int]:
+    repo, _, number = ref.partition("#")
+    return repo, int(number)
+
+
 def test_the_pulls_are_the_snapshots_placed() -> None:
     sent = {pull.ref: pull.model_dump() for pull in GITHUB.data.pulls}
     answered = {
         pull.ref: pull.model_dump(exclude={"workstream", "sessions"}) for pull in PULLS.pulls
     }
     assert answered == sent
-    assert [pull.ref for pull in PULLS.pulls] == [
-        "acme/launchpad#9",
-        FORK_PULL,
-        "acme/rocket#5",
-        "acme/rocket#6",
-    ]
-    assert {pull.ref: pull.workstream for pull in PULLS.pulls} == {
+    # In the snapshot's order, which is by repo, then number (launchpad's 9 before its 10).
+    assert [pull.ref for pull in PULLS.pulls] == [pull.ref for pull in GITHUB.data.pulls]
+    assert [pull.ref for pull in PULLS.pulls] == sorted(answered, key=repo_then_number)
+    # Each of these by its ref: a PR added to the examples is not this test's to list.
+    placed = {
         "acme/launchpad#9": None,
         FORK_PULL: EPIC,
         "acme/rocket#5": EPIC,
         "acme/rocket#6": EPIC,
     }
+    assert {pull.ref: pull.workstream for pull in PULLS.pulls if pull.ref in placed} == placed
     in_workstream = [pull for pull in PULLS.pulls if pull.workstream == EPIC]
     assert WORKSTREAM.pulls == in_workstream
 
@@ -126,17 +130,19 @@ def test_a_session_on_the_branch_name_of_a_forks_pull_is_unattached() -> None:
         for session in SESSIONS.data.sessions
         if (session.repo, session.branch) == (repo, fork.head_ref)
     ]
-    assert [session.session_id for session in on_the_name] == [ON_MAIN]
-    assert on_the_name[0].attached_to is None  # nothing else would place it
-    assert on_the_name[0].parent_session_id is None
+    (on_main,) = on_the_name
+    assert on_main.session_id == ON_MAIN
+    assert on_main.attached_to is None  # nothing else would place it
+    assert on_main.parent_session_id is None
     assert fork.sessions == []
     by_id = {node.session_id: node for node in flat(TEAMS.teams)}
     assert (by_id[ON_MAIN].workstream, by_id[ON_MAIN].attach_reason) == (None, None)
     assert ON_MAIN not in {session.session_id for session in WORKSTREAM.sessions}
     # And the rule that does attach, beside it: a same-repo PR's head branch takes its session.
-    same_repo = next(pull for pull in PULLS.pulls if pull.sessions)
+    same_repo = next(pull for pull in PULLS.pulls if pull.ref == "acme/rocket#5")
     assert same_repo.head_repo == same_repo.ref.partition("#")[0]
-    attached = by_id[same_repo.sessions[0]]
+    (on_its_branch,) = same_repo.sessions
+    attached = by_id[on_its_branch]
     assert (attached.repo, attached.branch) == (same_repo.head_repo, same_repo.head_ref)
     assert (attached.workstream, attached.attach_reason) == (EPIC, "branch")
 
@@ -254,7 +260,7 @@ def test_an_unattached_row_may_have_no_repo() -> None:
     assert isinstance(rows, list)
     overview = OverviewResponse.model_validate({**document, "unattached": [*rows, row]})
     assert [u.repo for u in overview.unattached] == ["acme/launchpad", None]
-    assert overview.model_dump(mode="json")["unattached"][-1] == row
+    assert row in overview.model_dump(mode="json")["unattached"]
     with pytest.raises(ValidationError):
         OverviewResponse.model_validate({**document, "unattached": [{**row, "repo": ""}]})
 

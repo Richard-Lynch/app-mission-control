@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import structlog
@@ -62,6 +63,91 @@ def example(name: str) -> Json:
     document: object = json.loads((EXAMPLES / f"{name}.json").read_text(encoding="utf-8"))
     assert isinstance(document, dict)
     return document
+
+
+GITHUB_COUNTS = {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4}
+SESSIONS_COUNTS = {"accounts": 2, "sessions": 4}
+"""How many items each list of the two example snapshots holds: said here once, so that an item
+added to an example changes these lines and no test's own (``test_counts_are_per_list_of_the_data``
+holds them to the examples)."""
+
+type ItemPath = tuple[str | int, ...]
+
+
+class ExampleItem(NamedTuple):
+    """One item of an example: where it is in its document, and what it holds."""
+
+    path: ItemPath
+    """Its place, for ``changed`` and for an error's ``loc``: never written out in a test."""
+    value: Json
+
+
+def item_ref(item: Json) -> str | None:
+    """What names an example item: the first of these that it has.
+
+    ``ref`` (an issue, a PR, an attention row, a tree node, a blocker), ``session_id`` (a
+    session), ``id`` (a workstream card), ``repo`` and ``number`` together (a milestone, named as
+    its URL ends: ``acme/rocket/milestone/1``), ``repo`` (a repo, an unattached row), ``name``
+    (an account), ``target`` (a source's error).
+    """
+    for key in ("ref", "session_id", "id"):
+        named = item.get(key)
+        if isinstance(named, str):
+            return named
+    repo, number = item.get("repo"), item.get("number")
+    if isinstance(repo, str):
+        return f"{repo}/milestone/{number}" if isinstance(number, int) else repo
+    for key in ("name", "target"):
+        named = item.get(key)
+        if isinstance(named, str):
+            return named
+    return None
+
+
+def _items(node: object, path: ItemPath, within: str | None) -> Iterator[ExampleItem]:
+    """Every object that is in a list under ``node``, however deep, each with its path."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from _items(value, (*path, key), within)
+    elif isinstance(node, list):
+        for position, value in enumerate(node):
+            here = (*path, position)
+            if isinstance(value, dict) and (within is None or within in path):
+                yield ExampleItem(here, value)
+            yield from _items(value, here, within)
+
+
+def example_item(name: str, ref: str, within: str | None = None) -> ExampleItem:
+    """The item of the example ``name`` that ``ref`` names (``item_ref``), with its place in the
+    document: how a test reaches an item of an example's JSON, so that adding an item to an
+    example moves no test off its own. (A test that holds an example as parsed models picks an
+    item by its ref from those.)
+
+    ``within`` is a list's key (``"accounts"``, ``"attention"``), for a ref that more than one
+    list of the document holds. Exactly one item must answer: none fails naming the refs the
+    document does hold, and several fails naming where each is.
+    """
+    items = list(_items(example(name), (), within))
+    found = [item for item in items if item_ref(item.value) == ref]
+    where = name if within is None else f"{name}, within {within}"
+    if not found:
+        held = sorted({held for item in items if (held := item_ref(item.value)) is not None})
+        unknown = f"no item named {ref} in {where}; it holds: {', '.join(held)}"
+        raise AssertionError(unknown)
+    if len(found) > 1:
+        places = ", ".join(str(item.path) for item in found)
+        several = f"{len(found)} items named {ref} in {where}, at: {places}"
+        raise AssertionError(several)
+    (only,) = found
+    return only
+
+
+def value_at(document: object, path: ItemPath) -> object:
+    """What ``document`` holds at ``path``."""
+    target = document
+    for key in path:
+        target = _child(target, key)
+    return target
 
 
 def changed(document: Json, path: tuple[str | int, ...], value: object) -> Json:

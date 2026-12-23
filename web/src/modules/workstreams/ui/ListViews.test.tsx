@@ -12,10 +12,10 @@ import type {
   SourceFreshness,
 } from '../domain/schemas.ts';
 import {
+  exampleItem,
   examples,
   failingWorkstreamsApi,
   fakeWorkstreamsApi,
-  nth,
 } from '../test/fakeWorkstreamsApi.ts';
 import { MilestonesView, PullsView, SessionsView } from './ListViews.tsx';
 
@@ -114,7 +114,8 @@ describe('sessions and teams', () => {
   });
 
   test('a session waiting on the reader says so', async () => {
-    const waiting = { ...nth(examples.sessions.teams, 2), waiting: true, pending_approvals: 2 };
+    const unnamed = exampleItem(examples.sessions.teams, '33333333-3333-4333-8333-333333333333');
+    const waiting = { ...unnamed, waiting: true, pending_approvals: 2 };
     await sessions('all', null, [waiting]);
     const row = screen.getByText('Unnamed 33333333').closest('.row');
     expect(row).toHaveTextContent('Waiting on you');
@@ -382,7 +383,7 @@ describe('milestones', () => {
   });
 
   test('an open milestone past its due date is overdue; a closed one is not', async () => {
-    const first = nth(examples.milestones.milestones, 1);
+    const first = exampleItem(examples.milestones.milestones, 'acme/rocket/milestone/1');
     const late = {
       ...first,
       due_on: '2025-12-01T00:00:00Z',
@@ -427,8 +428,8 @@ describe('pull requests', () => {
     await banner();
   }
 
-  // By repo, then number: the PR at 1 is the merged one from a fork.
-  const [failing, ready] = [nth(examples.pulls.pulls, 0), nth(examples.pulls.pulls, 2)];
+  const failing = exampleItem(examples.pulls.pulls, 'acme/launchpad#9');
+  const ready = exampleItem(examples.pulls.pulls, 'acme/rocket#5');
 
   test('grouped by what the checks and the review say, worst first', async () => {
     await pulls();

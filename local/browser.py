@@ -262,6 +262,17 @@ class Browser:
             self._call("Page.navigate", {"url": address})
         self.wait(shown)
 
+    def open_with(self, script: str, url: str, shown: str) -> None:
+        """As `open`, with `script` run in the page before anything of its own: for that one load."""
+        added = self._call("Page.addScriptToEvaluateOnNewDocument", {"source": script})
+        try:
+            self.open(url, shown)
+        finally:
+            self._call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                {"identifier": added["identifier"]},
+            )
+
     def wait(self, shown: str) -> None:
         """Wait until the expression `shown` is true in the page."""
         deadline = time.monotonic() + SHOWN_S

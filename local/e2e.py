@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from browser import Browser, BrowserError, pull
+from screenshots import COMMITTED, compare, report
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
@@ -92,6 +93,13 @@ PHONE_PX = 360
 # pull fails.
 BROWSER_REGISTRY = "Docker Hub (docker.io)"
 SHOTS = ROOT / "logs" / "e2e"
+# Whether a run fails when docs/screenshots/ is not its screenshots, byte for byte
+# (`check_committed_screenshots`). False makes that a printed warning, for every run of this
+# checkout, CI's included: the one switch for it, and the way out only when the short hashes show
+# that two machines write different bytes from the same tree (local/PURPOSE.md says how to tell).
+# Set it to False with a comment that links the issue for it; a difference a refresh on the
+# branch removes is never a reason.
+HOLD_COMMITTED_SCREENSHOTS = True
 # Invented names with nowhere to break: no space, no hyphen. A row that does not wrap its name
 # pushes the page sideways with one of these in it.
 UNBROKEN = "Recalibratethetelemetrydownlinkantennaalignmentprocedure" * 3
@@ -117,6 +125,45 @@ WHOLE_WORDS = """
     return new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size;
   };
   return pieces.length > 0 && pieces.every((piece) => lines(piece) === 1);
+})()
+"""
+# Run in a page before its own code, for a screenshot alone (`steady`). The run moves the examples'
+# times to now, so that the app answers them as fresh; this moves the times in each answer of the
+# read API back by as much (`by`, ms), stands the page's clock at the moment the read examples
+# were answered (`at`, ms) and gives each source the age they say it had. Nothing else of an
+# answer is touched, and the page's own code lays all of it out.
+STEADY = """
+(() => {
+  const at = %(at)d;
+  const by = %(by)d;
+  const ages = %(ages)s;
+  const stamp = /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/g;
+  const RealDate = Date;
+  globalThis.Date = class extends RealDate {
+    constructor(...given) {
+      if (given.length === 0) super(at);
+      else super(...given);
+    }
+    static now() {
+      return at;
+    }
+  };
+  const send = globalThis.fetch;
+  globalThis.fetch = async (...given) => {
+    const answer = await send(...given);
+    if (!new URL(answer.url).pathname.startsWith('/api/workstreams/')) return answer;
+    const earlier = (found) =>
+      new RealDate(RealDate.parse(found) - by).toISOString().replace('.000Z', 'Z');
+    const body = JSON.parse((await answer.text()).replace(stamp, earlier));
+    for (const [source, age] of Object.entries(ages)) {
+      if (body.freshness?.[source]) body.freshness[source].age_s = age;
+    }
+    return new Response(JSON.stringify(body), {
+      status: answer.status,
+      statusText: answer.statusText,
+      headers: answer.headers,
+    });
+  };
 })()
 """
 # A timestamp as the contract writes it (design section 4): UTC, to the second.
@@ -401,6 +448,12 @@ def listed(document: object, *path: str) -> list[dict[str, object]]:
     return found
 
 
+def named(items: list[dict[str, object]], repo: str) -> dict[str, object]:
+    """The example's item for `repo` (a repo, or its one milestone), wherever it is in its list."""
+    (found,) = [item for item in items if item["repo"] == repo]
+    return found
+
+
 def moved(text: str, by: timedelta) -> str:
     """`text` with every timestamp of the contract's form in it moved by `by`."""
 
@@ -412,19 +465,42 @@ def moved(text: str, by: timedelta) -> str:
     return STAMPED.sub(later, text)
 
 
-def examples_as_of_now() -> dict[str, object]:
-    """The example snapshots by source, every time in them moved by one amount, so that the app
-    answers now what read-overview.json says it answered then: the same ages, and nothing stale.
-    """
+def examples_answered() -> tuple[datetime, dict[str, object]]:
+    """When read-overview.json says it was answered, and how old each source's snapshot was."""
     overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
     collected = at(overview, "freshness", "github", "collected_at")
-    age = at(overview, "freshness", "github", "age_s")
+    ages = {
+        source: at(overview, "freshness", source, "age_s")
+        for source in ("github", "sessions")
+    }
+    age = ages["github"]
     if not isinstance(collected, str) or not isinstance(age, int):
         raise TypeError("read-overview.json does not say when GitHub was collected")
     answered = datetime.strptime(collected, STAMP).replace(tzinfo=UTC) + timedelta(
         seconds=age
     )
-    by = datetime.now(UTC).replace(microsecond=0) - answered
+    return answered, ages
+
+
+def steady(now: datetime) -> str:
+    """The script that holds a page still for its screenshot (`STEADY`), in a run that moved the
+    examples to `now`: the page then shows the times and ages the read examples themselves hold,
+    whenever it is shot, so that two runs' screenshots are the same bytes."""
+    answered, ages = examples_answered()
+    return STEADY % {
+        "at": int(answered.timestamp() * 1000),
+        "by": int((now - answered).total_seconds() * 1000),
+        "ages": json.dumps(ages),
+    }
+
+
+def examples_as_of(now: datetime) -> dict[str, object]:
+    """The example snapshots by source, every time in them moved by one amount, so that the app
+    answers at `now` what read-overview.json says it answered then: the same ages, and nothing
+    stale.
+    """
+    answered, _ = examples_answered()
+    by = now - answered
     return {
         source: json.loads(
             moved(
@@ -467,11 +543,11 @@ def add_backlog(snapshots: dict[str, object]) -> None:
             **change,
         }
 
-    repos.append({**repos[0], "repo": LONG_REPO, "url": home})
+    repos.append({**named(repos, "acme/rocket"), "repo": LONG_REPO, "url": home})
     # A milestone whose title cannot break, for the milestones view.
     milestones.append(
         {
-            **milestones[0],
+            **named(milestones, "acme/rocket"),
             "repo": LONG_REPO,
             "number": 1,
             "title": UNBROKEN,
@@ -556,11 +632,50 @@ def check_fits(browser: Browser, what: str) -> None:
     )
 
 
+def check_committed_screenshots() -> None:
+    """docs/screenshots/ is this run's screenshots, byte for byte: a page is held still for its
+    shot (`steady`), so a difference is a change in what the page shows, never the time of day.
+
+    `make screenshots` is the run that is allowed to differ (E2E_SCREENSHOTS=refresh): it copies
+    the run's screenshots over the committed ones afterwards.
+    """
+    if os.environ.get("E2E_SCREENSHOTS") == "refresh":
+        return
+    said = {
+        "updated": "differs",
+        "added": "is not committed",
+        "removed": "is no longer made",
+    }
+    outcome = compare(SHOTS, COMMITTED)
+    # Each screenshot's short hashes, pass or fail: what another machine's log is compared with.
+    for line in report(SHOTS, COMMITTED, outcome):
+        print(f"  {line}", flush=True)
+    differ = sorted(
+        f"{name} {said[became]}"
+        for name, became in outcome.items()
+        if became != "unchanged"
+    )
+    where = COMMITTED.relative_to(ROOT)
+    what = f"{where}/ holds this run's screenshots, byte for byte"
+    if differ:
+        what += (
+            f": but {', '.join(differ)}. On this branch, `make screenshots` refreshes them:"
+            " look at what changed, then commit and push them. If that reports 0 changed,"
+            " the two machines write different bytes: compare the hashes above with its own"
+            " (local/PURPOSE.md)"
+        )
+    if differ and not HOLD_COMMITTED_SCREENSHOTS:
+        print(f"  WARNING, not held (HOLD_COMMITTED_SCREENSHOTS): {what}", flush=True)
+        return
+    check(what, not differ)
+
+
 def check_narrow_screen() -> None:
     """The built web app, laid out by a real browser engine on a 360 px screen (design section 1).
 
     Two sets of invented data. The examples, as the views' screenshots (written to logs/e2e/, at
-    360 and 1280 px, light and dark: docs/screenshots/ is a copy of them). Then the examples with
+    360 and 1280 px, light and dark, each of a page held still (`steady`); docs/screenshots/ is
+    held to them, and `make screenshots` copies them there). Then the examples with
     a backlog added: an attention list of hundreds of rows with names that have no place to
     break, which is where a row that does not wrap would push the page sideways. The overview
     is measured with it, folded and open, and then every other view.
@@ -574,9 +689,12 @@ def check_narrow_screen() -> None:
             "document.querySelector('.tree .row')",
         ),
     }
-    snapshots = examples_as_of_now()
+    now = datetime.now(UTC).replace(microsecond=0)
+    snapshots = examples_as_of(now)
     send(snapshots, "the example, as of now")
     SHOTS.mkdir(parents=True, exist_ok=True)
+    for stale in SHOTS.glob("*.png"):  # an earlier run's: only this run's are there afterwards
+        stale.unlink()
     try:
         pull([*COMPOSE, "pull", "--quiet", "browser"], ENVIRONMENT, BROWSER_REGISTRY)
     except BrowserError as error:
@@ -597,11 +715,14 @@ def check_narrow_screen() -> None:
                             " what is in no workstream is broken inside a word",
                             browser.evaluate(WHOLE_WORDS) is True,
                         )
+                    # Measured as it is; then loaded once more, held still, for the shot alone.
+                    browser.open_with(steady(now), url, shown)
                     browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
         check(
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
-            len(list(SHOTS.glob("*.png"))) >= 2 * 2 * len(views),
+            len(list(SHOTS.glob("*.png"))) == 2 * 2 * len(views),
         )
+        check_committed_screenshots()
 
         add_backlog(snapshots)
         send(snapshots, "the example with a backlog")

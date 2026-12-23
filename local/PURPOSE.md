@@ -3,7 +3,7 @@ name: local
 purpose: The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py]
+contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py, screenshots.py]
 ---
 
 # local
@@ -19,6 +19,7 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
 | `browser.py`              | what the test drives its headless browser with: the DevTools protocol over a pipe, standard library only |
+| `screenshots.py`          | `make screenshots`: copies the test's screenshots from `logs/e2e/` over `docs/screenshots/` |
 
 - `make local-up` builds the web app (in the devcontainer), builds the image and starts it at
   `http://127.0.0.1:8642`; `make local-down` stops it and keeps the volume. The port is `LOCAL_PORT`
@@ -41,7 +42,43 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   and fails if anything reaches outside the screen, or if a repo's name in the table of the
   examples' overview is broken inside a word (design W9). The image's pull is bounded (180 s a try, two
   tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
-  `logs/e2e/`; `docs/screenshots/` is a copy of them.
+  `logs/e2e/` (only that run's: an earlier run's are removed first).
+- The times in the screenshots are fixed for the shot. A page is measured as the app serves it;
+  then it is loaded once more for its screenshot alone, with a script run before the page's own
+  code (`STEADY` in `e2e.py`) that stands the page's clock at the moment the read examples were
+  answered (`2026-01-01T12:01:00Z`), moves the times in the API's answers back to the examples'
+  own, and gives each source the age the examples say (60 s and 30 s). So a screenshot shows
+  what `contract/examples/read-*.json` say ("Collected 1 min ago", "Collected 30 s ago",
+  "Checked 0 s ago", "Due 2026-02-01"), laid out by the app's own code, and is the same bytes
+  whenever it is taken.
+- `make e2e` fails when `docs/screenshots/` is not that run's screenshots, byte for byte, naming
+  each file that differs, is missing or is no longer made: with `make smoke` that is CI, on every
+  PR. So a change to an example or to the look of the overview or of a workstream cannot leave
+  the committed screenshots behind.
+- **`make screenshots` refreshes `docs/screenshots/`**: it runs the same test, told not to hold
+  the committed screenshots to itself (`E2E_SCREENSHOTS=refresh`), then copies that run's
+  screenshots over the committed ones, removes one the run no longer makes, and names each
+  file as `added`, `updated`, `removed` or `unchanged`. Look at the ones that changed, then
+  commit them. On a tree that has not changed it reports `0 of 8 changed`.
+- What the check costs: `smoke` is required, so a PR that changes what those two pages show
+  must carry the refreshed screenshots. That includes a PR nobody wrote by hand: a Renovate
+  bump of the browser image (`compose.e2e.yaml` pins it by digest) or of a web dependency
+  that moves a pixel fails `smoke`, and Renovate cannot refresh. A person or an agent does:
+  1. `git fetch origin && git switch <the PR's branch>` (in a worktree of its own);
+  2. `make screenshots`, and look at each file it names as changed (`git diff --stat` lists
+     them; open the images): the change should be what the bump explains;
+  3. `git add docs/screenshots && git commit -m "docs: refresh the screenshots"`, then
+     `git push`.
+- Both the check and `make screenshots` print a line per screenshot with a short hash (12 hex
+  digits of SHA-256) of the bytes written and of the bytes committed, whether or not they
+  differ. When CI fails the check and `make screenshots` on the same commit reports
+  `0 of 8 changed`, compare the two logs' `written` hashes. Equal `committed` hashes and
+  different `written` ones mean the two machines lay the same tree out to different bytes
+  (CI is amd64; a Mac's Docker is arm64), not that the tree is behind. So far they have agreed.
+  The way out then, and only then: set `HOLD_COMMITTED_SCREENSHOTS = False` in `e2e.py`, with
+  a comment that links an issue for it. The difference is then printed as a warning in every
+  run and fails none, until the cause is found and the switch is set back. It is in the
+  project's own file, so no workflow is edited.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

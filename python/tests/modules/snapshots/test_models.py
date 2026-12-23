@@ -24,20 +24,26 @@ from app_mission_control.modules.snapshots.domain.models import (
     StoredSnapshot,
     Timestamp,
 )
-from tests.conftest import Json, changed, example
+from tests.conftest import Json, changed, example, example_item, value_at
 
 SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
 TIMESTAMP: TypeAdapter[datetime] = TypeAdapter(Timestamp)
 type Path = tuple[str | int, ...]
 
-ISSUE: Path = ("data", "issues", 0)
-CLOSED_ISSUE: Path = ("data", "issues", 3)
-PULL: Path = ("data", "pulls", 0)  # open, with a failing check
-MERGED_PULL: Path = ("data", "pulls", 3)
-MILESTONE: Path = ("data", "milestones", 0)
-REPO: Path = ("data", "repos", 0)
-LIVE: Path = ("data", "sessions", 0)  # a busy session
-ENDED: Path = ("data", "sessions", 3)  # a failed one
+# Each example item by what names it (``example_item``), never by its place in a list.
+ISSUE: Path = example_item("snapshot-github", "acme/launchpad#7").path  # open
+CLOSED_ISSUE: Path = example_item("snapshot-github", "acme/rocket#2").path
+PULL: Path = example_item("snapshot-github", "acme/launchpad#9").path  # open, a failing check
+MERGED_PULL: Path = example_item("snapshot-github", "acme/rocket#6").path
+MILESTONE: Path = example_item("snapshot-github", "acme/launchpad/milestone/1").path
+REPO: Path = example_item("snapshot-github", "acme/launchpad").path
+ACCOUNT: Path = example_item("snapshot-sessions", "a1").path
+LIVE: Path = example_item(  # a busy session
+    "snapshot-sessions", "11111111-1111-4111-8111-111111111111"
+).path
+ENDED: Path = example_item(  # a failed one
+    "snapshot-sessions", "44444444-4444-4444-8444-444444444444"
+).path
 UNKNOWN: Path = ("data", "state_unknown")
 OPTIONAL: dict[str, set[str]] = {"pulls": {"head_repo"}}
 """Per list of ``data``, the fields a snapshot may leave out: those added after schema 1 shipped."""
@@ -172,13 +178,13 @@ SESSIONS_VIOLATIONS: list[tuple[Path, object]] = [
     (("schema",), 0),
     (("source",), "github"),  # the data is the sessions'
     (("data", "accounts"), ["a1"]),
-    (("data", "accounts", 0, "name"), ""),
+    ((*ACCOUNT, "name"), ""),
     (("data", "transcripts"), []),
     # an account, a session's id and its parent are plain short names
-    (("data", "accounts", 0, "name"), "/home/tester/.claude-x"),
-    (("data", "accounts", 0, "name"), "an account with spaces"),
-    (("data", "accounts", 0, "name"), "x" * 65),
-    (("data", "accounts", 0, "name"), "a1\n"),
+    ((*ACCOUNT, "name"), "/home/tester/.claude-x"),
+    ((*ACCOUNT, "name"), "an account with spaces"),
+    ((*ACCOUNT, "name"), "x" * 65),
+    ((*ACCOUNT, "name"), "a1\n"),
     ((*LIVE, "account"), "/home/tester/.claude-x"),
     ((*LIVE, "account"), "an account with spaces"),
     ((*LIVE, "account"), ".hidden"),
@@ -324,12 +330,14 @@ def test_every_field_is_required(name: str) -> None:
         without_list = {k: v for k, v in data.items() if k != collection}
         with pytest.raises(ValidationError):
             SNAPSHOT.validate_python(changed(document, ("data",), without_list))
-        first = items[0]
-        assert isinstance(first, dict)
-        for key in first.keys() - OPTIONAL.get(collection, set()):
-            without_field = {k: v for k, v in first.items() if k != key}
-            with pytest.raises(ValidationError):
-                SNAPSHOT.validate_python(changed(document, ("data", collection, 0), without_field))
+        for place, item in enumerate(items):  # every item, wherever it is in its list
+            assert isinstance(item, dict)
+            for key in item.keys() - OPTIONAL.get(collection, set()):
+                without_field = {k: v for k, v in item.items() if k != key}
+                with pytest.raises(ValidationError):
+                    SNAPSHOT.validate_python(
+                        changed(document, ("data", collection, place), without_field)
+                    )
 
 
 def test_sessions_data_without_its_unknown_count_reads_as_null() -> None:
@@ -388,19 +396,15 @@ def test_a_count_about_sessions_up_to_its_bound_is_accepted(path: Path, count: i
 def test_a_pull_without_a_head_repo_reads_as_null() -> None:
     """Section 4.1: a snapshot from before the field is still readable, and says "not known"."""
     document = example("snapshot-github")
-    data = document["data"]
-    assert isinstance(data, dict)
-    pulls = data["pulls"]
-    assert isinstance(pulls, list)
-    first = pulls[0]
-    assert isinstance(first, dict)
-    assert first["head_repo"] == "grace-example/launchpad"
-    without = {k: v for k, v in first.items() if k != "head_repo"}
+    from_a_fork = example_item("snapshot-github", "acme/launchpad#9").value
+    assert from_a_fork["head_repo"] == "grace-example/launchpad"
+    without = {k: v for k, v in from_a_fork.items() if k != "head_repo"}
     for pull in (without, {**without, "head_repo": None}):
         snapshot = SNAPSHOT.validate_python(changed(document, PULL, pull))
         assert isinstance(snapshot, GithubSnapshot)
-        assert snapshot.data.pulls[0].head_repo is None
-        assert json.loads(snapshot.model_dump_json())["data"]["pulls"][0]["head_repo"] is None
+        (read,) = [sent for sent in snapshot.data.pulls if sent.ref == from_a_fork["ref"]]
+        assert read.head_repo is None
+        assert value_at(json.loads(snapshot.model_dump_json()), (*PULL, "head_repo")) is None
 
 
 def test_timestamps_parse_to_utc_and_print_to_the_second() -> None:

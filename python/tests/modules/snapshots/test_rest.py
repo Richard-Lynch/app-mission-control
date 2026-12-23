@@ -27,13 +27,29 @@ from app_mission_control.modules.snapshots.module import (
 )
 from app_mission_control.settings import Settings
 from app_mission_control.validation import FIXED_MESSAGES, MAX_ERRORS, UNKNOWN_STEP
-from tests.conftest import FixedClock, Json, changed, example
+from tests.conftest import (
+    GITHUB_COUNTS,
+    SESSIONS_COUNTS,
+    FixedClock,
+    Json,
+    changed,
+    example,
+    example_item,
+)
 from tests.modules.snapshots.conftest import MAX_BODY_BYTES
 from tests.modules.snapshots.fakes import RecordingUseCases
 
 SNAPSHOTS = "/api/snapshots"
 GITHUB = f"{SNAPSHOTS}/github"
 SESSIONS = f"{SNAPSHOTS}/sessions"
+
+# Where each example item these tests change is, found by what names it (``example_item``).
+REPO = example_item("snapshot-github", "acme/launchpad").path
+ISSUE = example_item("snapshot-github", "acme/launchpad#7").path
+OTHER_ISSUE = example_item("snapshot-github", "acme/launchpad#8").path
+PULL = example_item("snapshot-github", "acme/launchpad#9").path
+ACCOUNT = example_item("snapshot-sessions", "a1").path
+SESSION = example_item("snapshot-sessions", "11111111-1111-4111-8111-111111111111").path
 RECEIVED = "2026-01-02T03:04:05Z"
 
 
@@ -54,7 +70,7 @@ def test_put_stores_a_valid_snapshot_whole(client: TestClient, directory: Path) 
         {
             "source": "github",
             "received_at": RECEIVED,
-            "counts": {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4},
+            "counts": GITHUB_COUNTS,
         },
     )
     on_disk = json.loads((directory / "github.json").read_text())
@@ -74,7 +90,7 @@ def test_get_lists_what_each_source_last_sent(client: TestClient) -> None:
         "collector": {"host": "example-mac", "version": "0.1.0"},
         "complete": False,
         "errors": [{"target": "a2", "message": "crew approvals could not be read"}],
-        "counts": {"accounts": 2, "sessions": 4},
+        "counts": SESSIONS_COUNTS,
     }
 
 
@@ -130,10 +146,10 @@ def test_the_mismatch_says_which_source_it_was(seeded: TestClient) -> None:
     "body",
     [
         {},
-        changed(example("snapshot-github"), ("data", "repos", 0, "url"), "https://example.com/x"),
+        changed(example("snapshot-github"), (*REPO, "url"), "https://example.com/x"),
         changed(example("snapshot-github"), ("collected_at",), "2026-01-01T12:00:00+00:00"),
-        changed(example("snapshot-github"), ("data", "pulls", 0, "merge_state"), "MERGEABLE"),
-        changed(example("snapshot-github"), ("data", "issues", 0, "body"), "never carried"),
+        changed(example("snapshot-github"), (*PULL, "merge_state"), "MERGEABLE"),
+        changed(example("snapshot-github"), (*ISSUE, "body"), "never carried"),
     ],
 )
 def test_an_invalid_body_is_a_422_and_stores_nothing(
@@ -167,9 +183,7 @@ def test_a_content_type_that_is_not_json_is_a_415_and_stores_nothing(
 
 def oversized() -> bytes:
     """A valid snapshot, padded past the tests' size cap."""
-    padded = changed(
-        example("snapshot-github"), ("data", "issues", 0, "title"), "x" * MAX_BODY_BYTES
-    )
+    padded = changed(example("snapshot-github"), (*ISSUE, "title"), "x" * MAX_BODY_BYTES)
     GithubSnapshot.model_validate(padded)
     return json.dumps(padded).encode()
 
@@ -310,8 +324,8 @@ MARK = "never-sent-back"
 def test_a_422_does_not_echo_a_large_invalid_body(seeded: TestClient, directory: Path) -> None:
     """FastAPI's own 422 carries each refused value: this body would come back several times."""
     filler = MARK * 150
-    body = changed(example("snapshot-github"), ("data", "issues", 0, "state"), filler)
-    body = changed(body, ("data", "issues", 1, filler), filler)  # a field's name is the sender's
+    body = changed(example("snapshot-github"), (*ISSUE, "state"), filler)
+    body = changed(body, (*OTHER_ISSUE, filler), filler)  # a field's name is the sender's
     body = changed(body, ("data", "pulls"), [filler] * 12)
     body = changed(body, ("data", "repos"), [{"repo": filler}] * 8)
     body = changed(body, ("collector",), {"host": [filler], "version": {filler: filler}})
@@ -331,12 +345,12 @@ def test_a_422_does_not_echo_a_large_invalid_body(seeded: TestClient, directory:
 
 
 def test_a_422_still_says_what_is_wrong_and_where(seeded: TestClient) -> None:
-    body = changed(example("snapshot-github"), ("data", "pulls", 0, "merge_state"), "MERGEABLE")
+    body = changed(example("snapshot-github"), (*PULL, "merge_state"), "MERGEABLE")
     r = seeded.put(GITHUB, json=body)
     assert r.status_code == 422
     (error,) = r.json()["detail"]
     assert error["type"] == "literal_error"
-    assert error["loc"] == ["body", "github", "data", "pulls", 0, "merge_state"]
+    assert error["loc"] == ["body", "github", *PULL, "merge_state"]
     assert error["msg"].startswith("Input should be 'clean'")
     assert "MERGEABLE" not in r.text
     assert r.json()["error_count"] == 1
@@ -371,13 +385,13 @@ def test_a_422_does_not_echo_a_body_that_is_not_json(seeded: TestClient) -> None
 def test_a_422_names_a_field_outside_the_contract_by_where_it_is_not_by_its_name(
     seeded: TestClient,
 ) -> None:
-    body = changed(example("snapshot-github"), ("data", "issues", 0, MARK), 1)
+    body = changed(example("snapshot-github"), (*ISSUE, MARK), 1)
     r = seeded.put(GITHUB, json=body)
     assert r.json() == {
         "detail": [
             {
                 "type": "extra_forbidden",
-                "loc": ["body", "github", "data", "issues", 0, UNKNOWN_STEP],
+                "loc": ["body", "github", *ISSUE, UNKNOWN_STEP],
                 "msg": "Extra inputs are not permitted",
             }
         ],
@@ -434,23 +448,12 @@ def roomy(module: Module) -> Iterator[TestClient]:
         yield test_client
 
 
-def first_of(name: str, items: str) -> Json:
-    """The first of the ``items`` in the example ``name``'s data."""
-    data = example(name)["data"]
-    assert isinstance(data, dict)
-    listed = data[items]
-    assert isinstance(listed, list)
-    first = listed[0]
-    assert isinstance(first, dict)
-    return first
-
-
 def issue_chain(length: int, top_parent: str | None = None, *, flat: bool = False) -> Json:
     """A GitHub snapshot of ``length`` issues, each the parent of the next.
 
     ``flat`` makes every issue but the first a child of the first instead.
     """
-    first = first_of("snapshot-github", "issues")
+    first = example_item("snapshot-github", "acme/launchpad#7").value
     issues = [
         {
             **first,
@@ -466,7 +469,7 @@ def issue_chain(length: int, top_parent: str | None = None, *, flat: bool = Fals
 
 def session_chain(length: int, top_parent: str | None = None) -> Json:
     """A sessions snapshot of ``length`` sessions, each started by the one before."""
-    first = first_of("snapshot-sessions", "sessions")
+    first = example_item("snapshot-sessions", "11111111-1111-4111-8111-111111111111").value
     sessions = [
         {**first, "session_id": f"s{n}", "parent_session_id": f"s{n - 1}" if n > 1 else top_parent}
         for n in range(1, length + 1)
@@ -488,11 +491,11 @@ SESSION_CHAIN = "a session's parent chain is deeper than 100, or loops"
 @pytest.mark.parametrize(
     "path",
     [
-        ("data", "issues", 0, "ref"),
-        ("data", "issues", 0, "parent"),
-        ("data", "issues", 0, "blocked_by"),
-        ("data", "pulls", 0, "ref"),
-        ("data", "pulls", 0, "closes"),
+        (*ISSUE, "ref"),
+        (*ISSUE, "parent"),
+        (*ISSUE, "blocked_by"),
+        (*PULL, "ref"),
+        (*PULL, "closes"),
     ],
 )
 @pytest.mark.parametrize("digits", [11, 5000])
@@ -505,16 +508,16 @@ def test_a_ref_number_over_ten_digits_is_a_422_wherever_the_ref_is(
 
 
 def test_a_session_attached_to_a_ref_number_over_ten_digits_is_a_422(client: TestClient) -> None:
-    path = ("data", "sessions", 0, "attached_to")
+    path = (*SESSION, "attached_to")
     body = changed(example("snapshot-sessions"), path, f"acme/rocket#{'9' * 11}")
     refused(client, SESSIONS, body, NUMBER)
 
 
 def test_a_ref_number_of_ten_digits_is_stored(client: TestClient) -> None:
     ref = f"acme/rocket#{'9' * 10}"
-    body = changed(example("snapshot-github"), ("data", "issues", 0, "blocked_by"), [ref])
+    body = changed(example("snapshot-github"), (*ISSUE, "blocked_by"), [ref])
     assert client.put(GITHUB, json=body).status_code == 200
-    attached = changed(example("snapshot-sessions"), ("data", "sessions", 0, "attached_to"), ref)
+    attached = changed(example("snapshot-sessions"), (*SESSION, "attached_to"), ref)
     assert client.put(SESSIONS, json=attached).status_code == 200
 
 
@@ -564,9 +567,10 @@ def test_many_shallow_chains_are_stored(roomy: TestClient) -> None:
 
 
 def without_head_repo() -> Json:
-    """The GitHub example with the key left out of its first PR."""
-    pull = {k: v for k, v in first_of("snapshot-github", "pulls").items() if k != "head_repo"}
-    return changed(example("snapshot-github"), ("data", "pulls", 0), pull)
+    """The GitHub example with the key left out of one of its PRs."""
+    found = example_item("snapshot-github", "acme/launchpad#9")
+    pull = {k: v for k, v in found.value.items() if k != "head_repo"}
+    return changed(example("snapshot-github"), found.path, pull)
 
 
 def test_a_pull_without_a_head_repo_key_is_a_422_and_stores_nothing(
@@ -581,7 +585,7 @@ def test_a_pull_without_a_head_repo_key_is_a_422_and_stores_nothing(
 
 def test_a_pull_whose_head_repo_is_null_is_stored(client: TestClient, directory: Path) -> None:
     """Null is an answer (the fork was deleted); a missing key is not."""
-    body = changed(example("snapshot-github"), ("data", "pulls", 0, "head_repo"), None)
+    body = changed(example("snapshot-github"), (*PULL, "head_repo"), None)
     assert client.put(GITHUB, json=body).status_code == 200
     assert json.loads((directory / "github.json").read_text())["snapshot"] == body
 
@@ -594,12 +598,10 @@ def test_a_stored_snapshot_from_before_head_repo_is_still_listed_and_read(
     old = {"received_at": RECEIVED, "snapshot": without_head_repo()}
     (directory / "github.json").write_text(json.dumps(old))
     github = client.get(SNAPSHOTS).json()["sources"][0]
-    assert (github["state"], github["counts"]["pulls"]) == ("reported", 4)
+    assert (github["state"], github["counts"]) == ("reported", GITHUB_COUNTS)
 
 
 # --- a sessions snapshot says how many sessions the tool cannot classify (D16)
-
-SESSION_0 = ("data", "sessions", 0)
 
 
 def without_state_unknown() -> Json:
@@ -626,7 +628,7 @@ def test_a_sessions_snapshot_without_its_unknown_count_is_a_422_and_stores_nothi
         }
 
 
-@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION, "pending_approvals")])
 @pytest.mark.parametrize("count", [True, "2", 2.0, 1_000_001, 2**53, 10**30, 10**400])
 def test_a_count_that_is_loose_or_over_its_bound_is_a_422_and_stores_nothing(
     seeded: TestClient, directory: Path, path: tuple[str | int, ...], count: object
@@ -636,7 +638,7 @@ def test_a_count_that_is_loose_or_over_its_bound_is_a_422_and_stores_nothing(
     assert rejected(seeded, directory, SESSIONS, body) == 422
 
 
-@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION, "pending_approvals")])
 def test_a_count_at_its_bound_is_stored(
     client: TestClient, directory: Path, path: tuple[str | int, ...]
 ) -> None:
@@ -651,7 +653,7 @@ def test_a_sessions_snapshot_whose_unknown_count_is_zero_is_stored(
     body = changed(example("snapshot-sessions"), ("data", "state_unknown"), 0)
     r = client.put(SESSIONS, json=body)
     # The receipt counts the lists; the count of what is in no list is not one of them.
-    assert (r.status_code, r.json()["counts"]) == (200, {"accounts": 2, "sessions": 4})
+    assert (r.status_code, r.json()["counts"]) == (200, SESSIONS_COUNTS)
     assert json.loads((directory / "sessions.json").read_text())["snapshot"] == body
 
 
@@ -665,14 +667,13 @@ def test_a_stored_sessions_snapshot_from_before_the_count_is_still_listed(
     sessions = client.get(SNAPSHOTS).json()["sources"][1]
     assert (sessions["state"], sessions["counts"]) == (
         "reported",
-        {"accounts": 2, "sessions": 4},
+        SESSIONS_COUNTS,
     )
 
 
 # --- what a sessions tool prints is held to a shape, at ingest too
 
 
-SESSION = ("data", "sessions", 0)
 A_PATH = "/home/tester/work/rocket"
 A_LINE = "please rewrite the guidance loop and tell nobody " * 6
 
@@ -684,7 +685,7 @@ A_LINE = "please rewrite the guidance loop and tell nobody " * 6
             (path, value)
             for path in [
                 (*SESSION, "account"),
-                ("data", "accounts", 0, "name"),
+                (*ACCOUNT, "name"),
                 (*SESSION, "session_id"),
                 (*SESSION, "parent_session_id"),
                 (*SESSION, "name"),
@@ -722,7 +723,7 @@ def test_a_path_or_a_line_of_text_in_a_sessions_field_is_a_422(
         ((*SESSION, "account"), "work.2"),
         ((*SESSION, "account"), "A_b-c"),
         ((*SESSION, "account"), "x" * 64),
-        (("data", "accounts", 0, "name"), "default"),
+        ((*ACCOUNT, "name"), "default"),
         ((*SESSION, "session_id"), "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),
         ((*SESSION, "session_id"), "x" * 64),
         ((*SESSION, "parent_session_id"), "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),

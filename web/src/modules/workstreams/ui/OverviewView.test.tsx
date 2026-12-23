@@ -5,6 +5,7 @@ import { HttpError, NetworkError, ResponseShapeError } from '../../../common/err
 import type { Overview, SourceFreshness } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import {
+  exampleItem,
   examples,
   failingWorkstreamsApi,
   fakeWorkstreamsApi,
@@ -22,7 +23,7 @@ const current: SourceFreshness = {
   errors: [],
 };
 const healthy = { github: current, sessions: current };
-const card = nth(examples.overview.workstreams, 0);
+const card = exampleItem(examples.overview.workstreams, 'acme/rocket#1');
 
 function answering(change: Partial<Overview>): WorkstreamsApi {
   return fakeWorkstreamsApi({

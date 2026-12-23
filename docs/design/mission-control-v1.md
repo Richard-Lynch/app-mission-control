@@ -442,8 +442,22 @@ How the views hold up with a real backlog and in the edge cases:
   screen; on the examples' overview it also fails when a repo's name in the table is broken
   inside a word (W9). The image is pulled within a bound (180 s
   a try, two tries), and a pull that fails says it is the registry's, by name. The examples'
-  pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark);
-  `docs/screenshots/` is a copy of those files.
+  pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark).
+  Each page is measured as the app serves it and then loaded once more for its screenshot alone,
+  held still: its clock stands at the moment the read examples were answered, the times in the
+  API's answers are moved back to the examples' own, and each source has the age the examples
+  say. So the times in a screenshot are fixed for the shot (it shows what
+  `contract/examples/read-*.json` say, laid out by the app's own code) and two runs write the
+  same bytes. `docs/screenshots/` is the committed copy of those files: `make e2e` fails,
+  naming the files, when it is not that run's screenshots byte for byte, and `make screenshots`
+  refreshes it (the same run without that one check, then a copy that names each file that
+  changed). `smoke` is required, so a PR that changes what those pages show must carry the
+  refreshed screenshots, a Renovate bump of the browser image or of a web dependency included:
+  someone checks the branch out, runs `make screenshots`, looks, commits and pushes. Both
+  print a short hash of each screenshot's bytes, written and committed, so that CI's run and a
+  local one can be told apart when they disagree about an unchanged tree; the one switch that
+  then turns the check into a warning is `HOLD_COMMITTED_SCREENSHOTS` in `local/e2e.py`
+  (`local/PURPOSE.md` has the steps for both).
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented
