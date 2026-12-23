@@ -64,7 +64,9 @@ answers only to its own origin (`127.0.0.1:8642` and `localhost:8642`): a reques
 credential, and the snapshots survive a restart. It also opens the web app in a headless browser
 on a 360 px screen, with a long invented attention list, and fails if anything reaches outside
 the screen. The browser is a pinned image the test pulls and runs itself: nothing is installed for
-it. The screenshots in `docs/screenshots/` are the ones that run writes to `logs/e2e/`.
+it. The screenshots in `docs/screenshots/` are a copy of the ones that run writes to `logs/e2e/`:
+`make screenshots` runs it and refreshes the copy (run it, and commit the result, when an example or
+the look of a page changes).
 
 ## How it fits together
 

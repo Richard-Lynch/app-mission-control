@@ -63,6 +63,12 @@ ifeq ($(IN_DEVCONTAINER),1)
 e2e: web-build ## end-to-end: build and start the local run's image under a name and port of this checkout's own, send the example snapshots, check the views' API, the web app and the request guard; a killed run's container stops by itself
 	python3 local/e2e.py
 
+# docs/screenshots/ is the committed copy of the screenshots that run writes to logs/e2e/. This
+# is the one way it is brought in step: the run first, so the copy is of a run that passed.
+.PHONY: screenshots
+screenshots: e2e ## run the end-to-end test, then copy its screenshots (logs/e2e/) over docs/screenshots/, naming each file that changed: commit them
+	python3 local/screenshots.py
+
 # CI's required `make smoke` check (the python workflow, the template's) builds the production
 # image and probes it. The end-to-end test goes with it: the workflow files are the template's,
 # and this is the hook a project has into them.

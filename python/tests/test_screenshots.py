@@ -1,0 +1,65 @@
+"""`make screenshots` brings docs/screenshots/ in step with the run's (local/screenshots.py).
+
+The module is the local run's, outside the package, so it is loaded from its file.
+"""
+
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+SCREENSHOTS = Path(__file__).resolve().parents[2] / "local" / "screenshots.py"
+
+
+def load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("e2e_screenshots", SCREENSHOTS)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+screenshots = load()
+
+
+def test_the_copy_ends_up_holding_exactly_what_the_run_wrote(tmp_path: Path) -> None:
+    written, committed = tmp_path / "logs", tmp_path / "docs"
+    written.mkdir()
+    committed.mkdir()
+    (written / "overview-360-light.png").write_bytes(b"new")
+    (written / "overview-360-dark.png").write_bytes(b"same")
+    (written / "workstream-360-light.png").write_bytes(b"first")
+    (written / "notes.txt").write_bytes(b"not a screenshot")
+    (committed / "overview-360-light.png").write_bytes(b"old")
+    (committed / "overview-360-dark.png").write_bytes(b"same")
+    (committed / "sessions-360-light.png").write_bytes(b"of a view the run no longer shoots")
+    (committed / "README.md").write_bytes(b"kept")
+
+    assert screenshots.refresh(written, committed) == {
+        "overview-360-light.png": "updated",
+        "overview-360-dark.png": "unchanged",
+        "workstream-360-light.png": "added",
+        "sessions-360-light.png": "removed",
+    }
+    assert {path.name: path.read_bytes() for path in committed.iterdir()} == {
+        "overview-360-light.png": b"new",
+        "overview-360-dark.png": b"same",
+        "workstream-360-light.png": b"first",
+        "README.md": b"kept",
+    }
+    # In step now: a second copy changes nothing.
+    assert set(screenshots.refresh(written, committed).values()) == {"unchanged"}
+
+
+def test_with_no_screenshot_written_nothing_is_removed_and_the_error_names_the_run(
+    tmp_path: Path,
+) -> None:
+    committed = tmp_path / "docs"
+    committed.mkdir()
+    (committed / "overview-360-light.png").write_bytes(b"kept")
+    for written in (tmp_path / "never-made", tmp_path):
+        with pytest.raises(FileNotFoundError, match="make e2e"):
+            screenshots.refresh(written, committed)
+    assert (committed / "overview-360-light.png").read_bytes() == b"kept"

@@ -442,8 +442,12 @@ How the views hold up with a real backlog and in the edge cases:
   screen; on the examples' overview it also fails when a repo's name in the table is broken
   inside a word (W9). The image is pulled within a bound (180 s
   a try, two tries), and a pull that fails says it is the registry's, by name. The examples'
-  pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark);
-  `docs/screenshots/` is a copy of those files.
+  pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark).
+  `docs/screenshots/` is the committed copy of those files, and `make screenshots` is what
+  refreshes it: it runs the end-to-end test, copies that run's screenshots over the committed
+  ones and names each file that changed. It is run, and its result committed, when an example
+  or the look of those pages changes. No check compares the two: the pages show ages by the
+  clock of the app under test ("Collected 1 min ago"), so no two runs write the same bytes.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented

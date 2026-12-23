@@ -3,7 +3,7 @@ name: local
 purpose: The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py]
+contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py, screenshots.py]
 ---
 
 # local
@@ -19,6 +19,7 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
 | `browser.py`              | what the test drives its headless browser with: the DevTools protocol over a pipe, standard library only |
+| `screenshots.py`          | `make screenshots`: copies the test's screenshots from `logs/e2e/` over `docs/screenshots/` |
 
 - `make local-up` builds the web app (in the devcontainer), builds the image and starts it at
   `http://127.0.0.1:8642`; `make local-down` stops it and keeps the volume. The port is `LOCAL_PORT`
@@ -41,7 +42,14 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   and fails if anything reaches outside the screen, or if a repo's name in the table of the
   examples' overview is broken inside a word (design W9). The image's pull is bounded (180 s a try, two
   tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
-  `logs/e2e/`; `docs/screenshots/` is a copy of them.
+  `logs/e2e/` (only that run's: an earlier run's are removed first).
+- **`make screenshots` refreshes `docs/screenshots/`**: it runs `make e2e` and then copies that
+  run's screenshots over the committed ones, removes one the run no longer makes, and names each
+  file that changed. Run it and commit the result whenever an example (`contract/examples/`) or
+  the look of the overview or of a workstream changes. Nothing fails when it is forgotten: a
+  page says how long ago its data was collected ("Collected 1 min ago"), by the clock of the
+  app under test, so two runs of the same code write different bytes and a comparison in
+  `make check` or in CI would fail at random. The copy is therefore as old as its last commit.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

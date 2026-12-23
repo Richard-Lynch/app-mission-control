@@ -566,7 +566,7 @@ def check_narrow_screen() -> None:
     """The built web app, laid out by a real browser engine on a 360 px screen (design section 1).
 
     Two sets of invented data. The examples, as the views' screenshots (written to logs/e2e/, at
-    360 and 1280 px, light and dark: docs/screenshots/ is a copy of them). Then the examples with
+    360 and 1280 px, light and dark: `make screenshots` copies them to docs/screenshots/). Then the examples with
     a backlog added: an attention list of hundreds of rows with names that have no place to
     break, which is where a row that does not wrap would push the page sideways. The overview
     is measured with it, folded and open, and then every other view.
@@ -583,6 +583,8 @@ def check_narrow_screen() -> None:
     snapshots = examples_as_of_now()
     send(snapshots, "the example, as of now")
     SHOTS.mkdir(parents=True, exist_ok=True)
+    for stale in SHOTS.glob("*.png"):  # an earlier run's: only this run's are there afterwards
+        stale.unlink()
     try:
         pull([*COMPOSE, "pull", "--quiet", "browser"], ENVIRONMENT, BROWSER_REGISTRY)
     except BrowserError as error:
@@ -606,7 +608,7 @@ def check_narrow_screen() -> None:
                     browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
         check(
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
-            len(list(SHOTS.glob("*.png"))) >= 2 * 2 * len(views),
+            len(list(SHOTS.glob("*.png"))) == 2 * 2 * len(views),
         )
 
         add_backlog(snapshots)
