@@ -2,19 +2,24 @@
 
 A write goes to a temporary file in the same directory, is flushed to disk and then renamed over
 the previous one, so a reader or a crash sees the old snapshot or the new one, never a part of
-either. A file that is not a schema-1 snapshot of its source is an error, never "no snapshot".
+either; the directory is then flushed too, so the rename itself survives a crash. A write that a
+crash cut short leaves its temporary file behind: the next start removes it. A file that is not a
+schema-1 snapshot of its source is an error, never "no snapshot".
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from app_mission_control.modules.snapshots.domain.models import (
     SCHEMA,
+    SOURCES,
     SourceName,
     StoredSnapshot,
 )
@@ -22,12 +27,22 @@ from app_mission_control.modules.snapshots.ports.outbound import (
     StoreUnreadableError,
 )
 
+STALE_TEMPORARY_S = 60.0
+"""How old a temporary file is before a start removes it: a write takes far less, so anything
+older was left by a write that never finished, and anything newer may be a write in progress in
+another process over the same directory (a command beside the server)."""
+
 
 class JsonFileSnapshotStore:
-    """Implements ``SnapshotStore`` over files; the directory is created on the first write."""
+    """Implements ``SnapshotStore`` over files; the directory is created on the first write.
+
+    Building one is the store's start: it removes the temporary files earlier, unfinished writes
+    left in the directory.
+    """
 
     def __init__(self, directory: Path) -> None:
         self._directory = directory
+        self._remove_stale_temporaries()
 
     def path(self, source: SourceName) -> Path:
         """Where the snapshot of ``source`` is kept."""
@@ -51,7 +66,7 @@ class JsonFileSnapshotStore:
     def _save(self, stored: StoredSnapshot) -> None:
         self._directory.mkdir(parents=True, exist_ok=True)
         target = self.path(stored.snapshot.source)
-        descriptor, name = tempfile.mkstemp(dir=self._directory, prefix=f".{target.name}.")
+        descriptor, name = tempfile.mkstemp(dir=self._directory, prefix=_temporary_prefix(target))
         temporary = Path(name)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
@@ -62,6 +77,30 @@ class JsonFileSnapshotStore:
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
+        # The rename is an entry in the directory: until the directory is flushed, a crash can
+        # bring the previous snapshot back.
+        directory = os.open(self._directory, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def _remove_stale_temporaries(self) -> None:
+        """Remove the temporary files of writes that never finished; never a snapshot.
+
+        A directory that is not there, or a file that cannot be looked at or removed, is left:
+        the store says what it cannot read when it is asked to.
+        """
+        prefixes = tuple(_temporary_prefix(self.path(source)) for source in SOURCES)
+        oldest_kept = time.time() - STALE_TEMPORARY_S
+        with contextlib.suppress(OSError):
+            for path in self._directory.iterdir():
+                if not path.name.startswith(prefixes):
+                    continue
+                with contextlib.suppress(OSError):
+                    status = path.lstat()
+                    if status.st_mtime < oldest_kept:
+                        path.unlink()
 
     def _load(self, source: SourceName) -> StoredSnapshot | None:
         path = self.path(source)
@@ -90,6 +129,11 @@ class JsonFileSnapshotStore:
             msg = f"{path.name} holds a {stored.snapshot.source} snapshot"
             raise StoreUnreadableError(msg)
         return stored
+
+
+def _temporary_prefix(target: Path) -> str:
+    """How the temporary files of writes to ``target`` are named: hidden, and never a source's."""
+    return f".{target.name}."
 
 
 def _schema_of(document: object) -> object:

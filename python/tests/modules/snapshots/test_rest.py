@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app_mission_control.main import create_app
+from app_mission_control.module import Module
 from app_mission_control.modules.snapshots.adapters.json_store import (
     JsonFileSnapshotStore,
 )
@@ -25,6 +26,7 @@ from app_mission_control.modules.snapshots.module import (
     build_module,
 )
 from app_mission_control.settings import Settings
+from app_mission_control.validation import MAX_ERRORS
 from tests.conftest import FixedClock, Json, changed, example
 from tests.modules.snapshots.conftest import MAX_BODY_BYTES
 from tests.modules.snapshots.fakes import RecordingUseCases
@@ -297,3 +299,196 @@ def test_the_openapi_document_names_the_contract(client: TestClient) -> None:
     envelope = spec["components"]["schemas"]["GithubSnapshot"]
     assert "schema" in envelope["properties"]
     assert "schema_version" not in envelope["properties"]
+
+
+# --- a 422 says what is wrong, never what was sent
+
+
+MARK = "never-sent-back"
+
+
+def test_a_422_does_not_echo_a_large_invalid_body(seeded: TestClient, directory: Path) -> None:
+    """FastAPI's own 422 carries each refused value: this body would come back several times."""
+    filler = MARK * 150
+    body = changed(example("snapshot-github"), ("data", "issues", 0, "state"), filler)
+    body = changed(body, ("data", "issues", 1, filler), filler)  # a field's name is the sender's
+    body = changed(body, ("data", "pulls"), [filler] * 12)
+    body = changed(body, ("data", "repos"), [{"repo": filler}] * 8)
+    body = changed(body, ("collector",), {"host": [filler], "version": {filler: filler}})
+    sent = json.dumps(body)
+    assert MAX_BODY_BYTES // 2 < len(sent) < MAX_BODY_BYTES
+    r = seeded.put(GITHUB, content=sent, headers={"Content-Type": "application/json"})
+    assert r.status_code == 422
+    assert filler not in r.text
+    assert r.text.count(MARK) <= MAX_ERRORS * 6  # a cut field name at most, never a value
+    assert len(r.content) < 8 * 1024
+    answer = r.json()
+    assert set(answer) == {"detail", "error_count"}
+    assert answer["error_count"] > MAX_ERRORS == len(answer["detail"])
+    assert all(set(error) == {"type", "loc", "msg"} for error in answer["detail"])
+    assert json.loads((directory / "github.json").read_text())["snapshot"] == example(
+        "snapshot-github"
+    )
+
+
+def test_a_422_still_says_what_is_wrong_and_where(seeded: TestClient) -> None:
+    body = changed(example("snapshot-github"), ("data", "pulls", 0, "merge_state"), "MERGEABLE")
+    r = seeded.put(GITHUB, json=body)
+    assert r.status_code == 422
+    (error,) = r.json()["detail"]
+    assert error["type"] == "literal_error"
+    assert error["loc"] == ["body", "github", "data", "pulls", 0, "merge_state"]
+    assert error["msg"].startswith("Input should be 'clean'")
+    assert "MERGEABLE" not in r.text
+    assert r.json()["error_count"] == 1
+
+
+def test_a_422_does_not_echo_a_source_tag_or_a_body_that_is_not_json(seeded: TestClient) -> None:
+    tagged = seeded.put(GITHUB, json=changed(example("snapshot-github"), ("source",), MARK * 500))
+    assert (tagged.status_code, len(tagged.content) < 1024) == (422, True)
+    assert MARK * 20 not in tagged.text
+    broken = seeded.put(
+        GITHUB, content=b"{" + MARK.encode() * 500, headers={"Content-Type": "application/json"}
+    )
+    assert (broken.status_code, MARK in broken.text) == (422, False)
+
+
+def test_a_path_that_fails_validation_is_not_echoed_either(seeded: TestClient) -> None:
+    r = seeded.put(f"{SNAPSHOTS}/{MARK * 100}", json=example("snapshot-github"))
+    assert (r.status_code, MARK in r.text) == (422, False)
+
+
+# --- ingest bounds what the read side would otherwise have to survive
+
+
+@pytest.fixture
+def roomy(module: Module) -> Iterator[TestClient]:
+    """The app with the default size cap: a chain of a hundred items is tens of kilobytes."""
+    with TestClient(create_app(Settings(), modules=(module,))) as test_client:
+        yield test_client
+
+
+def first_of(name: str, items: str) -> Json:
+    """The first of the ``items`` in the example ``name``'s data."""
+    data = example(name)["data"]
+    assert isinstance(data, dict)
+    listed = data[items]
+    assert isinstance(listed, list)
+    first = listed[0]
+    assert isinstance(first, dict)
+    return first
+
+
+def issue_chain(length: int, top_parent: str | None = None, *, flat: bool = False) -> Json:
+    """A GitHub snapshot of ``length`` issues, each the parent of the next.
+
+    ``flat`` makes every issue but the first a child of the first instead.
+    """
+    first = first_of("snapshot-github", "issues")
+    issues = [
+        {
+            **first,
+            "ref": f"acme/rocket#{n}",
+            "parent": f"acme/rocket#{1 if flat else n - 1}" if n > 1 else top_parent,
+            "blocked_by": [],
+        }
+        for n in range(1, length + 1)
+    ]
+    body = changed(example("snapshot-github"), ("data", "issues"), issues)
+    return changed(body, ("data", "pulls"), [])
+
+
+def session_chain(length: int, top_parent: str | None = None) -> Json:
+    """A sessions snapshot of ``length`` sessions, each started by the one before."""
+    first = first_of("snapshot-sessions", "sessions")
+    sessions = [
+        {**first, "session_id": f"s{n}", "parent_session_id": f"s{n - 1}" if n > 1 else top_parent}
+        for n in range(1, length + 1)
+    ]
+    return changed(example("snapshot-sessions"), ("data", "sessions"), sessions)
+
+
+def refused(client: TestClient, url: str, body: Json, detail: str) -> None:
+    r = client.put(url, json=body)
+    assert (r.status_code, r.json()) == (422, {"detail": detail})
+    assert states(client) == {"github": "absent", "sessions": "absent"}  # nothing was stored
+
+
+NUMBER = "a ref's number is longer than 10 digits"
+ISSUES = "an issue's parent chain is deeper than 100, or loops"
+SESSION_CHAIN = "a session's parent chain is deeper than 100, or loops"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("data", "issues", 0, "ref"),
+        ("data", "issues", 0, "parent"),
+        ("data", "issues", 0, "blocked_by"),
+        ("data", "pulls", 0, "ref"),
+        ("data", "pulls", 0, "closes"),
+    ],
+)
+@pytest.mark.parametrize("digits", [11, 5000])
+def test_a_ref_number_over_ten_digits_is_a_422_wherever_the_ref_is(
+    client: TestClient, path: tuple[str | int, ...], digits: int
+) -> None:
+    ref = f"acme/rocket#{'9' * digits}"
+    value = [ref] if path[-1] in {"blocked_by", "closes"} else ref
+    refused(client, GITHUB, changed(example("snapshot-github"), path, value), NUMBER)
+
+
+def test_a_session_attached_to_a_ref_number_over_ten_digits_is_a_422(client: TestClient) -> None:
+    path = ("data", "sessions", 0, "attached_to")
+    body = changed(example("snapshot-sessions"), path, f"acme/rocket#{'9' * 11}")
+    refused(client, SESSIONS, body, NUMBER)
+
+
+def test_a_ref_number_of_ten_digits_is_stored(client: TestClient) -> None:
+    ref = f"acme/rocket#{'9' * 10}"
+    body = changed(example("snapshot-github"), ("data", "issues", 0, "blocked_by"), [ref])
+    assert client.put(GITHUB, json=body).status_code == 200
+    attached = changed(example("snapshot-sessions"), ("data", "sessions", 0, "attached_to"), ref)
+    assert client.put(SESSIONS, json=attached).status_code == 200
+
+
+def test_an_issue_with_a_hundred_ancestors_is_stored_and_one_more_is_a_422(
+    roomy: TestClient,
+) -> None:
+    refused(roomy, GITHUB, issue_chain(102), ISSUES)
+    r = roomy.put(GITHUB, json=issue_chain(101))
+    assert (r.status_code, r.json()["counts"]["issues"]) == (200, 101)
+
+
+def test_a_session_with_a_hundred_ancestors_is_stored_and_one_more_is_a_422(
+    roomy: TestClient,
+) -> None:
+    refused(roomy, SESSIONS, session_chain(102), SESSION_CHAIN)
+    r = roomy.put(SESSIONS, json=session_chain(101))
+    assert (r.status_code, r.json()["counts"]["sessions"]) == (200, 101)
+
+
+def test_a_far_deeper_chain_is_a_422_not_a_crash(roomy: TestClient) -> None:
+    refused(roomy, GITHUB, issue_chain(5000), ISSUES)
+    refused(roomy, SESSIONS, session_chain(5000), SESSION_CHAIN)
+
+
+def test_a_parent_chain_that_loops_is_a_422(client: TestClient) -> None:
+    """A loop has no depth: the first issue's parent is the last, and a session is its own."""
+    refused(client, GITHUB, issue_chain(3, top_parent="acme/rocket#3"), ISSUES)
+    refused(client, GITHUB, issue_chain(1, top_parent="acme/rocket#1"), ISSUES)
+    refused(client, SESSIONS, session_chain(2, top_parent="s2"), SESSION_CHAIN)
+    refused(client, SESSIONS, session_chain(1, top_parent="s1"), SESSION_CHAIN)
+
+
+def test_a_parent_outside_the_snapshot_ends_a_chain(roomy: TestClient) -> None:
+    """Depth counts ancestors in the snapshot: a parent that is not in it is not followed."""
+    assert (
+        roomy.put(GITHUB, json=issue_chain(101, top_parent="acme/elsewhere#7")).status_code == 200
+    )
+    assert roomy.put(SESSIONS, json=session_chain(101, top_parent="gone")).status_code == 200
+
+
+def test_many_shallow_chains_are_stored(roomy: TestClient) -> None:
+    """Width is not depth: every issue but the first is a child of the first."""
+    assert roomy.put(GITHUB, json=issue_chain(300, flat=True)).status_code == 200

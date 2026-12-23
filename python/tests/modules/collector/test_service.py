@@ -4,17 +4,22 @@ Every source here is a fake: what a real source does is tested in its own file
 (``test_github.py``, ``test_sessions.py``), which that source's stream owns.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from structlog.testing import capture_logs
 
+from app_mission_control.modules.collector.adapters.sessions import (
+    build_source as build_sessions_source,
+)
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
 from app_mission_control.modules.collector.domain.models import (
     Collection,
+    CommandResult,
 )
 from app_mission_control.modules.collector.ports.outbound import (
     AppUnreachableError,
@@ -121,6 +126,86 @@ async def test_a_source_that_fails_does_not_stop_the_others(
             "log_level": "error",
         },
         {"event": "snapshot_sent", "source": "sessions", "complete": True, "log_level": "info"},
+    ]
+
+
+class BrokenRunner:
+    """A ``CommandRunner`` that raises what no runner should: not the module's ``CommandError``."""
+
+    def __init__(self) -> None:
+        self.commands: list[tuple[str, ...]] = []
+
+    async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+        del timeout_s
+        self.commands.append(tuple(argv))
+        msg = "/home/tester/work/rocket: embedded null byte"
+        raise ValueError(msg)
+
+
+@pytest.mark.anyio
+async def test_a_source_whose_command_runner_raises_is_reported_and_the_next_still_runs(
+    loader: StaticLoader, sender: RecordingSender, github: FakeSource
+) -> None:
+    """The real sessions source over a runner that fails outside the module's own errors."""
+    runner = BrokenRunner()
+    broken = build_sessions_source(clock=FixedClock(), runner=runner)
+    service = CollectorService(
+        loader=loader,
+        sources=(broken, github),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    with capture_logs() as logs:
+        report = await service.run()
+    assert runner.commands  # the source did reach its command
+    assert outcomes(report) == [
+        ("sessions", "failed", "unexpected error: ValueError"),
+        ("github", "sent", None),
+    ]
+    assert not report.ok
+    assert [snapshot.source for _, snapshot in sender.sent] == ["github"]
+    crashed, stored = logs
+    assert (crashed["event"], crashed["source"], crashed["log_level"]) == (
+        "collection_crashed",
+        "sessions",
+        "error",
+    )
+    assert crashed["exc_info"] is True  # the traceback is logged on the host
+    assert stored["event"] == "snapshot_sent"
+    # the error's own text can hold anything: the report carries its type alone
+    assert "/home/tester" not in report.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), KeyError("data"), OSError(5, "I/O")])
+async def test_a_source_that_raises_anything_does_not_stop_the_others(
+    service: CollectorService, sender: RecordingSender, github: FakeSource, failure: Exception
+) -> None:
+    github.result = failure
+    report = await service.run()
+    assert outcomes(report) == [
+        ("github", "failed", f"unexpected error: {type(failure).__name__}"),
+        ("sessions", "sent", None),
+    ]
+    assert [snapshot.source for _, snapshot in sender.sent] == ["sessions"]
+
+
+@pytest.mark.anyio
+async def test_a_sender_that_raises_anything_does_not_stop_the_others(
+    loader: StaticLoader, github: FakeSource, sessions: FakeSource
+) -> None:
+    service = CollectorService(
+        loader=loader,
+        sources=(github, sessions),
+        sender=RecordingSender(RuntimeError("boom")),
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    report = await service.run()
+    assert outcomes(report) == [
+        ("github", "failed", "unexpected error: RuntimeError"),
+        ("sessions", "failed", "unexpected error: RuntimeError"),
     ]
 
 
