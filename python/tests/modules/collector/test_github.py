@@ -303,6 +303,25 @@ async def test_checks_are_failing_only_for_a_failure_a_timeout_or_a_failed_start
 
 
 @pytest.mark.anyio
+async def test_a_pull_carries_the_repo_its_head_branch_is_in() -> None:
+    """Its own repo, a fork, or null when GitHub names none (the fork was deleted): G5."""
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(
+            pull_node("acme/rocket#5"),
+            pull_node("acme/rocket#6", head_repo="zed-example/rocket"),
+            pull_node("acme/rocket#7", head_repo=None),
+        )
+    }
+    data, collection, _ = await collected(answers)
+    assert collection.complete is True
+    assert [(pull.ref, pull.head_repo) for pull in data.pulls] == [
+        ("acme/rocket#5", "acme/rocket"),
+        ("acme/rocket#6", "zed-example/rocket"),
+        ("acme/rocket#7", None),
+    ]
+
+
+@pytest.mark.anyio
 async def test_a_pull_carries_review_merge_state_closing_issues_and_a_ghost_author() -> None:
     answers = one_repo() | {
         "OpenPulls acme/rocket": pulls(

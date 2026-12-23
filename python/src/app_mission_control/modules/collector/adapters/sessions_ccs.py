@@ -20,6 +20,7 @@ from pydantic import (
     JsonValue,
     TypeAdapter,
     ValidationError,
+    field_validator,
 )
 
 from app_mission_control.modules.snapshots.ports.models import (
@@ -45,6 +46,8 @@ STATES: dict[str, SessionState] = {
     "dead": "dead",
 }
 """The tool's STATE column as the contract's. Its ``unknown`` is not here: it is never guessed."""
+UNKNOWN_STATE = "unknown"
+"""The tool's word for a session it has no evidence about: such a row is set aside (D16)."""
 WAITING = "waiting"
 OK_STATUSES = frozenset({"ok", "not present"})
 """A source's status that is not a failed read (``not present``: there was nothing to read)."""
@@ -64,8 +67,10 @@ SOURCE_LABELS = frozenset(
     }
 )
 """The tool's own names for its sources (ccs 0.40.0): the only ones a message may repeat."""
-_SAFE_ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-"""An account name that cannot be a path or a sentence: what a source key may contribute."""
+SAFE_ACCOUNT_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+_SAFE_ACCOUNT = re.compile(SAFE_ACCOUNT_PATTERN)
+"""An account name that cannot be a path or a sentence: the only kind that is ever sent, whether a
+session row or a source key gives it."""
 
 
 def _utc_second(moment: datetime) -> datetime:
@@ -101,7 +106,13 @@ class CcsSession(_Tool):
     session_id: Annotated[str, Field(min_length=1)]
     id: str | None = None
     name: str | None = None
-    account: str | None = Field(default=None, description="Absent when the host has one account.")
+    account: Annotated[str, Field(pattern=rf"^{SAFE_ACCOUNT_PATTERN}$")] | None = Field(
+        default=None,
+        description=(
+            "Absent, null or empty when the host has one account. Anything but a plain short "
+            "name (a path, a sentence, a token) makes the row unreadable: it is never sent."
+        ),
+    )
     kind: Literal["background", "interactive", "transcript", "record"]
     state: Literal["busy", "idle", "waiting", "shell", "starting", "stopped", "failed", "dead"]
     backend: Literal["bg", "tmux", "ext"] | None = None
@@ -113,6 +124,11 @@ class CcsSession(_Tool):
     last_user_at: Moment | None = None
     updated_at: Moment | None = None
     crew: CcsCrew | None = None
+
+    @field_validator("account", mode="before")
+    @classmethod
+    def _no_account_when_empty(cls, value: object) -> object:
+        return None if value == "" else value
 
     @property
     def contract_state(self) -> SessionState:
@@ -172,6 +188,11 @@ def parse_session(row: JsonValue) -> CcsSession | None:
         return CcsSession.model_validate(row)
     except ValidationError:
         return None
+
+
+def state_is_unknown(row: JsonValue) -> bool:
+    """Whether the tool says it does not know this session's state (its ``unknown``)."""
+    return isinstance(row, dict) and row.get("state") == UNKNOWN_STATE
 
 
 def row_account(row: JsonValue) -> str | None:

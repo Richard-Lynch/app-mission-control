@@ -48,6 +48,7 @@ from app_mission_control.modules.workstreams.domain.order import (
 )
 from app_mission_control.modules.workstreams.domain.sessions import (
     attach,
+    head_branch,
     place_sessions,
     sessions_by_branch,
     teams,
@@ -182,11 +183,17 @@ def _place_pulls(
                     (index.workstream_of[ref] for ref in pull.closes if ref in index.workstream_of),
                     None,
                 ),
-                "sessions": on_branch.get((repo_of(pull.ref), pull.head_ref), []),
+                "sessions": _on_head_branch(pull, on_branch),
             }
         )
         for pull in sorted(unique.values(), key=lambda pull: ref_key(pull.ref))
     ]
+
+
+def _on_head_branch(pull: GithubPull, on_branch: Mapping[tuple[str, str], list[str]]) -> list[str]:
+    """The sessions on the PR's head branch in its head repo (G5); none when that is not known."""
+    branch = head_branch(pull)
+    return [] if branch is None else on_branch.get(branch, [])
 
 
 def _closing(pulls: Sequence[Pull]) -> dict[str, list[Pull]]:

@@ -66,6 +66,7 @@ so every view is designed mobile-first and works at 360 px wide.
 | D13 | The local run is its own Compose project with a stable, configurable loopback port; the template's "never hardcode a host port" rule is about the devcontainer's dev servers and still holds there | The collector and a bookmark need one address |
 | D14 | The GitHub collector lists repos with their open counts first, then details only repos with open items or activity inside the 14-day window, sequentially; it records the remaining rate limit and skips a cycle (sending nothing) below 1,000 points | The token's budget is shared with every agent's `gh`; an owner-wide nested query exceeds GitHub's node limit |
 | D15 | The GitHub collector reads an item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) one page each with the item, and asks again, for that list of that item alone, only when it is longer than the page; it reads the list again from its start. A failed `gh` command is named in fixed words, never by its stderr, and one that fails on an HTTP 5xx is run once more, at once | A PR with more than 100 checks would otherwise make every cycle partial, or show a wrong `checks.state`; a normal cycle, where nothing overflows, costs no more points. Reading from the start keeps one list against one count. stderr can hold a host path, and the app stores and shows `errors` |
+| D16 | A session the sessions tool lists in its state `unknown` is not sent and does not make the snapshot partial: the collector sets it aside and counts it in its own log on the host. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is the tool saying it has no evidence, not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is |
 
 ## 4. Snapshot contract (schema 1)
 
@@ -89,7 +90,7 @@ A 422 says what is wrong and where, never what was sent: `{ "detail": [{ "type",
 "error_count" }` with the first 20 errors, each message and each step of a location cut to a fixed
 length, and no value from the request.
 A stored snapshot is answered with `{ "source", "received_at", "counts" }`. Every field is required
-and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
+(but a PR's `head_repo`, section 4.1) and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
 Timestamps are RFC 3339 in UTC to the second (`2026-01-01T12:00:00Z`); the collector converts
 whatever its tools emit. Each entry in `errors` is `{ "target": "…", "message": "…" }`: what failed
 (the repo or the account) and why. References are strings: a repo is `owner/name`, an issue or PR
@@ -126,7 +127,8 @@ most).
                "sub_issues_total": 0, "sub_issues_completed": 0, "blocked_by": ["o/r#11"],
                "created_at": "…", "updated_at": "…", "closed_at": null }],
   "pulls": [{ "ref": "o/r#15", "title": "…", "state": "open", "draft": false, "url": "…",
-              "head_ref": "feat/x", "base_ref": "main", "author": "…", "closes": ["o/r#12"],
+              "head_ref": "feat/x", "head_repo": "o/r", "base_ref": "main", "author": "…",
+              "closes": ["o/r#12"],
               "review_decision": "approved", "checks": { "state": "passing", "failing": [] },
               "merge_state": "clean", "created_at": "…", "updated_at": "…", "merged_at": null }]
 }
@@ -142,7 +144,11 @@ GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unsta
 `draft` or `unknown`; it is what says a PR can merge now, whatever the review rules are.
 `blocked_by` lists refs; a blocker outside the snapshot counts as open. A PR's `author` is a login
 and never empty: when GitHub reports no author (the account was deleted), the collector sends the
-placeholder `ghost`, the name GitHub itself shows for it. The models hold a snapshot to what one
+placeholder `ghost`, the name GitHub itself shows for it. A PR's `head_repo` is the repo its head
+branch is in: the PR's own repo, or a fork (`someone/r`). It is null when GitHub names none (the
+fork was deleted), and it is the one field a snapshot may leave out, which reads as null, so that a
+snapshot stored before the field existed is still readable; a PR with a null `head_repo` takes no
+session by its branch (G5). The models hold a snapshot to what one
 field says of another, and reject it otherwise: `closed_at` is set exactly when an issue is `closed`,
 `merged_at` exactly when a PR is `merged`, and `checks.failing` is non-empty exactly when
 `checks.state` is `failing`. A value that is absent is null, never an empty string: a label, an
@@ -166,7 +172,8 @@ PRs: every open one, and those merged or closed in the last 14 days.
 
 | Field               | Values and rules                                                                                   |
 | ------------------- | -------------------------------------------------------------------------------------------------- |
-| `state`             | `busy`, `idle`, `stopped`, `failed`, `dead`. Live means `busy` or `idle`                           |
+| `state`             | `busy`, `idle`, `stopped`, `failed`, `dead`. Live means `busy` or `idle`. A session whose state the tool does not know is not sent (D16) |
+| `account`           | a plain short name: a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`. The collector treats a row whose account is anything else (a path, a sentence, a token) as unreadable and sends neither the row nor the name; a host with one unnamed account sends `default` |
 | `kind`              | `background`, `interactive`, `transcript`, `record`; all are sent                                  |
 | `backend`           | `bg`, `tmux`, `ext` or null                                                                        |
 | `name`              | may be null (unnamed sessions)                                                                     |
@@ -208,7 +215,7 @@ A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 
 | `counts`    | `workstreams`, `open_issues`, `open_pulls`, `live_sessions`, `attention_act`, `attention_watch`          |
 | `unattached`| per repo: `repo` (or null), `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); rows with all zeros are omitted. Rows are by `repo`; the row with `repo` null comes last (G8) |
 | IssueNode   | `ref`, `title`, `state`, `state_reason`, `url`, `labels[]`, `milestone` {`repo`, `number`, `title`} or null, `blocked_by[]` {`ref`, `open`}, `pulls[]` (refs), `sessions[]` (session ids), `children[]` (IssueNode, in issue-number order) |
-| Pull        | the section 4.1 fields, plus `workstream` (id or null) and `sessions[]` (ids of sessions on its head branch) |
+| Pull        | the section 4.1 fields, plus `workstream` (id or null) and `sessions[]` (ids of sessions on its head branch, in its `head_repo`: G5) |
 | Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user; `started_at` when both are null), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `lineage` or null) |
 | SessionNode | Session plus `children[]` (SessionNode, by `started_at`)                                                 |
 | Milestone   | the section 4.1 fields, plus `workstreams[]` (ids with an issue in it)                                   |
@@ -227,7 +234,7 @@ Where the rules above allow two readings, this is the one that holds:
 | G2  | The blocked set      | `blocked` counts every open issue anywhere in the tree below the epic with at least one open blocker, whether or not it has children. A blocker is open when it is an open issue in the snapshot, or is not in the snapshot at all (section 4.1); a closed one in the snapshot is not. No issue is both ready and blocked |
 | G3  | An open PR           | An issue "has an open PR" when a PR whose `state` is `open`, draft or not, lists it in `closes`. `open_pulls` counts open PRs, drafts included; `failing_pulls` counts open PRs, drafts included, whose `checks.state` is `failing`. Only the attention rules R3 and R4 leave drafts out |
 | G4  | Ordering ties        | Every ordering ends in a unique key, so the same data always answers in the same order: attention by severity, `title`, then `ref`; workstreams by `last_activity_at` then `id`; pulls and milestones by repo then number; sessions, `teams` roots and a SessionNode's `children` by `started_at` then `session_id`. Strings compare by code point, with no locale and no case folding; a number in a ref compares as a number |
-| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the repo and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its repo and `head_ref`, attached to it or not |
+| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the `head_repo` and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. The repo compared is the one the head branch is in, not the PR's own: a session in a repo on `main` is not on the head branch of a fork's PR from the fork's `main`, and a session in the fork is. A PR whose `head_repo` is null matches no session. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its `head_repo` and `head_ref`, attached to it or not |
 | G6  | Which PRs are listed | A5 lists every PR in the GitHub snapshot, whatever its state (the snapshot already holds only the open ones and those merged or closed in the last 14 days). A2's `pulls[]` are those of them that belong to the workstream, whatever their state |
 | G7  | The orphan rule      | R8 fires for an open issue that is in no workstream: it is not a workstream's epic and not in any workstream's tree. That includes an open issue under a closed root, and one whose parent is not in the snapshot |
 | G8  | Unattached, no repo  | A live session in no workstream whose `repo` is null is counted in one `unattached` row whose `repo` is null, with `open_issues` and `open_pulls` 0. That row comes last, after the rows by `repo` |

@@ -226,7 +226,9 @@ class Pull(GithubPull):
     workstream: WorkstreamId | None = Field(
         description="The workstream of the first issue it closes that is in one."
     )
-    sessions: list[SessionId] = Field(description="Sessions on its head branch.")
+    sessions: list[SessionId] = Field(
+        description="Sessions on its head branch, in its head repo (G5)."
+    )
 
 
 class Session(SessionFields):

@@ -73,6 +73,7 @@ def pull(ref: str, **fields: object) -> GithubPull:
             "draft": False,
             "url": f"https://github.com/{ref.replace('#', '/pull/')}",
             "head_ref": f"feat/{number(ref)}",
+            "head_repo": ref.partition("#")[0],
             "base_ref": "main",
             "author": "ada-example",
             "closes": [],
