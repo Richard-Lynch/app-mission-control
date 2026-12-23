@@ -20,12 +20,19 @@
 [github]
 # Seconds between GitHub collections under `make collect-watch`. 900 is the default: a cycle over
 # a busy owner costs a few hundred rate-limit points and minutes, and the hourly budget is shared
-# with everything else that uses `gh` on this host, so this is the slow clock.
+# with everything else that uses `gh` on this host, so this is the slow clock. The watch waits
+# this long after a cycle ends, so a cycle starts every interval_s plus the cycle's own seconds.
+# A cycle whose cost at that period comes to more in an hour than GitHub's 5,000 points less the
+# floor below is logged as `github_interval_over_budget`: raise this then.
 # It is paired with the app's GitHub stale limit (APP_MISSION_CONTROL_WORKSTREAMS_GITHUB_STALE_AFTER_S,
 # 1800 by default: twice this). Raise one and raise the other, or the app shows a healthy source
 # as stale between two snapshots. One missed cycle does show as stale: that is meant.
 interval_s = 900
 # Every repo of these owners is scanned...
+# Widening this is what costs: a whole personal owner of 176 repos was measured at about 390
+# points and four and a half minutes a cycle (the README has the budget). Try a wider list first,
+# in a copy of this file: `make collect ARGS="--dry-run --source github --config <copy>"` collects,
+# sends nothing and prints the counts, the cost and what was refused.
 owners = ["acme"]
 # ...and these repos besides.
 repos = ["initech/tps-reports"]

@@ -79,6 +79,15 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
                 help="Repeat: each source every interval_s seconds of its own config section."
             ),
         ] = False,
+        dry_run: Annotated[
+            bool,
+            typer.Option(
+                "--dry-run",
+                help="Collect and build each snapshot, send nothing, and print what each would "
+                "hold in numbers: counts, queries, rate-limit cost and what is left, duration, "
+                "size, and what was refused and why. For trying a wider config first.",
+            ),
+        ] = False,
     ) -> None:
         """Collect one snapshot per source and send each to the app; print what happened (JSON).
 
@@ -90,9 +99,20 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         SIGTERM and SIGHUP cancel the run, watch or not, as an interrupt does: the host command
         under way is killed, and the exit code is 128 plus the signal's number. A second
         signal ends a stop that is still cleaning up.
+
+        With --dry-run nothing is sent, to the app or anywhere else: the report says what each
+        snapshot would hold, in numbers, what collecting it cost and what was refused, and
+        names no item's text. It cannot be combined with --watch.
         """
         chosen = list(dict.fromkeys(source)) if source else None
+        if dry_run and watch:
+            typer.echo("--dry-run collects once: it cannot be combined with --watch", err=True)
+            raise typer.Exit(2)
         try:
+            if dry_run:
+                trial = run_command(stoppable(use_cases.dry_run(config, chosen)))
+                typer.echo(trial.model_dump_json())
+                raise typer.Exit(0 if trial.ok else 1)
             if watch:
                 run_command(stoppable(_watch(use_cases, sleep, config, chosen or SOURCES)))
                 return

@@ -55,12 +55,34 @@ class CommandResult(Model):
     stderr: str
 
 
+class Usage(Model):
+    """What one cycle spent of a budget its source shares with others (GitHub's rate limit)."""
+
+    queries: int = Field(description="How many queries the cycle sent.")
+    rate_limit_cost: int = Field(description="The rate-limit points those queries cost.")
+    rate_limit_remaining: int = Field(
+        description="The points left: the lowest number any answer of the cycle gave."
+    )
+    rate_limit_limit: int = Field(description="The points an hour the sign-in is allowed.")
+    rate_limit_per_hour: int = Field(
+        description=(
+            "What cycles of this cost and duration spend in an hour under --watch, which "
+            "waits interval_s after each cycle ends: cost * 3600 // (interval_s + the "
+            "cycle's seconds). To hold against rate_limit_limit less the floor."
+        )
+    )
+
+
 class Collection(Model):
     """What one source gathered in one cycle: the snapshot's ``data``, and how whole it is."""
 
     data: GithubData | SessionsData
     complete: bool
     errors: tuple[SnapshotError, ...] = ()
+    usage: Usage | None = Field(
+        default=None,
+        description="What the cycle spent, for a source that spends a shared budget; else None.",
+    )
 
 
 class SourceResult(Model):
@@ -80,6 +102,42 @@ class RunReport(Model):
     """What one collection cycle did, per source."""
 
     results: tuple[SourceResult, ...]
+
+    @property
+    def ok(self) -> bool:
+        """Whether no source failed."""
+        return all(result.outcome != "failed" for result in self.results)
+
+
+class SourceTrial(Model):
+    """What one source would have sent in a dry run: numbers and fixed words, no item text."""
+
+    source: SourceName
+    outcome: Literal["collected", "skipped", "failed"] = Field(
+        description=(
+            "collected: a snapshot was built and held to the contract; nothing was sent. "
+            "skipped: the source would send nothing this cycle (D14). failed: nothing could be "
+            "collected; detail says why."
+        )
+    )
+    detail: str | None
+    complete: bool | None = Field(description="Whether the snapshot would be sent as complete.")
+    counts: dict[str, int] = Field(description="Items per list of the snapshot's data.")
+    errors: tuple[SnapshotError, ...] = Field(
+        description="What could not be read or was refused, and why: the snapshot's own errors."
+    )
+    usage: Usage | None
+    snapshot_bytes: int | None = Field(
+        description="The size of the snapshot as it would be sent (the app's cap is 20 MB)."
+    )
+    duration_s: float = Field(description="How long the collection took.")
+
+
+class DryRunReport(Model):
+    """What a dry run found, per source: nothing was sent anywhere."""
+
+    dry_run: Literal[True] = True
+    results: tuple[SourceTrial, ...]
 
     @property
     def ok(self) -> bool:

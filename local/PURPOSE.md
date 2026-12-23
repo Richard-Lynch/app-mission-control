@@ -40,7 +40,10 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   own file does not name it) on a 360 px screen, with the examples and with an invented backlog
   of hundreds of attention rows whose names have nowhere to break (every view with the backlog),
   and fails if anything reaches outside the screen, or if a repo's name in the table of the
-  examples' overview is broken inside a word (design W9). The image's pull is bounded (180 s a try, two
+  examples' overview is broken inside a word (design W9). Then it lays a whole owner's worth
+  of invented data over that (`add_wide` in `e2e.py`: about 2,000 issues, 1,100 pull requests,
+  120 sessions, 50 milestones and 50 workstreams over 70 repos, the size the collector was
+  measured at, design D19) and holds every view to it at 360 and 1280 px. The image's pull is bounded (180 s a try, two
   tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
   `logs/e2e/` (only that run's: an earlier run's are removed first).
 - The times in the screenshots are fixed for the shot. A page is measured as the app serves it;

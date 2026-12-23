@@ -5,7 +5,7 @@ Every source here is a fake: what a real source does is tested in its own file
 """
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from app_mission_control.modules.collector.application.service import (
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CommandResult,
+    Usage,
 )
 from app_mission_control.modules.collector.ports.outbound import (
     AppUnreachableError,
@@ -267,3 +268,184 @@ async def test_without_a_config_nothing_is_collected(
     with pytest.raises(ConfigError, match="not found"):
         await service.run()
     assert (github.configs, sender.sent) == ([], [])
+
+
+# --- a dry run: everything but the send
+
+
+class SteppingClock:
+    """A ``Clock`` that is ``step`` later each time it is asked."""
+
+    def __init__(self, step: timedelta) -> None:
+        self.at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+        self.step = step
+
+    def now(self) -> datetime:
+        self.at += self.step
+        return self.at
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_sends_nothing_and_says_what_each_snapshot_would_hold(
+    loader: StaticLoader, sender: RecordingSender, sessions: FakeSource
+) -> None:
+    errors = (SnapshotError(target="acme/rocket", message="open PRs: not found"),)
+    usage = Usage(
+        queries=13,
+        rate_limit_cost=28,
+        rate_limit_remaining=4732,
+        rate_limit_limit=5000,
+        rate_limit_per_hour=112,
+    )
+    github = FakeSource(
+        "github", Collection(data=github_data(), complete=False, errors=errors, usage=usage)
+    )
+    service = CollectorService(
+        loader=loader,
+        sources=(github, sessions),
+        sender=sender,
+        clock=SteppingClock(timedelta(seconds=2)),
+        collector=COLLECTOR,
+    )
+    with capture_logs() as logs:
+        report = await service.dry_run(Path("x.toml"))
+    assert sender.sent == []
+    assert (loader.paths, github.configs) == ([Path("x.toml")], [CONFIG])
+    assert report.ok
+    first, second = report.model_dump(mode="json")["results"]
+    data = github_data()
+    assert first == {
+        "source": "github",
+        "outcome": "collected",
+        "detail": None,
+        "complete": False,
+        "counts": {
+            "repos": len(data.repos),
+            "milestones": len(data.milestones),
+            "issues": len(data.issues),
+            "pulls": len(data.pulls),
+        },
+        "errors": [{"target": "acme/rocket", "message": "open PRs: not found"}],
+        "usage": {
+            "queries": 13,
+            "rate_limit_cost": 28,
+            "rate_limit_remaining": 4732,
+            "rate_limit_limit": 5000,
+            "rate_limit_per_hour": 112,
+        },
+        "snapshot_bytes": first["snapshot_bytes"],
+        # started, then the envelope's stamp, then ended: two steps of the clock apart
+        "duration_s": 4.0,
+    }
+    assert (second["source"], second["complete"], second["usage"]) == ("sessions", True, None)
+    held = sessions_data()
+    assert second["counts"] == {
+        "accounts": len(held.accounts),
+        "sessions": len(held.sessions),
+    }
+    assert [(entry["event"], entry["dry_run"]) for entry in logs] == [
+        ("snapshot_not_sent", True),
+        ("snapshot_not_sent", True),
+    ]
+
+
+def strings(document: object) -> list[str]:
+    """Every string value in a JSON document, at any depth; its keys are not among them."""
+    if isinstance(document, str):
+        return [document]
+    if isinstance(document, dict):
+        return [said for value in document.values() for said in strings(value)]
+    if isinstance(document, list):
+        return [said for value in document for said in strings(value)]
+    return []
+
+
+@pytest.mark.anyio
+async def test_a_dry_runs_report_holds_no_text_of_an_item(
+    service: CollectorService, github: FakeSource
+) -> None:
+    """Numbers, and the snapshot's own errors: no title, name, branch or login."""
+    report = strings((await service.dry_run()).model_dump(mode="json"))
+    snapshot = github_data()
+    sessions = sessions_data().sessions
+    texts: set[str | None] = set()
+    for issue in snapshot.issues:
+        texts |= {issue.title, *issue.assignees, *issue.labels}
+    for pull in snapshot.pulls:
+        texts |= {pull.title, pull.head_ref, pull.author}
+    for session in sessions:
+        texts |= {session.session_id, session.name, session.branch, session.repo_dir}
+    held = sorted(text for text in texts if text is not None)
+    # the fixtures do hold each kind: titles, logins, labels, names and branches
+    assert any(issue.assignees for issue in snapshot.issues)
+    assert any(session.name for session in sessions)
+    assert any(session.branch for session in sessions)
+    # in no string of the report, as a whole or as a part (a key such as "remaining" aside)
+    assert [text for text in held if any(text in said for said in report)] == []
+    assert github.configs == [CONFIG]
+
+
+@pytest.mark.anyio
+async def test_a_dry_runs_size_is_that_of_the_snapshot_as_it_would_be_sent(
+    loader: StaticLoader, github: FakeSource
+) -> None:
+    sender = RecordingSender()
+    service = CollectorService(
+        loader=loader, sources=(github,), sender=sender, clock=FixedClock(), collector=COLLECTOR
+    )
+    (trial,) = (await service.dry_run()).results
+    await service.run()
+    ((_, snapshot),) = sender.sent
+    assert trial.snapshot_bytes == len(snapshot.model_dump_json().encode())
+    assert trial.duration_s == 0
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_reports_a_skipped_and_a_failed_source_and_goes_on(
+    service: CollectorService, sender: RecordingSender, github: FakeSource, sessions: FakeSource
+) -> None:
+    github.result = None  # D14: below the floor
+    sessions.result = SourceError("ccs cannot be run")
+    report = await service.dry_run()
+    assert [(r.source, r.outcome, r.detail) for r in report.results] == [
+        (
+            "github",
+            "skipped",
+            (
+                "the source sends nothing this cycle "
+                "(github: the rate limit is below rate_limit_floor)"
+            ),
+        ),
+        ("sessions", "failed", "ccs cannot be run"),
+    ]
+    assert [(r.complete, r.counts, r.usage, r.snapshot_bytes) for r in report.results] == [
+        (None, {}, None, None),
+        (None, {}, None, None),
+    ]
+    assert not report.ok
+    assert sender.sent == []
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_reports_a_source_that_raises_anything_by_its_type_alone(
+    service: CollectorService, github: FakeSource
+) -> None:
+    github.result = RuntimeError("/home/tester/work/rocket")
+    with capture_logs() as logs:
+        report = await service.dry_run(sources=["github"])
+    assert [(r.outcome, r.detail) for r in report.results] == [
+        ("failed", "unexpected error: RuntimeError")
+    ]
+    assert "/home/tester" not in report.model_dump_json()
+    assert "/home/tester" not in str(logs)
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_holds_the_snapshot_to_the_contract_as_a_send_does(
+    service: CollectorService, github: FakeSource
+) -> None:
+    github.result = Collection(data=sessions_data(), complete=True)
+    report = await service.dry_run(sources=["github"])
+    assert [(r.outcome, r.detail) for r in report.results] == [
+        ("failed", "the github source built SessionsData")
+    ]

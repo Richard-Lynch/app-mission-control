@@ -111,6 +111,38 @@ BACKLOG_SESSIONS = 20
 # Sessions the tool lists in a state it does not know (design D16): the most the contract counts,
 # so the sessions view's line about them is at its longest.
 BACKLOG_STATE_UNKNOWN = 1_000_000
+# A whole owner's worth of invented data, laid over the backlog: about what the collector read
+# when it was pointed at a personal owner with a large private repo
+# (https://github.com/Richard-Lynch/app-mission-control/issues/40), rounded. With the backlog
+# above that is some 2,000 issues, 1,100 pull requests, 120 sessions, 50 milestones and 50
+# workstreams, the largest with a hundred issues nested five deep, over 70 repos.
+WIDE_OWNER = "initech"
+WIDE_REPOS = 70
+WIDE_WORKSTREAMS = 50
+WIDE_TREE = 25
+WIDE_LARGEST_TREE = 100
+WIDE_DEPTH = 5
+WIDE_OPEN_PULLS = 160
+WIDE_ENDED_PULLS = 900
+WIDE_MILESTONES = 50
+WIDE_SESSIONS = 100
+WIDE_SCREENS = ((PHONE_PX, 800), (1280, 900))
+# W1: a group of things worth a look that first appears with more rows than this starts folded
+# (`OPEN_UP_TO` in the web app's Attention.tsx). Whether, in the attention list, every such
+# group is folded with none of its rows on the page, and at least one group is that long.
+OPEN_UP_TO = 5
+LONG_GROUPS_FOLDED = f"""
+(() => {{
+  const long = [...document.querySelectorAll('.attention--watch .group')].filter(
+    (group) => Number(group.querySelector('button.fold .count').textContent) > {OPEN_UP_TO},
+  );
+  return long.length > 0 && long.every(
+    (group) =>
+      group.querySelector('button.fold').getAttribute('aria-expanded') === 'false' &&
+      group.querySelectorAll('.row').length === 0,
+  );
+}})()
+"""
 # Whether each piece of text in the row headers of the overview's table (a repo's name is two
 # pieces, either side of the break offered after its slash) is on one line: a piece laid out
 # over two lines was broken inside a word. True only if there is such a table to look at.
@@ -608,6 +640,132 @@ def add_backlog(snapshots: dict[str, object]) -> None:
     data["state_unknown"] = BACKLOG_STATE_UNKNOWN
 
 
+def add_wide(snapshots: dict[str, object]) -> None:
+    """Add a whole owner's worth of invented data (`WIDE_*`): many repos, workstreams with
+    trees of sub-issues (one of a hundred, nested), milestones, a fortnight of merged pull
+    requests and a team's sessions. Each item is one of the example's own with other names.
+    """
+    repos = listed(snapshots, "github", "data", "repos")
+    issues = listed(snapshots, "github", "data", "issues")
+    pulls = listed(snapshots, "github", "data", "pulls")
+    milestones = listed(snapshots, "github", "data", "milestones")
+    sessions = listed(snapshots, "sessions", "data", "sessions")
+    loose = next(
+        issue
+        for issue in issues
+        if issue["state"] == "open"
+        and issue["parent"] is None
+        and issue["sub_issues_total"] == 0
+    )
+    done = next(issue for issue in issues if issue["state"] == "closed")
+    clean = next(
+        pull
+        for pull in pulls
+        if pull["state"] == "open" and pull["merge_state"] == "clean"
+    )
+    merged = next(pull for pull in pulls if pull["state"] == "merged")
+    ended = next(session for session in sessions if session["ended_at"] is not None)
+    names = [f"{WIDE_OWNER}/service-{number:02}" for number in range(WIDE_REPOS)]
+    repos += [
+        {**named(repos, "acme/rocket"), "repo": repo, "url": f"https://github.com/{repo}"}
+        for repo in names
+    ]
+    milestones += [
+        {
+            **named(milestones, "acme/rocket"),
+            "repo": names[number % 12],
+            "number": 1 + number // 12,
+            "title": f"Release {number}",
+            "url": f"https://github.com/{names[number % 12]}/milestone/{1 + number // 12}",
+        }
+        for number in range(WIDE_MILESTONES)
+    ]
+
+    def issue(repo: str, number: int, **change: object) -> dict[str, object]:
+        template = done if change.get("state") == "closed" else loose
+        return {
+            **template,
+            "ref": f"{repo}#{number}",
+            "url": f"https://github.com/{repo}/issues/{number}",
+            "title": f"Service task {number}",
+            "milestone": None,
+            "parent": None,
+            "sub_issues_total": 0,
+            "sub_issues_completed": 0,
+            **change,
+        }
+
+    # One open issue in no workstream per repo: a row each in the table of what is in none.
+    issues += [issue(repo, 1) for repo in names]
+    # The workstreams: an epic and its tree, a third of it closed. The first is the largest,
+    # nested WIDE_DEPTH deep (each issue of a chain is the parent of the next); the others are
+    # flat, as most real ones are.
+    for index in range(WIDE_WORKSTREAMS):
+        repo = names[index % 12]
+        first = 100 + index * 200
+        size = WIDE_LARGEST_TREE if index == 0 else WIDE_TREE
+        epic = f"{repo}#{first}"
+        below = [first + offset for offset in range(1, size + 1)]
+        parents = {
+            number: (
+                epic
+                if index or offset % WIDE_DEPTH == 0
+                else f"{repo}#{number - 1}"
+            )
+            for offset, number in enumerate(below)
+        }
+        children = {ref: 0 for ref in (epic, *(f"{repo}#{number}" for number in below))}
+        for parent in parents.values():
+            children[parent] += 1
+        issues.append(
+            issue(repo, first, title=f"Workstream {index}", sub_issues_total=children[epic])
+        )
+        issues += [
+            issue(
+                repo,
+                number,
+                parent=parents[number],
+                sub_issues_total=children[f"{repo}#{number}"],
+                state="closed" if number % 3 == 0 else "open",
+            )
+            for number in below
+        ]
+
+    def pull_request(template: dict[str, object], number: int) -> dict[str, object]:
+        repo = names[number % WIDE_REPOS]
+        return {
+            **template,
+            "ref": f"{repo}#{20000 + number}",
+            "url": f"https://github.com/{repo}/pull/{20000 + number}",
+            "title": f"Service change {number}",
+            "head_ref": f"feat/change-{number}",
+            "head_repo": repo,
+            # Every fifth closes an issue of the largest workstream, so its tree shows PRs.
+            "closes": [f"{names[0]}#{101 + number % WIDE_LARGEST_TREE}"] if number % 5 == 0 else [],
+        }
+
+    pulls += [pull_request(clean, number) for number in range(WIDE_OPEN_PULLS)]
+    pulls += [
+        pull_request(merged, number)
+        for number in range(WIDE_OPEN_PULLS, WIDE_OPEN_PULLS + WIDE_ENDED_PULLS)
+    ]
+    sessions += [
+        {
+            **ended,
+            "session_id": str(uuid.UUID(int=10_000 + number)),
+            "name": f"service-run-{number}",
+            "repo": names[number % WIDE_REPOS],
+            "branch": "main",
+            # Teams of five: a lead and the four it started.
+            "parent_session_id": (
+                None if number % 5 == 0 else str(uuid.UUID(int=10_000 + number - number % 5))
+            ),
+            "attached_to": None,
+        }
+        for number in range(WIDE_SESSIONS)
+    ]
+
+
 def send(snapshots: dict[str, object], what: str) -> None:
     """Replace both sources' snapshots."""
     for source, snapshot in snapshots.items():
@@ -615,18 +773,18 @@ def send(snapshots: dict[str, object], what: str) -> None:
         check(f"PUT /api/snapshots/{source} stores {what}", stored.status == 200)
 
 
-def check_fits(browser: Browser, what: str) -> None:
-    """Nothing on the page the browser shows reaches outside a 360 px screen."""
+def check_fits(browser: Browser, what: str, width: int = PHONE_PX) -> None:
+    """Nothing on the page the browser shows reaches outside a screen `width` px wide."""
     found = browser.overflow()
     fits = (
-        found["width"] == PHONE_PX
-        and found["scroll"] == PHONE_PX
+        found["width"] == width
+        and found["scroll"] == width
         and found["outside"] == 0
     )
     if not fits:
         print(f"  the page measured: {json.dumps(found, indent=2)}", flush=True)
     check(
-        f"{what}: laid out {PHONE_PX} px wide, none of its {found['elements']} elements"
+        f"{what}: laid out {width} px wide, none of its {found['elements']} elements"
         " reaches outside the screen and the page does not scroll sideways",
         fits,
     )
@@ -787,6 +945,89 @@ def check_narrow_screen() -> None:
                     ),
                 )
             check_fits(browser, f"{what} with a backlog")
+
+        check_wide(browser, snapshots)
+
+
+def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
+    """Every view with a whole owner's worth of data (`add_wide`), on a phone and at 1280 px.
+
+    Each view is held to what the volume puts on it, so that none passes for being short, then
+    measured: nothing reaches outside the screen and the page does not scroll sideways. On the
+    overview the first screen is also held to still be the top of the page's content: the
+    freshness banner, the counts and the start of the attention list, and every group of
+    things worth a look that is longer than `OPEN_UP_TO` is folded, none of its rows on the
+    page (W1). That last check is then shown to be one that can fail: one long group is
+    opened, and it must no longer hold.
+    """
+    add_wide(snapshots)
+    send(snapshots, "a whole owner's worth of data")
+    repo = f"{WIDE_OWNER}/service-00"
+    count = "document.querySelectorAll({}).length"
+    views = {
+        "the overview": (
+            "",
+            "document.querySelector('.cards .card')",
+            {"'.cards .card'": WIDE_WORKSTREAMS, "'table tbody tr'": WIDE_REPOS},
+        ),
+        "the sessions view": (
+            "sessions",
+            "document.querySelector('.tree .row')",
+            {"'.tree .row'": WIDE_SESSIONS + BACKLOG_SESSIONS},
+        ),
+        "the milestones view": (
+            "milestones",
+            "document.querySelector('.rows .row')",
+            {"'.rows .row'": WIDE_MILESTONES},
+        ),
+        "the pull requests view": (
+            "pulls",
+            "document.querySelector('.rows .row')",
+            {"'.rows .row'": WIDE_OPEN_PULLS + WIDE_ENDED_PULLS + BACKLOG_PULLS},
+        ),
+        "the largest workstream": (
+            f"workstreams/{repo}/100",
+            "document.querySelector('.tree .row')",
+            {"'.tree .row'": WIDE_LARGEST_TREE},
+        ),
+    }
+    for width, height in WIDE_SCREENS:
+        browser.screen(width, height)
+        for what, (path, shown, least) in views.items():
+            name = f"{what} with a whole owner's data at {width} px"
+            browser.open(f"http://{ORIGIN}/#/{path}", shown)
+            for selector, expected in least.items():
+                found = browser.evaluate(count.format(selector))
+                check(
+                    f"{name} has {found} of {selector}, at least {expected}",
+                    isinstance(found, int) and found >= expected,
+                )
+            if not path:
+                check(
+                    f"{name}: the attention list starts on the first screen",
+                    browser.evaluate(
+                        "document.querySelector('.attention').getBoundingClientRect().top"
+                        f" < {height}"
+                    )
+                    is True,
+                )
+                check(
+                    f"{name}: every group of things worth a look that is longer than"
+                    f" {OPEN_UP_TO} is folded, and there is one",
+                    browser.evaluate(LONG_GROUPS_FOLDED) is True,
+                )
+            check_fits(browser, name, width)
+            if not path:
+                # The check above is one that can fail: with one long group opened, it does.
+                browser.evaluate(
+                    "document.querySelector("
+                    "'.attention--watch button.fold[aria-expanded=\"false\"]').click()"
+                )
+                browser.wait("document.querySelector('.attention--watch .rows')")
+                check(
+                    f"{name}: with one long group opened, that check no longer holds",
+                    browser.evaluate(LONG_GROUPS_FOLDED) is False,
+                )
 
 
 def main() -> None:

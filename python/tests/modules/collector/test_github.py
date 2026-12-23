@@ -8,6 +8,7 @@ says 2026-01-02T03:04:05Z, so the 14-day window opens at 2025-12-19T03:04:05Z.
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -522,6 +523,112 @@ async def test_a_skipped_cycle_is_reported_as_skipped(
     assert [(result.outcome, result.detail) for result in report.results] == [("skipped", None)]
     assert report.ok
     assert sender.sent == []
+
+
+@pytest.mark.anyio
+async def test_the_points_left_are_the_lowest_any_answer_gave_not_the_last() -> None:
+    """Found against the live API: answers come from counters that differ, in no order."""
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/rocket")),
+        "Milestones acme/rocket": body(remaining=4500, cost=1, repository={"milestones": page([])}),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), remaining=4610, cost=2),
+    }
+    with capture_logs() as logs:
+        _, collection, _ = await collected(answers)
+    assert collection.complete
+    assert collection.usage is not None
+    assert collection.usage.model_dump() == {
+        "queries": 6,
+        "rate_limit_cost": 7,
+        "rate_limit_remaining": 4500,
+        "rate_limit_limit": 5000,
+        "rate_limit_per_hour": 28,  # a cycle of no length every 900 s: four an hour
+    }
+    assert [entry["event"] for entry in logs] == ["github_collected"]
+    assert logs[-1]["rate_limit_remaining"] == 4500
+
+
+class CycleClock:
+    """A ``Clock`` for one cycle: the start, then ``duration_s`` later every time after."""
+
+    def __init__(self, duration_s: int) -> None:
+        self.times = [FixedClock().now(), FixedClock().now() + timedelta(seconds=duration_s)]
+
+    def now(self) -> datetime:
+        return self.times.pop(0) if len(self.times) > 1 else self.times[0]
+
+
+@pytest.mark.parametrize(
+    ("interval_s", "duration_s", "floor", "per_hour", "warned"),
+    [
+        # 400 points a cycle, the size of a whole owner; the budget is 5,000 an hour less the
+        # floor. The watch waits interval_s after a cycle ends: a period is the two together.
+        (900, 0, 1000, 1600, False),
+        (900, 262, 1000, 1239, False),
+        (360, 0, 1000, 4000, False),  # exactly the budget
+        (300, 0, 1000, 4800, True),
+        (300, 262, 1000, 2562, False),  # the same interval: the cycle's own minutes spare it
+        (60, 262, 1000, 4472, True),
+        (900, 262, 3800, 1239, True),  # a floor that leaves three cycles, where the watch runs 3.1
+    ],
+)
+@pytest.mark.anyio
+async def test_a_period_the_hourly_budget_cannot_sustain_is_said_and_the_cycle_still_sent(
+    interval_s: int, duration_s: int, floor: int, per_hour: int, warned: bool
+) -> None:
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/rocket")),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), cost=395),
+    }
+    settings = config(interval_s=interval_s, rate_limit_floor=floor)
+    source = build_source(clock=CycleClock(duration_s), runner=FakeGh(answers))
+    with capture_logs() as logs:
+        collection = await source.collect(settings)
+    assert collection is not None
+    assert isinstance(collection.data, GithubData)
+    assert collection.complete  # said, not acted on: the floor is what stops a cycle
+    assert [issue.ref for issue in collection.data.issues] == ["acme/rocket#1"]
+    assert collection.usage is not None
+    assert (collection.usage.rate_limit_cost, collection.usage.rate_limit_per_hour) == (
+        400,
+        per_hour,
+    )
+    warnings = [entry for entry in logs if entry["event"] == "github_interval_over_budget"]
+    assert bool(warnings) == warned
+    if warned:
+        assert warnings == [
+            {
+                "event": "github_interval_over_budget",
+                "log_level": "warning",
+                "source": "github",
+                "rate_limit_cost": 400,
+                "interval_s": interval_s,
+                "duration_s": duration_s,
+                "rate_limit_per_hour": per_hour,
+                "rate_limit_limit": 5000,
+                "rate_limit_floor": floor,
+            }
+        ]
+
+
+@pytest.mark.anyio
+async def test_a_counter_lower_than_the_one_the_cycle_started_on_still_stops_it() -> None:
+    """The look before the cycle said 4,760; one answer's counter is below the floor."""
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/rocket"), busy_repo("acme/silo")),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), remaining=990),
+        # were a later answer asked for, its higher counter would not start the cycle again
+        "ClosedIssues acme/rocket": issues(remaining=4700),
+    }
+    _, collection, gh = await collected(answers)
+    assert gh.keys[-1] == "OpenIssues acme/rocket"
+    assert not collection.complete
+    assert collection.usage is not None
+    assert collection.usage.rate_limit_remaining == 990
+    assert problems(collection)[-1] == (
+        "acme/silo",
+        "rate limit: 990 points are left, below the floor of 1000; not collected this cycle",
+    )
 
 
 @pytest.mark.anyio

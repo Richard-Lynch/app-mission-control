@@ -9,6 +9,7 @@ from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
     CommandResult,
+    DryRunReport,
     RunReport,
     SourceResult,
 )
@@ -99,8 +100,12 @@ class RecordingSender:
 class RecordingUseCases:
     """A use-case port double that records what a command asked for."""
 
-    def __init__(self, reports: Sequence[RunReport] = ()) -> None:
+    def __init__(
+        self, reports: Sequence[RunReport] = (), trials: Sequence[DryRunReport] = ()
+    ) -> None:
         self.reports = list(reports)
+        self.trials = list(trials)
+        self.dry_runs: list[tuple[Path | None, Sequence[SourceName] | None]] = []
         self.runs: list[tuple[Path | None, Sequence[SourceName] | None]] = []
         self.configs: list[Path | None] = []
 
@@ -113,6 +118,12 @@ class RecordingUseCases:
     ) -> RunReport:
         self.runs.append((path, sources))
         return self.reports.pop(0)
+
+    async def dry_run(
+        self, path: Path | None = None, sources: Sequence[SourceName] | None = None
+    ) -> DryRunReport:
+        self.dry_runs.append((path, sources))
+        return self.trials.pop(0)
 
 
 def report(*outcomes: tuple[SourceName, str, str | None]) -> RunReport:

@@ -289,6 +289,7 @@ class RestRateLimit(Wire):
 
     class Resources(Wire):
         class Budget(Wire):
+            limit: int
             remaining: int
 
         graphql: Budget
