@@ -87,7 +87,7 @@ test('an example item is found by what names it, wherever it is in its list', ()
 test('an example item that is not there, or is there twice, is an error that names what is', () => {
   const { pulls: list } = examples.pulls;
   expect(() => exampleItem(list, 'acme/rocket#404')).toThrow(
-    /^0 items named acme\/rocket#404 among: acme\/launchpad#9, /,
+    /^0 items named acme\/rocket#404 among: .*acme\/launchpad#9/,
   );
   expect(() => exampleItem([...list, ...list], 'acme/rocket#5')).toThrow(/^2 items named/);
   expect(itemRef({})).toBeNull();

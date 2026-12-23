@@ -25,7 +25,7 @@ from app_mission_control.modules.workstreams.ports.inbound import (
 from app_mission_control.modules.workstreams.settings import (
     WorkstreamsSettings,
 )
-from tests.conftest import FixedClock, changed, example
+from tests.conftest import GITHUB_COUNTS, FixedClock, changed, example
 from tests.modules.workstreams.conftest import EXAMPLE_NOW
 from tests.modules.workstreams.fakes import RECEIVED, FakeSnapshots, stored
 
@@ -296,7 +296,9 @@ async def test_with_only_github_the_work_is_joined_and_sessions_are_flagged_miss
     ):
         assert response.freshness == overview.freshness
     assert (await service.sessions()).teams == []
-    assert [pull.sessions for pull in (await service.pulls()).pulls] == [[], [], [], []]
+    assert [pull.sessions for pull in (await service.pulls()).pulls] == [[]] * GITHUB_COUNTS[
+        "pulls"
+    ]
     assert (await service.get(EPIC)).sessions == []
 
 

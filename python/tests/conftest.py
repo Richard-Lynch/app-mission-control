@@ -65,6 +65,12 @@ def example(name: str) -> Json:
     return document
 
 
+GITHUB_COUNTS = {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4}
+SESSIONS_COUNTS = {"accounts": 2, "sessions": 4}
+"""How many items each list of the two example snapshots holds: said here once, so that an item
+added to an example changes these lines and no test's own (``test_counts_are_per_list_of_the_data``
+holds them to the examples)."""
+
 type ItemPath = tuple[str | int, ...]
 
 

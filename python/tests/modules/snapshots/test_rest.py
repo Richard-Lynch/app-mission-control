@@ -27,7 +27,15 @@ from app_mission_control.modules.snapshots.module import (
 )
 from app_mission_control.settings import Settings
 from app_mission_control.validation import FIXED_MESSAGES, MAX_ERRORS, UNKNOWN_STEP
-from tests.conftest import FixedClock, Json, changed, example, example_item
+from tests.conftest import (
+    GITHUB_COUNTS,
+    SESSIONS_COUNTS,
+    FixedClock,
+    Json,
+    changed,
+    example,
+    example_item,
+)
 from tests.modules.snapshots.conftest import MAX_BODY_BYTES
 from tests.modules.snapshots.fakes import RecordingUseCases
 
@@ -62,7 +70,7 @@ def test_put_stores_a_valid_snapshot_whole(client: TestClient, directory: Path) 
         {
             "source": "github",
             "received_at": RECEIVED,
-            "counts": {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4},
+            "counts": GITHUB_COUNTS,
         },
     )
     on_disk = json.loads((directory / "github.json").read_text())
@@ -82,7 +90,7 @@ def test_get_lists_what_each_source_last_sent(client: TestClient) -> None:
         "collector": {"host": "example-mac", "version": "0.1.0"},
         "complete": False,
         "errors": [{"target": "a2", "message": "crew approvals could not be read"}],
-        "counts": {"accounts": 2, "sessions": 4},
+        "counts": SESSIONS_COUNTS,
     }
 
 
@@ -590,7 +598,7 @@ def test_a_stored_snapshot_from_before_head_repo_is_still_listed_and_read(
     old = {"received_at": RECEIVED, "snapshot": without_head_repo()}
     (directory / "github.json").write_text(json.dumps(old))
     github = client.get(SNAPSHOTS).json()["sources"][0]
-    assert (github["state"], github["counts"]["pulls"]) == ("reported", 4)
+    assert (github["state"], github["counts"]) == ("reported", GITHUB_COUNTS)
 
 
 # --- a sessions snapshot says how many sessions the tool cannot classify (D16)
@@ -645,7 +653,7 @@ def test_a_sessions_snapshot_whose_unknown_count_is_zero_is_stored(
     body = changed(example("snapshot-sessions"), ("data", "state_unknown"), 0)
     r = client.put(SESSIONS, json=body)
     # The receipt counts the lists; the count of what is in no list is not one of them.
-    assert (r.status_code, r.json()["counts"]) == (200, {"accounts": 2, "sessions": 4})
+    assert (r.status_code, r.json()["counts"]) == (200, SESSIONS_COUNTS)
     assert json.loads((directory / "sessions.json").read_text())["snapshot"] == body
 
 
@@ -659,7 +667,7 @@ def test_a_stored_sessions_snapshot_from_before_the_count_is_still_listed(
     sessions = client.get(SNAPSHOTS).json()["sources"][1]
     assert (sessions["state"], sessions["counts"]) == (
         "reported",
-        {"accounts": 2, "sessions": 4},
+        SESSIONS_COUNTS,
     )
 
 
