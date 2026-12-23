@@ -107,7 +107,8 @@ def test_the_repo_and_the_branch_must_both_be_set_and_both_match() -> None:
 def test_a_same_repo_pull_from_the_default_branch_takes_every_session_on_it() -> None:
     """G5: the rule knows no default branch. A PR whose head is ``main`` in its own repo (a PR
     from ``main`` into a release branch, say) is evidence for every session sitting on ``main``
-    there, and for none on ``main`` of another repo."""
+    there that is not attached explicitly (D6: that comes first), and for none on ``main`` of
+    another repo."""
     release = pull(
         "acme/rocket#12", head_ref="main", base_ref="release/1", closes=["acme/rocket#2"]
     )
@@ -115,15 +116,18 @@ def test_a_same_repo_pull_from_the_default_branch_takes_every_session_on_it() ->
     sessions = [
         session("on-main-1", repo="acme/rocket", branch="main"),
         session("on-main-2", repo="acme/rocket", branch="main"),
+        session("on-main-explicit", repo="acme/rocket", branch="main", attached_to=OTHER),
         session("elsewhere", repo="acme/launchpad", branch="main"),
     ]
     model = model_of(sessions, [release])
     assert {s.session_id: (s.workstream, s.attach_reason) for s in model.sessions} == {
         "on-main-1": (EPIC, "branch"),
         "on-main-2": (EPIC, "branch"),
+        "on-main-explicit": (OTHER, "explicit"),
         "elsewhere": (None, None),
     }
-    assert model.pulls[0].sessions == ["on-main-1", "on-main-2"]
+    # The PR lists every session on its head branch, attached to it or not (G5's last sentence).
+    assert sorted(model.pulls[0].sessions) == ["on-main-1", "on-main-2", "on-main-explicit"]
 
 
 def test_a_forks_pull_does_not_take_a_session_on_the_same_branch_name() -> None:

@@ -56,7 +56,7 @@ Where the design leaves a case open, this is what the join does:
 | A cycle of issue parents, or a parent not in the snapshot                 | Those issues are in no workstream (R8 for the open ones); the walk ends         |
 | An item listed twice in a snapshot                                        | Joined once                                                                     |
 | Sessions the tool lists in its state `unknown` (D16)                      | A3 answers the snapshot's count as `state_unknown`, beside `teams`; they are in no other count, card or rule. Null with no sessions snapshot, or one stored before the count existed: not known, never 0 |
-| A same-repo PR whose head is the repo's default branch (G5)               | Every session on that branch in that repo attaches to its workstream: the rule knows no default branch |
+| A same-repo PR whose head is the repo's default branch (G5)               | Every session on that branch in that repo that is not attached explicitly attaches to its workstream: the rule knows no default branch, and an explicit attachment still comes first (D6) |
 | A ref whose number has thousands of digits                                | Ordered as a number by its digits, never parsed as an `int`                     |
 
 ### How deep a response nests

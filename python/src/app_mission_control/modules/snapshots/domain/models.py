@@ -64,6 +64,9 @@ MAX_SESSION_NAME_CHARS = 80
 _NOT_IN_BRANCH = rf" ~^:?*\[\\{_CONTROL}"
 BRANCH_PATTERN = rf"^[^/{_NOT_IN_BRANCH}][^{_NOT_IN_BRANCH}]*$"
 MAX_BRANCH_CHARS = 255
+MAX_SESSION_COUNT = 1_000_000
+"""The most a count about sessions may say (open approvals, sessions in no known state): far
+above what a host holds, and far below what a reader's integers hold exactly."""
 ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
 
 
@@ -143,6 +146,18 @@ BranchName = Annotated[
         pattern=BRANCH_PATTERN,
         description="A git branch: no space, control character, leading slash or ~ ^ : ? * [ \\.",
         examples=["feat/guidance-loop"],
+    ),
+]
+SessionCount = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=0,
+        le=MAX_SESSION_COUNT,
+        description=(
+            "A count about sessions: a JSON integer from 0 to 1,000,000. A boolean, a string "
+            "or a number with a fraction part is refused, never read as a count."
+        ),
     ),
 ]
 
@@ -320,7 +335,7 @@ class SessionFields(Contract):
     worktree: bool
     parent_session_id: SafeName | None = Field(description="Crew lineage; null for a root.")
     remote_control: Literal["ok", "down", "none"]
-    pending_approvals: NonNegativeInt | None = Field(
+    pending_approvals: SessionCount | None = Field(
         description="Open crew approvals for the session; null when they cannot be read."
     )
     waiting: bool = Field(description="Blocked on a permission prompt or a question.")
@@ -352,7 +367,7 @@ class SessionsData(Contract):
 
     accounts: list[SessionAccount]
     sessions: list[SessionRecord]
-    state_unknown: NonNegativeInt | None = Field(
+    state_unknown: SessionCount | None = Field(
         default=None,
         description=(
             "How many sessions the tool lists in its state `unknown`: each may be live, and "

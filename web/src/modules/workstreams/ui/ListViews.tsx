@@ -135,8 +135,10 @@ export function SessionsView({
               <SetAside count={state_unknown} reported={freshness.sessions !== null} />
               {all.length === 0 ? (
                 <Empty
+                  // "None is live" only when the snapshot counted none in a state the tool does
+                  // not know: with such sessions, or a count that is not known, it cannot be said.
                   nothing={
-                    state_unknown === null || state_unknown === 0
+                    state_unknown === 0
                       ? 'No sessions: none is live, and none ended in the last 7 days.'
                       : 'No sessions to show: none is known to be live, and none ended in the last 7 days.'
                   }

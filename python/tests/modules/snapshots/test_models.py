@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from app_mission_control.modules.snapshots.domain.models import (
     BRANCH_PATTERN,
     DIRECTORY_NAME_PATTERN,
+    MAX_SESSION_COUNT,
     SAFE_NAME_PATTERN,
     SESSION_NAME_PATTERN,
     TIMESTAMP_PATTERN,
@@ -345,13 +346,43 @@ def test_sessions_data_without_its_unknown_count_reads_as_null() -> None:
         assert json.loads(snapshot.model_dump_json())["data"]["state_unknown"] is None
 
 
-@pytest.mark.parametrize("count", [-1, 1.5, "two", [2]])
-def test_the_unknown_count_is_a_whole_number_from_zero(count: Json) -> None:
+NOT_A_COUNT: list[object] = [
+    -1,
+    1.5,
+    2.0,  # a number with a fraction part, even a zero one
+    True,  # never read as 1
+    "2",  # never read as 2
+    "two",
+    [2],
+    MAX_SESSION_COUNT + 1,
+    2**53,  # past what a reader's integers hold exactly
+    10**30,
+    10**400,
+]
+
+
+@pytest.mark.parametrize("path", [UNKNOWN, (*LIVE, "pending_approvals")])
+@pytest.mark.parametrize("count", NOT_A_COUNT)
+def test_a_count_about_sessions_is_a_json_integer_within_its_bound(
+    path: Path, count: object
+) -> None:
+    """Section 4.2: strict, and bounded, so nothing is stored that a reader then refuses."""
+    document = changed(example("snapshot-sessions"), path, count)
     with pytest.raises(ValidationError):
-        SNAPSHOT.validate_python(changed(example("snapshot-sessions"), UNKNOWN, count))
-    zero = SNAPSHOT.validate_python(changed(example("snapshot-sessions"), UNKNOWN, 0))
-    assert isinstance(zero, SessionsSnapshot)
-    assert zero.data.state_unknown == 0
+        SNAPSHOT.validate_python(document)
+    with pytest.raises(ValidationError):
+        SNAPSHOT.validate_json(json.dumps(document))
+
+
+@pytest.mark.parametrize("path", [UNKNOWN, (*LIVE, "pending_approvals")])
+@pytest.mark.parametrize("count", [0, 1, MAX_SESSION_COUNT])
+def test_a_count_about_sessions_up_to_its_bound_is_accepted(path: Path, count: int) -> None:
+    document = changed(example("snapshot-sessions"), path, count)
+    for snapshot in (
+        SNAPSHOT.validate_python(document),
+        SNAPSHOT.validate_json(json.dumps(document)),
+    ):
+        assert json.loads(snapshot.model_dump_json()) == document
 
 
 def test_a_pull_without_a_head_repo_reads_as_null() -> None:

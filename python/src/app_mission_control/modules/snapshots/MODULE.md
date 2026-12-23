@@ -27,6 +27,10 @@ Validate, store and list the latest snapshot each collector source sent (design 
   count out or sends it as null (design D16: 0 is an answer, null is not). They are held at
   `put`, not in the models, so what the store already holds is still read: a snapshot stored
   before `head_repo` or `state_unknown` existed loads, with null for it.
+- A count about sessions (`state_unknown`, a session's `pending_approvals`) is a JSON integer
+  from 0 to 1,000,000 (`SessionCount`, `MAX_SESSION_COUNT` in `domain/models.py`): a boolean, a
+  string or a number with a fraction part is refused, never read as a count, and a larger number
+  is refused too, since a reader's integers could not hold it (design section 4.2).
 - The models hold what a sessions tool prints to a shape (design D17): an account, a session's
   id and its parent are plain short names, a name is one short line that is not a path, a branch
   has no character git refuses and is capped (the cap and the control-character rule are the

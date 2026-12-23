@@ -599,6 +599,8 @@ def test_a_stored_snapshot_from_before_head_repo_is_still_listed_and_read(
 
 # --- a sessions snapshot says how many sessions the tool cannot classify (D16)
 
+SESSION_0 = ("data", "sessions", 0)
+
 
 def without_state_unknown() -> Json:
     """The sessions example as a collector from before the count sends it."""
@@ -622,6 +624,25 @@ def test_a_sessions_snapshot_without_its_unknown_count_is_a_422_and_stores_nothi
                 "state it does not know, 0 when none"
             )
         }
+
+
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+@pytest.mark.parametrize("count", [True, "2", 2.0, 1_000_001, 2**53, 10**30, 10**400])
+def test_a_count_that_is_loose_or_over_its_bound_is_a_422_and_stores_nothing(
+    seeded: TestClient, directory: Path, path: tuple[str | int, ...], count: object
+) -> None:
+    """Stored, such a count would make the sessions answer one the web app refuses whole."""
+    body = changed(example("snapshot-sessions"), path, count)
+    assert rejected(seeded, directory, SESSIONS, body) == 422
+
+
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+def test_a_count_at_its_bound_is_stored(
+    client: TestClient, directory: Path, path: tuple[str | int, ...]
+) -> None:
+    body = changed(example("snapshot-sessions"), path, 1_000_000)
+    assert client.put(SESSIONS, json=body).status_code == 200
+    assert json.loads((directory / "sessions.json").read_text())["snapshot"] == body
 
 
 def test_a_sessions_snapshot_whose_unknown_count_is_zero_is_stored(

@@ -191,8 +191,13 @@ PRs: every open one, and those merged or closed in the last 14 days.
 }
 ```
 
-`state_unknown` is how many sessions the tool lists in its state `unknown` (D16): a whole number
-from 0, always sent. None of them is in `sessions`.
+`state_unknown` is how many sessions the tool lists in its state `unknown` (D16): always sent,
+and none of them is in `sessions`. It and a session's `pending_approvals` are counts about
+sessions, held to one shape in the models, so at ingest and when a stored snapshot is read: a JSON
+integer from 0 to 1,000,000. A boolean, a string (`"2"`) or a number with a fraction part (`2.0`)
+is refused, never read as a count, and so is a larger number: stored, it would be answered to a
+reader whose integers cannot hold it, which then refuses the whole answer. The bound is far above
+what a host holds.
 
 | Field               | Values and rules                                                                                   |
 | ------------------- | -------------------------------------------------------------------------------------------------- |
@@ -206,7 +211,7 @@ from 0, always sent. None of them is in `sessions`.
 | `parent_session_id` | crew lineage; null for a root. A plain short name, as `session_id`; a row whose parent is anything else is unreadable (D17) |
 | `attached_to`       | an epic ref set by the host's attach rules (D6), else null                                         |
 | `remote_control`    | `ok`, `down` or `none`                                                                             |
-| `pending_approvals` | open crew approvals for the session; null when they cannot be read                                 |
+| `pending_approvals` | open crew approvals for the session, a JSON integer from 0 to 1,000,000 (as `state_unknown`, above); null when they cannot be read |
 | `waiting`           | true when the session is blocked on a permission prompt or a question                              |
 | `last_agent_at`, `last_user_at` | when the agent last answered and the user last wrote; each null when that has not happened |
 | `ended_at`          | for a session that is not live, when it was last updated; null while live. A snapshot that breaks either half is rejected |
@@ -324,7 +329,7 @@ How the views hold up with a real backlog and in the edge cases:
 | W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
 | W7  | Favicon                   | `web/public/favicon.svg`, linked from `index.html` and served with the built app from `/`                |
-| W8  | Sessions not classified   | The sessions view says, in one line under its tally, how many sessions the tool lists in a state it does not know and that each may be live (D16): "Not shown: 2 sessions that the sessions tool lists in a state it does not know. Each may be live." They are not rows, not in the tally, and no filter applies to them: nothing but their number is known. With none, the line is absent. With a count that is not known (`state_unknown` null while a sessions snapshot is held: one stored before the count existed), the line says so instead of saying nothing; with no sessions snapshot at all the banner already says it. When there are such sessions and no others, the empty list says "No sessions to show: none is known to be live", not "none is live" |
+| W8  | Sessions not classified   | The sessions view says, in one line under its tally, how many sessions the tool lists in a state it does not know and that each may be live (D16): "Not shown: 2 sessions that the sessions tool lists in a state it does not know. Each may be live." They are not rows, not in the tally, and no filter applies to them: nothing but their number is known. With none, the line is absent. With a count that is not known (`state_unknown` null while a sessions snapshot is held: one stored before the count existed), the line says so instead of saying nothing; with no sessions snapshot at all the banner already says it. An empty list says "No sessions: none is live" only when the snapshot counted none of them (`state_unknown` 0); with such sessions and no others, or with a count that is not known (null: a snapshot stored before the count, or no sessions snapshot), it says "No sessions to show: none is known to be live" |
 
 ## 7. Running locally
 

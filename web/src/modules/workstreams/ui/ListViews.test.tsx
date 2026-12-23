@@ -253,6 +253,22 @@ describe('sessions and teams', () => {
     expect(document.querySelector('.set-aside')).toBeNull();
   });
 
+  test('with a count that is not known and no sessions, the empty list does not say none is live', async () => {
+    // A snapshot stored before the count existed: the line above says the count is not known.
+    const api = fakeWorkstreamsApi({
+      sessions: () => Promise.resolve({ freshness: healthy, teams: [], state_unknown: null }),
+    });
+    render(<SessionsView api={api} state="all" account={null} />);
+    await banner();
+    expect(document.querySelector('.set-aside')).toHaveTextContent(/^Not known:/);
+    expect(
+      screen.getByText(
+        'No sessions to show: none is known to be live, and none ended in the last 7 days.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/none is live/)).toBeNull();
+  });
+
   test('with only such sessions, the empty list does not say none is live', async () => {
     const api = fakeWorkstreamsApi({
       sessions: () => Promise.resolve({ freshness: healthy, teams: [], state_unknown: 3 }),
@@ -280,7 +296,7 @@ describe('sessions and teams', () => {
     await banner();
     expect(
       screen.getByText(
-        'No sessions: none is live, and none ended in the last 7 days. But Sessions has never reported, so this may not be all.',
+        'No sessions to show: none is known to be live, and none ended in the last 7 days. But Sessions has never reported, so this may not be all.',
       ),
     ).toBeInTheDocument();
   });
