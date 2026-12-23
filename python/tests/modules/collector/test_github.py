@@ -569,7 +569,7 @@ class CycleClock:
         (300, 0, 1000, 4800, True),
         (300, 262, 1000, 2562, False),  # the same interval: the cycle's own minutes spare it
         (60, 262, 1000, 4472, True),
-        (900, 262, 3800, 1239, True),  # a floor that leaves less than three cycles
+        (900, 262, 3800, 1239, True),  # a floor that leaves three cycles, where the watch runs 3.1
     ],
 )
 @pytest.mark.anyio
