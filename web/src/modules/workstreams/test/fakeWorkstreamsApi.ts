@@ -61,9 +61,9 @@ export function itemRef(item: object): string | null {
 }
 
 /**
- * The item of `list` that `ref` names (`itemRef`): the one way a test reaches an item of an
- * example, parsed or as the JSON has it, so that adding an item to an example moves no test off
- * its own. Exactly one item must answer: it throws on none or on several. A child is found in
+ * The item of `list` that `ref` names (`itemRef`): how a test picks one item of an example's
+ * list, parsed or as the JSON has it, never by its place, so that adding an item to an example
+ * moves no test off its own. Exactly one item must answer: it throws on none or on several. A child is found in
  * its parent's list: `exampleItem(exampleItem(teams, lead).children, child)`.
  */
 export function exampleItem<T extends object>(list: readonly T[], ref: string): T {

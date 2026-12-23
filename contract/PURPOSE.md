@@ -50,9 +50,11 @@ show the session unattached and the PR with no session.
 ## Reading an item in a test
 
 A test reaches an item of an example by what names it, never by its place in a list, so that an
-item added to an example moves no test off its own: `example_item(name, ref)` in
-`python/tests/conftest.py` (its `path` is for `changed` and for an error's `loc`) and
-`exampleItem(list, ref)` in `web/src/modules/workstreams/test/fakeWorkstreamsApi.ts`. Both read a
+item added to an example moves no test off its own. For an example's JSON that is
+`example_item(name, ref)` in `python/tests/conftest.py` (its `path` is for `changed` and for an
+error's `loc`); a python test that holds an example as parsed models picks the item whose ref it
+names from those. For the web tests it is `exampleItem(list, ref)` in
+`web/src/modules/workstreams/test/fakeWorkstreamsApi.ts`. Both read a
 name alike: an issue's, a PR's or an attention row's `ref`, a session's `session_id`, a card's
 `id`, a milestone as its URL ends (`acme/rocket/milestone/1`), a repo's `repo`, an account's
 `name`. How many items the two snapshots hold is said once, `GITHUB_COUNTS` and `SESSIONS_COUNTS`
@@ -61,7 +63,8 @@ in the same `conftest.py`.
 Adding an item therefore changes: the examples it is in, those counts, a web test that counts
 what a view shows, the collector's recorded answers when the item is GitHub's
 (`python/tests/modules/collector/github_responses.json`, which builds `snapshot-github.json`),
-and the screenshots when a page shows it (`make screenshots`, `local/PURPOSE.md`).
+and the screenshots when a page shows it (`make e2e` fails until `make screenshots` has
+refreshed them: `local/PURPOSE.md`).
 
 ## Changing a shape
 

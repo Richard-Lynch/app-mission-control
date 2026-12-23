@@ -5,10 +5,11 @@ git ignores; docs/screenshots/ is the committed copy. `make screenshots` runs th
 this, so the copy is of a run that passed, on this checkout as it is now.
 
 Afterwards docs/screenshots/ holds exactly the run's screenshots: one whose bytes differ is
-replaced, one the run no longer makes is removed, and each is named in what this prints. Nothing
-compares the two in `make check`: a page says how long ago its data was collected, by the clock
-of the app under test, so two runs of the same code do not always write the same bytes
-(design section 7). Standard library only.
+replaced, one the run no longer makes is removed, and each is named in what this prints. The
+test holds each page still for its shot (`steady` in local/e2e.py), so a file that is named as
+changed shows something else than it did, and a tree that has not changed gives `0 of 8
+changed`. Every other run of the test (`make e2e`, `make smoke`) fails when the two differ
+(`compare` here, `check_committed_screenshots` there). Standard library only.
 """
 
 import shutil

@@ -1,4 +1,5 @@
-"""`make screenshots` brings docs/screenshots/ in step with the run's (local/screenshots.py).
+"""docs/screenshots/ against the end-to-end run's screenshots (local/screenshots.py): compared
+by the run itself, and brought in step by `make screenshots`.
 
 The module is the local run's, outside the package, so it is loaded from its file.
 """
@@ -37,12 +38,17 @@ def test_the_copy_ends_up_holding_exactly_what_the_run_wrote(tmp_path: Path) -> 
     (committed / "sessions-360-light.png").write_bytes(b"of a view the run no longer shoots")
     (committed / "README.md").write_bytes(b"kept")
 
-    assert screenshots.refresh(written, committed) == {
+    expected = {
         "overview-360-light.png": "updated",
         "overview-360-dark.png": "unchanged",
         "workstream-360-light.png": "added",
         "sessions-360-light.png": "removed",
     }
+    # What the end-to-end test asks: the same answer, and nothing done.
+    before = {path.name: path.read_bytes() for path in committed.iterdir()}
+    assert screenshots.compare(written, committed) == expected
+    assert {path.name: path.read_bytes() for path in committed.iterdir()} == before
+    assert screenshots.refresh(written, committed) == expected
     assert {path.name: path.read_bytes() for path in committed.iterdir()} == {
         "overview-360-light.png": b"new",
         "overview-360-dark.png": b"same",
@@ -50,6 +56,7 @@ def test_the_copy_ends_up_holding_exactly_what_the_run_wrote(tmp_path: Path) -> 
         "README.md": b"kept",
     }
     # In step now: a second copy changes nothing.
+    assert set(screenshots.compare(written, committed).values()) == {"unchanged"}
     assert set(screenshots.refresh(written, committed).values()) == {"unchanged"}
 
 

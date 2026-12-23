@@ -634,8 +634,13 @@ def check_committed_screenshots() -> None:
     """
     if os.environ.get("E2E_SCREENSHOTS") == "refresh":
         return
+    said = {
+        "updated": "differs",
+        "added": "is not committed",
+        "removed": "is no longer made",
+    }
     differ = sorted(
-        f"{name} ({became})"
+        f"{name} {said[became]}"
         for name, became in compare(SHOTS, COMMITTED).items()
         if became != "unchanged"
     )
@@ -643,7 +648,7 @@ def check_committed_screenshots() -> None:
     check(
         f"{where}/ holds this run's screenshots, byte for byte"
         + (
-            f": not {', '.join(differ)}. `make screenshots` refreshes them: look at what"
+            f": but {', '.join(differ)}. `make screenshots` refreshes them: look at what"
             " changed, then commit them"
             if differ
             else ""
@@ -656,7 +661,8 @@ def check_narrow_screen() -> None:
     """The built web app, laid out by a real browser engine on a 360 px screen (design section 1).
 
     Two sets of invented data. The examples, as the views' screenshots (written to logs/e2e/, at
-    360 and 1280 px, light and dark: `make screenshots` copies them to docs/screenshots/). Then the examples with
+    360 and 1280 px, light and dark, each of a page held still (`steady`); docs/screenshots/ is
+    held to them, and `make screenshots` copies them there). Then the examples with
     a backlog added: an attention list of hundreds of rows with names that have no place to
     break, which is where a row that does not wrap would push the page sideways. The overview
     is measured with it, folded and open, and then every other view.

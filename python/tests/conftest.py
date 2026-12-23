@@ -118,14 +118,26 @@ def _items(node: object, path: ItemPath, within: str | None) -> Iterator[Example
 
 
 def example_item(name: str, ref: str, within: str | None = None) -> ExampleItem:
-    """The item of the example ``name`` that ``ref`` names (``item_ref``): the one way a test
-    reaches an example item, so that adding an item to an example moves no test off its own.
+    """The item of the example ``name`` that ``ref`` names (``item_ref``), with its place in the
+    document: how a test reaches an item of an example's JSON, so that adding an item to an
+    example moves no test off its own. (A test that holds an example as parsed models picks an
+    item by its ref from those.)
 
-    ``within`` is a list's key (``"pulls"``, ``"attention"``), for a ref that more than one list
-    of the document holds. Exactly one item must answer: none or several fails, naming them.
+    ``within`` is a list's key (``"accounts"``, ``"attention"``), for a ref that more than one
+    list of the document holds. Exactly one item must answer: none fails naming the refs the
+    document does hold, and several fails naming where each is.
     """
-    found = [item for item in _items(example(name), (), within) if item_ref(item.value) == ref]
-    assert len(found) == 1, (name, ref, within, [item.path for item in found])
+    items = list(_items(example(name), (), within))
+    found = [item for item in items if item_ref(item.value) == ref]
+    where = name if within is None else f"{name}, within {within}"
+    if not found:
+        held = sorted({held for item in items if (held := item_ref(item.value)) is not None})
+        unknown = f"no item named {ref} in {where}; it holds: {', '.join(held)}"
+        raise AssertionError(unknown)
+    if len(found) > 1:
+        places = ", ".join(str(item.path) for item in found)
+        several = f"{len(found)} items named {ref} in {where}, at: {places}"
+        raise AssertionError(several)
     (only,) = found
     return only
 
