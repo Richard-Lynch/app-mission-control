@@ -23,6 +23,9 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   in `project.mk`, the one place it is defined: `make collect` sends there by default.
 - The run is the machine's, not a checkout's: its project is `app-mission-control-local` whichever
   checkout starts it, so there is one dashboard and one volume of snapshots.
+- `make e2e` runs the same Compose file under a name and a port of the checkout's own, with no
+  restart policy. It removes what it made when it ends or is interrupted; a run killed outright
+  leaves a container that stops itself within ten minutes, and the checkout's next run removes it.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

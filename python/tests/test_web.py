@@ -64,6 +64,38 @@ def test_only_files_of_the_directory_are_served(web: TestClient, path: str) -> N
     assert "not served" not in reply.text
 
 
+def test_a_symbolic_link_in_the_directory_is_not_served(dist: Path, tmp_path: Path) -> None:
+    """Neither a link to a file, inside the directory or out, nor a file under a linked one."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "inner.txt").write_text("not served")
+    (dist / "leak.txt").symlink_to(tmp_path / "outside.txt")
+    (dist / "assets" / "alias.js").symlink_to(dist / "assets" / "index-abc123.js")
+    (dist / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with TestClient(create_app(Settings(web_dir=dist))) as web:
+        for path in ("/leak.txt", "/assets/alias.js", "/linked/inner.txt", "/linked"):
+            reply = web.get(path)
+            assert reply.status_code == 404, path
+            assert "not served" not in reply.text
+        assert web.get("/assets/index-abc123.js").status_code == 200  # the file itself still is
+
+
+def test_a_page_that_is_a_symbolic_link_fails_startup(tmp_path: Path) -> None:
+    (tmp_path / "page.html").write_text(PAGE)
+    directory = tmp_path / "dist"
+    directory.mkdir()
+    (directory / "index.html").symlink_to(tmp_path / "page.html")
+    with pytest.raises(ValueError, match=r"APP_MISSION_CONTROL_WEB_DIR: no index\.html in "):
+        create_app(Settings(web_dir=directory))
+
+
+def test_a_directory_named_through_a_link_is_served(dist: Path, tmp_path: Path) -> None:
+    """The setting names the directory: a link on the way to it is the operator's choice."""
+    (tmp_path / "current").symlink_to(dist, target_is_directory=True)
+    with TestClient(create_app(Settings(web_dir=tmp_path / "current"))) as web:
+        assert web.get("/").status_code == 200
+        assert web.get("/assets/index-abc123.js").status_code == 200
+
+
 def test_the_api_routes_win_over_the_files(web: TestClient) -> None:
     assert web.get("/healthz").json() == {"status": "ok"}
     assert web.get("/api/snapshots").status_code == 200

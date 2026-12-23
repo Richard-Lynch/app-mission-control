@@ -13,6 +13,13 @@ from app_mission_control.modules.collector.ports.outbound import (
 )
 
 EXAMPLE = "docs/collector.example.toml"
+MOVED = {
+    "interval_s": (
+        "no longer a top-level key: each source has its own, so set `interval_s` under "
+        "[github] and under [sessions]"
+    ),
+}
+"""Top-level keys the file once had, and where each went: the error says so, not just "extra"."""
 
 
 class TomlConfigLoader:
@@ -50,8 +57,16 @@ class TomlConfigLoader:
             return CollectorConfig.model_validate(document)
         except ValidationError as error:
             problems = "; ".join(
-                f"{'.'.join(str(part) for part in problem['loc']) or 'file'}: {problem['msg']}"
+                f"{'.'.join(str(part) for part in problem['loc']) or 'file'}: "
+                f"{_message(problem['type'], problem['loc'], problem['msg'])}"
                 for problem in error.errors()
             )
             msg = f"collector config {file} is invalid: {problems}"
             raise ConfigError(msg) from error
+
+
+def _message(kind: str, where: tuple[int | str, ...], message: str) -> str:
+    """What is wrong at ``where``: for a key that moved, where it went."""
+    if kind == "extra_forbidden" and len(where) == 1 and where[0] in MOVED:
+        return MOVED[str(where[0])]
+    return message

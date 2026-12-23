@@ -34,12 +34,14 @@ make local-down      # stop it; the last snapshots are kept
 | `make local-up` | Builds the web app, builds the production image with it inside, and starts one container that serves the API and the web app from one address: <http://127.0.0.1:8642>. The first run also builds this checkout's devcontainer, which takes a few minutes. |
 | Configure | Copy [docs/collector.example.toml](docs/collector.example.toml) to `~/.config/app-mission-control/collector.toml` and name the GitHub owners or repos to scan. That file names real repos, so it lives on the host, outside git. See [Collector](#collector-on-the-host). |
 | `make collect` | Runs both collectors once on the host, where `gh` and `ccs` are signed in, and sends what they gather to the app. Reload the page. |
-| `make collect-watch` | Keeps collecting until interrupted, each source on its own interval, and keeps going when a round fails. Nothing is installed to run it permanently: that is a Mac configuration change, tracked separately. |
+| `make collect-watch` | Keeps collecting until interrupted, each source on its own interval, and keeps going when a round fails or raises: the error's type and location are logged (never its message or a traceback) and that source tries again after its interval. Reports go to stdout, one JSON line a round, and logs to stderr. Nothing is installed to run it permanently: that is a Mac configuration change, tracked separately. |
 | `make local-down` | Stops and removes the container. The snapshots stay in a Docker volume (`app-mission-control-local_snapshots`), so the next `make local-up` shows them again, with their age. |
 
 **The address.** The port is 8642 unless you set `LOCAL_PORT` (in the environment, or
 `make local-up LOCAL_PORT=9000` with the same on `make collect`). It is defined once, in
-`project.mk`, and the collector sends there by default, so the two agree. The local run belongs
+`project.mk`, and the collector sends there by default, so the two agree. An address you export
+as `APP_MISSION_CONTROL_COLLECTOR_APP_URL` is left as it is: `make collect` sends there instead,
+and a config file's own `app_url` wins over both. The local run belongs
 to the machine, not to a checkout: whichever checkout starts it, it is the same container, port
 and volume.
 
@@ -116,7 +118,7 @@ and every problem in it.
 
 | Key | What it sets | Default |
 | --- | --- | --- |
-| `app_url` | where snapshots are sent | the local run (`make collect` hands over `http://127.0.0.1:<LOCAL_PORT>`) |
+| `app_url` | where snapshots are sent | `APP_MISSION_CONTROL_COLLECTOR_APP_URL` if you exported it, else the local run (`make collect` hands over `http://127.0.0.1:<LOCAL_PORT>`) |
 | `[github] owners`, `repos` | every repo of these owners, and these repos besides | none: the GitHub source then fails, saying so |
 | `[github] interval_s` | seconds between GitHub collections under `make collect-watch` | 900 |
 | `[github] rate_limit_floor` | rate-limit points left alone for everything else that uses `gh` | 1000 |
