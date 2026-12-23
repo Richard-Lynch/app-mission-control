@@ -27,6 +27,7 @@ from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
 from app_mission_control.modules.collector.domain.models import (
+    Collection,
     CollectorConfig,
     RunReport,
 )
@@ -251,11 +252,27 @@ def test_a_source_that_raises_leaves_the_other_sources_clock_alone() -> None:
     assert sorted(watched.slept) == [60, 60, 60, 900]  # GitHub's waits its own 900 s to retry
 
 
-def test_the_real_service_keeps_watching_a_source_whose_adapter_raises(
+class CrashingSource:
+    """A sessions source that raises what no source should, holding a secret in a local."""
+
+    name: SourceName = "sessions"
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def collect(self, config: CollectorConfig) -> Collection | None:
+        del config
+        self.asked += 1
+        token = SECRET
+        msg = f"the sessions source broke after {len(token)} characters"
+        raise RuntimeError(msg)
+
+
+def test_the_real_service_keeps_watching_a_source_that_crashes_and_logs_no_locals(
     loader: StaticLoader, github: FakeSource, sender: RecordingSender
 ) -> None:
-    """The service turns a source's own errors into a report; anything else comes out of it."""
-    broken = FakeSource("sessions", RuntimeError("the sessions source broke"))
+    """The service reports a crash as a failed cycle and logs its traceback: the plain one."""
+    broken = CrashingSource()
     service = CollectorService(
         loader=loader,
         sources=(github, broken),
@@ -269,11 +286,17 @@ def test_the_real_service_keeps_watching_a_source_whose_adapter_raises(
     result = CliRunner().invoke(app, ["collector", "run", "--watch"])
     assert isinstance(result.exception, ExceptionGroup)
     assert [type(error) for error in result.exception.exceptions] == [WatchStoppedError]
-    assert len(broken.configs) == 2  # it raised, waited its interval, and was asked again
+    assert broken.asked == 2  # it crashed, waited its interval, and was asked again
     assert sorted(watched.slept) == [60, 60, 900]
-    (line,) = result.stdout.splitlines()  # GitHub's cycle, sent all the same
-    assert json.loads(line)["results"] == [{"source": "github", "outcome": "sent", "detail": None}]
-    assert result.stderr.count("watch_cycle_raised") == 2
+    lines = [json.loads(line)["results"][0] for line in result.stdout.splitlines()]
+    assert sorted((line["source"], line["outcome"]) for line in lines) == [
+        ("github", "sent"),
+        ("sessions", "failed"),
+        ("sessions", "failed"),
+    ]
+    assert result.stderr.count("collection_crashed") == 2
+    assert "RuntimeError: the sessions source broke" in result.stderr  # the traceback, on the host
+    assert SECRET not in result.output  # but no frame's local variables, on either stream
 
 
 def test_a_repeated_source_is_watched_once() -> None:

@@ -46,7 +46,8 @@ over fake sources and name no real one.
 
 Its files: `adapters/github.py` (the source: one cycle, as D14 orders it), `adapters/github_queries.py`
 (the GraphQL documents, every one a `query`), `adapters/github_wire.py` (what `gh` answers, and how
-each node becomes the contract's shape), `domain/github_config.py` (the config's `[github]`
+each node becomes the contract's shape), `adapters/github_gh.py` (what a failed `gh` command means,
+in fixed words), `domain/github_config.py` (the config's `[github]`
 section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/modules/collector/`,
 `test_github.py`, `github_fake.py` (a `gh` double that answers by what is asked) and
 `github_responses.json` (answers in the live API's shape, with invented names).
@@ -61,11 +62,24 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
   window, or in a repo not scanned), asked for only where the snapshot holds fewer children than
   GitHub counts. The listing also says which of a repo's lists hold anything (no open issue, no
   milestone, nothing touched inside the window), and a query it shows to be empty is not sent.
-- Every list is paged to its end and held against GitHub's count. A failed query, a count that
-  differs, an item the contract refuses, a nested list cut short and a budget that reaches the
-  floor mid-cycle are each an entry in `errors` (target: the repo or the owner), and the snapshot
-  is partial. `SourceError` only when nothing is configured, `gh` cannot run or is not signed in,
-  or no repo could be listed at all.
+- Every list is paged to its end and held against GitHub's count. An item's nested lists (labels,
+  assignees, blocked-by, closing issues, check contexts) come one page each with the item; one
+  that is longer is asked for again on its own, by the item's number, and paged to its end, so a
+  PR with more than 100 check contexts gets its `checks.state` from all of them and the snapshot
+  stays complete. A cycle in which no list overflows sends none of those queries.
+- A failed query, a count that differs, paging that does not advance (a cursor seen before, a
+  page with nothing in it, more items than the count), an item GitHub withholds (a null node), an
+  item the contract refuses, a repo node that is not what was asked for, a nested list that
+  cannot be read whole and a budget that reaches the floor mid-cycle are each an entry in
+  `errors` (target: the repo or the owner), and the snapshot is partial. `SourceError` only when
+  nothing is configured, `gh` cannot run or is not signed in, or no repo could be listed at all.
+- A command that fails on an HTTP 5xx is run once more, at once, before it counts as failed:
+  every command only reads. Nothing else is retried.
+- What `gh` writes to stderr never goes into `errors` or a `SourceError`: a failure it knows
+  (not signed in, rate limit, not found, refused, a server error, unreachable) is named in fixed
+  words, with at most the HTTP status, and any other is `gh exited <code>`. A GraphQL error's
+  own message, from the answer's `errors`, is kept.
+- A timestamp in an answer must carry its time zone; one without is refused with the answer.
 - It logs `github_collected` with the points the cycle cost and the points left, or
   `github_cycle_skipped`.
 
@@ -113,8 +127,14 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   a 2xx raises: `SnapshotRejectedError` (the app refused it; the status and its reason) or
   `AppUnreachableError` (no answer, or a 5xx).
 - Command runner (`adapters/command.py`): runs a host command without a shell and with no input,
-  and answers with its exit code, stdout and stderr. A command that cannot be started or does not
-  finish in time is a `CommandError`.
+  and answers with its exit code, stdout and stderr. A command that cannot be started (an argument
+  holding a NUL included), does not finish in time, or writes more than 32 MiB to stdout or to
+  stderr is a `CommandError`. The command runs in a process group of its own: when it runs out of
+  time, goes over the bound or the run is cancelled, it is killed with everything it started.
+- One source never stops another (`application/service.py`): a source that raises anything, one
+  of the module's errors or not, is reported as `failed` and the next source still runs. An
+  error that is not the module's own is logged with its traceback (`collection_crashed`) and
+  reported by its type alone.
 
 ## Shape
 

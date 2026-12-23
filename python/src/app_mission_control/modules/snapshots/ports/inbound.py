@@ -15,6 +15,10 @@ class SnapshotSourceMismatchError(Exception):
     """A snapshot was sent to another source's address: nothing is stored."""
 
 
+class SnapshotOverLimitError(Exception):
+    """A snapshot goes past a limit ingest holds (``domain/limits.py``): nothing is stored."""
+
+
 class SnapshotUnreadableError(Exception):
     """What the store holds for a source is corrupt or of another schema: it is not "absent"."""
 
@@ -32,6 +36,8 @@ class SnapshotsUseCases(Protocol):
 
         Raises:
             SnapshotSourceMismatchError: The snapshot names another source; nothing is stored.
+            SnapshotOverLimitError: A ref's number is too long, or a parent chain too deep;
+                nothing is stored.
         """
         ...
 

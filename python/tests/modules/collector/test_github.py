@@ -18,6 +18,9 @@ from app_mission_control.modules.collector.adapters.config import (
 from app_mission_control.modules.collector.adapters.github import (
     build_source,
 )
+from app_mission_control.modules.collector.adapters.github_gh import (
+    failure,
+)
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
@@ -44,14 +47,18 @@ from tests.modules.collector.fakes import (
 from tests.modules.collector.github_fake import (
     Answer,
     FakeGh,
+    InTurn,
     body,
     busy_repo,
     check_run,
     failed,
+    issue_list,
     issue_node,
     issues,
+    item,
     owner_repos,
     page,
+    pull_list,
     pull_node,
     pulls,
     recorded,
@@ -259,6 +266,11 @@ async def test_a_tree_github_reports_as_a_loop_is_still_walked_to_an_end() -> No
         ([check_run("lint", "SUCCESS"), check_run("test", None, "IN_PROGRESS")], ("pending", [])),
         ([check_run("test", None, "QUEUED")], ("pending", [])),
         ([status_context("licence", "PENDING")], ("pending", [])),
+        # A status a rule requires and nobody has reported yet is still awaited.
+        ([status_context("licence", "EXPECTED")], ("pending", [])),
+        # Waiting on a person, or overtaken by a newer run: neither is a failed check (4.1).
+        ([check_run("deploy", "ACTION_REQUIRED")], ("passing", [])),
+        ([check_run("lint", "STALE"), check_run("test", "SUCCESS")], ("passing", [])),
         ([check_run("lint", "FAILURE"), check_run("test", "SUCCESS")], ("failing", ["lint"])),
         ([check_run("build", "TIMED_OUT")], ("failing", ["build"])),
         ([check_run("build", "STARTUP_FAILURE")], ("failing", ["build"])),
@@ -314,6 +326,14 @@ async def test_a_pull_carries_review_merge_state_closing_issues_and_a_ghost_auth
         None,
         "unknown",
     )
+    assert collection.complete
+
+
+@pytest.mark.anyio
+async def test_an_issue_closed_as_a_duplicate_says_so() -> None:
+    closed = issue_node("acme/rocket#2", closed_at=IN_WINDOW) | {"stateReason": "DUPLICATE"}
+    data, collection, _ = await collected(one_repo() | {"ClosedIssues acme/rocket": issues(closed)})
+    assert [(issue.state, issue.state_reason) for issue in data.issues] == [("closed", "duplicate")]
     assert collection.complete
 
 
@@ -404,7 +424,7 @@ async def test_an_empty_repo_with_open_items_gets_its_default_branch_over_rest()
     data, collection, gh = await collected(answers)
     assert [(repo.repo, repo.default_branch) for repo in data.repos] == [("acme/ideas", "trunk")]
     assert [issue.ref for issue in data.issues] == ["acme/ideas#1"]
-    assert problems(collection) == [("acme/notes", "default branch: gh: Not Found (HTTP 404)")]
+    assert problems(collection) == [("acme/notes", "default branch: not found")]
     assert "OpenIssues acme/notes" not in gh.keys
 
 
@@ -495,14 +515,15 @@ async def test_a_failed_page_makes_the_snapshot_partial_and_names_what_failed() 
         ),
         "OpenIssues acme/rocket after=cursor-issues-1": failed(
             "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)\nmore lines\n"
-        ),
+        ),  # every time it is asked: the one more try fails too
         "OpenPulls acme/rocket": pulls(pull_node("acme/rocket#5")),
     }
     data, collection, gh = await collected(answers)
     assert not collection.complete
     assert problems(collection) == [
-        ("acme/rocket", "open issues: gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        ("acme/rocket", "open issues: GitHub had a server error (HTTP 502)")
     ]
+    assert gh.keys.count("OpenIssues acme/rocket after=cursor-issues-1") == 2  # and no third
     # The page before it, the rest of the repo and the other repo are still collected.
     assert [issue.ref for issue in data.issues] == ["acme/launchpad#7", "acme/rocket#1"]
     assert [pull.ref for pull in data.pulls] == ["acme/rocket#5"]
@@ -531,12 +552,8 @@ async def test_a_failed_page_makes_the_snapshot_partial_and_names_what_failed() 
             ),
             "open issues: GitHub counted 2, sent 1",
         ),
-        (
-            issues(issue_node("acme/rocket#1", labels=page([{"name": "kind:build"}], total=60))),
-            "issue acme/rocket#1: more labels than sent",
-        ),
         (body(repository=None), "open issues: not found"),
-        (failed("", {"message": "Bad credentials"}), "open issues: gh exited 1 with no data"),
+        (failed("", {"message": "Bad credentials"}), "open issues: gh exited 1"),
         (
             CommandError("gh did not finish in 60 s"),
             "open issues: gh did not finish in 60 s",
@@ -564,15 +581,484 @@ async def test_fewer_items_than_github_counted_is_an_error_never_a_whole_list(
 
 
 @pytest.mark.anyio
-async def test_a_pull_with_more_checks_than_sent_is_an_error() -> None:
+async def test_an_item_withheld_before_the_window_closes_is_an_error() -> None:
+    """The merged and closed PRs stop early, so no count catches a null among them."""
     answers = one_repo() | {
-        "OpenPulls acme/rocket": pulls(
-            pull_node("acme/rocket#5", checks=[check_run("lint", "SUCCESS")], checks_total=140)
+        "RecentPulls acme/rocket": body(
+            repository={
+                "pullRequests": page(
+                    [
+                        pull_node("acme/rocket#7", state="MERGED", ended_at=IN_WINDOW),
+                        None,
+                        pull_node("acme/rocket#9", state="CLOSED", ended_at=LONG_AGO)
+                        | {"updatedAt": LONG_AGO},
+                        None,  # after the first one outside the window: not asked for
+                    ],
+                    total=40,
+                    cursor="cursor-pulls-1",
+                )
+            }
+        )
+    }
+    data, collection, gh = await collected(answers)
+    assert problems(collection) == [
+        ("acme/rocket", "merged and closed PRs: GitHub withheld 1 of the items listed")
+    ]
+    assert not collection.complete
+    assert [pull.ref for pull in data.pulls] == ["acme/rocket#7"]
+    assert "RecentPulls acme/rocket after=cursor-pulls-1" not in gh.keys
+
+
+@pytest.mark.anyio
+async def test_an_item_withheld_after_the_window_closed_is_not_missed() -> None:
+    answers = one_repo() | {
+        "RecentPulls acme/rocket": body(
+            repository={
+                "pullRequests": page(
+                    [
+                        pull_node("acme/rocket#7", state="MERGED", ended_at=IN_WINDOW),
+                        pull_node("acme/rocket#9", state="CLOSED", ended_at=LONG_AGO)
+                        | {"updatedAt": LONG_AGO},
+                        None,
+                    ],
+                    total=40,
+                    cursor="cursor-pulls-1",
+                )
+            }
         )
     }
     data, collection, _ = await collected(answers)
-    assert problems(collection) == [("acme/rocket", "PR #5: more checks than sent")]
-    assert [pull.ref for pull in data.pulls] == ["acme/rocket#5"]
+    assert collection.complete
+    assert [pull.ref for pull in data.pulls] == ["acme/rocket#7"]
+
+
+@pytest.mark.parametrize(
+    ("latest", "key", "connection", "message"),
+    [
+        ("latestIssue", "ClosedIssues acme/rocket", "issues", "closed issues"),
+        (
+            "latestPull",
+            "RecentPulls acme/rocket",
+            "pullRequests",
+            "merged and closed PRs",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_withheld_latest_item_counts_as_activity(
+    latest: str, key: str, connection: str, message: str
+) -> None:
+    """Nothing open and no push: only the latest item could say the repo is active, and it is
+    null. The repo is detailed all the same, and what is missing there makes it partial."""
+    idle = repo_node("acme/rocket", pushed_at=LONG_AGO) | {latest: {"nodes": [None]}}
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(idle),
+        key: body(repository={connection: page([None])}),
+    }
+    data, collection, gh = await collected(answers)
+    assert key in gh.keys
+    assert problems(collection) == [("acme/rocket", f"{message}: GitHub counted 1, sent 0")]
+    assert not collection.complete
+    assert [repo.repo for repo in data.repos] == ["acme/rocket"]
+
+
+# --- an item's nested lists are paged for the item that overflows
+
+
+@pytest.mark.parametrize(
+    ("field", "query", "nodes", "attribute", "expected"),
+    [
+        (
+            "labels",
+            "IssueLabels",
+            [{"name": "kind:build"}, {"name": "area:engine"}, {"name": "size:small"}],
+            "labels",
+            ["kind:build", "area:engine", "size:small"],
+        ),
+        (
+            "assignees",
+            "IssueAssignees",
+            [
+                {"login": "ada-example"},
+                {"login": "grace-example"},
+                {"login": "alan-example"},
+            ],
+            "assignees",
+            ["ada-example", "grace-example", "alan-example"],
+        ),
+        (
+            "blockedBy",
+            "IssueBlockedBy",
+            [item("acme/rocket#2"), item("acme/launchpad#8"), item("acme/rocket#4")],
+            "blocked_by",
+            ["acme/rocket#2", "acme/launchpad#8", "acme/rocket#4"],
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_an_issues_list_longer_than_its_page_is_paged_to_its_end(
+    field: str, query: str, nodes: list[Json], attribute: str, expected: list[str]
+) -> None:
+    short = issue_node("acme/rocket#1") | {field: page(nodes[:1], total=3)}
+    answers = one_repo() | {
+        "OpenIssues acme/rocket": issues(short, issue_node("acme/rocket#2")),
+        f"{query} acme/rocket#1": issue_list(
+            field, page(nodes[:2], total=3, cursor="cursor-list-1")
+        ),
+        f"{query} acme/rocket#1 after=cursor-list-1": issue_list(field, page(nodes[2:], total=3)),
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    first, second = data.issues
+    assert getattr(first, attribute) == expected
+    assert getattr(second, attribute) == []
+    # Only the list that overflowed, and only for the item it overflowed on.
+    assert [key for key in gh.keys if key.startswith("Issue")] == [
+        f"{query} acme/rocket#1",
+        f"{query} acme/rocket#1 after=cursor-list-1",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_pulls_closing_issues_longer_than_their_page_are_paged_to_their_end() -> None:
+    closes = [f"acme/rocket#{number}" for number in range(1, 4)]
+    short = pull_node("acme/rocket#5") | {
+        "closingIssuesReferences": page([item(closes[0])], total=3)
+    }
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(short),
+        "PullClosingIssues acme/rocket#5": pull_list(
+            "closingIssuesReferences",
+            page([item(ref) for ref in closes[:2]], total=3, cursor="cursor-list-1"),
+        ),
+        "PullClosingIssues acme/rocket#5 after=cursor-list-1": pull_list(
+            "closingIssuesReferences", page([item(closes[2])], total=3)
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [pull.closes for pull in data.pulls] == [closes]
+    assert not [key for key in gh.keys if key.startswith("PullChecks")]
+
+
+@pytest.mark.anyio
+async def test_a_pull_with_more_than_a_page_of_checks_gets_its_state_from_all_of_them() -> None:
+    """The first 100 pass and the 101st fails: the PR is failing, and the snapshot complete."""
+    passing = [check_run(f"shard-{number}", "SUCCESS") for number in range(100)]
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(
+            pull_node("acme/rocket#5", checks=passing, checks_total=101),
+            pull_node("acme/rocket#6", checks=[check_run("lint", "SUCCESS")]),
+        ),
+        "PullChecks acme/rocket#5": pull_list(
+            "contexts", page(passing, total=101, cursor="cursor-checks-1")
+        ),
+        "PullChecks acme/rocket#5 after=cursor-checks-1": pull_list(
+            "contexts", page([check_run("deploy", "FAILURE")], total=101)
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [(pull.checks.state, pull.checks.failing) for pull in data.pulls] == [
+        ("failing", ["deploy"]),
+        ("passing", []),
+    ]
+    assert [key for key in gh.keys if key.startswith("Pull")] == [
+        "PullChecks acme/rocket#5",
+        "PullChecks acme/rocket#5 after=cursor-checks-1",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (failed("gh: HTTP 404: Not Found"), "PR #5: checks: not found"),
+        (body(repository={"pullRequest": None}), "PR #5: checks: not found"),
+        # A check GitHub will not show arrives as null: the list is still not whole.
+        (
+            pull_list("contexts", page([check_run("lint", "SUCCESS"), None], total=2)),
+            "PR #5: checks: GitHub counted 2, sent 1",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_nested_list_that_cannot_be_read_whole_is_an_error(
+    answer: Answer, message: str
+) -> None:
+    """The item is kept with the page that came with it, and the snapshot is partial."""
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(
+            pull_node("acme/rocket#5", checks=[check_run("lint", "SUCCESS")], checks_total=2)
+        ),
+        "PullChecks acme/rocket#5": answer,
+    }
+    data, collection, _ = await collected(answers)
+    assert problems(collection) == [("acme/rocket", message)]
+    assert not collection.complete
+    assert [(pull.ref, pull.checks.state) for pull in data.pulls] == [("acme/rocket#5", "passing")]
+
+
+@pytest.mark.anyio
+async def test_a_normal_cycle_asks_for_no_nested_list() -> None:
+    """The recorded cycle overflows nowhere: it costs what it did before nested lists paged."""
+    _, _, gh = await collected(recorded())
+    nested = (
+        "IssueLabels",
+        "IssueAssignees",
+        "IssueBlockedBy",
+        "PullClosingIssues",
+        "PullChecks",
+    )
+    assert not [key for key in gh.keys if key.startswith(nested)]
+
+
+# --- paging that does not advance ends with an error
+
+
+@pytest.mark.parametrize(
+    ("pages", "message", "asked", "kept"),
+    [
+        # The third page hands back the first page's cursor: followed, it would never end.
+        (
+            {
+                "OpenIssues acme/rocket": issues(
+                    issue_node("acme/rocket#1"), total=9, cursor="cursor-a"
+                ),
+                "OpenIssues acme/rocket after=cursor-a": issues(
+                    issue_node("acme/rocket#2"), total=9, cursor="cursor-b"
+                ),
+                "OpenIssues acme/rocket after=cursor-b": issues(
+                    issue_node("acme/rocket#3"), total=9, cursor="cursor-a"
+                ),
+            },
+            "open issues: GitHub sent the same cursor twice",
+            3,
+            3,
+        ),
+        # A page that points at itself.
+        (
+            {
+                "OpenIssues acme/rocket": issues(
+                    issue_node("acme/rocket#1"), total=9, cursor="cursor-a"
+                ),
+                "OpenIssues acme/rocket after=cursor-a": issues(
+                    issue_node("acme/rocket#2"), total=9, cursor="cursor-a"
+                ),
+            },
+            "open issues: GitHub sent the same cursor twice",
+            2,
+            2,
+        ),
+        # A page that adds nothing and says there is more.
+        (
+            {
+                "OpenIssues acme/rocket": issues(
+                    issue_node("acme/rocket#1"), total=2, cursor="cursor-a"
+                ),
+                "OpenIssues acme/rocket after=cursor-a": issues(total=2, cursor="cursor-b"),
+            },
+            "open issues: GitHub sent a page with nothing in it and said there is more",
+            2,
+            1,
+        ),
+        # More items than GitHub counted, with more still to come.
+        (
+            {
+                "OpenIssues acme/rocket": issues(
+                    issue_node("acme/rocket#1"), total=1, cursor="cursor-a"
+                ),
+                "OpenIssues acme/rocket after=cursor-a": issues(
+                    issue_node("acme/rocket#2"), total=1, cursor="cursor-b"
+                ),
+            },
+            "open issues: GitHub counted 1, sent more",
+            2,
+            2,
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_paging_that_does_not_advance_stops_with_an_error(
+    pages: dict[str, Answer], message: str, asked: int, kept: int
+) -> None:
+    data, collection, gh = await collected(one_repo() | pages)
+    assert problems(collection) == [("acme/rocket", message)]
+    assert not collection.complete
+    assert len([key for key in gh.keys if key.startswith("OpenIssues")]) == asked
+    assert len(data.issues) == kept
+
+
+# --- what gh says on stderr never reaches the snapshot
+
+HOSTILE = (
+    "gh: open /invented/place/hosts.yml: permission denied\n"
+    "<script>alert(1)</script> an invented credential, acme/hidden-repo\n"
+)
+
+
+@pytest.mark.anyio
+async def test_gh_stderr_never_reaches_the_snapshots_errors() -> None:
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(
+            repo_node("acme/ideas", open_issues=1, branch=None),
+            busy_repo("acme/rocket"),
+        ),
+        "GET repos/acme/ideas": failed(HOSTILE),
+        "Milestones acme/rocket": failed(HOSTILE),
+        "OpenIssues acme/rocket": failed(HOSTILE, {"data": None}),
+        "OpenPulls acme/rocket": failed(HOSTILE + "gh: HTTP 418: I'm a teapot"),
+    }
+    _, collection, _ = await collected(answers)
+    assert problems(collection) == [
+        ("acme/ideas", "default branch: gh exited 1"),
+        ("acme/rocket", "milestones: gh exited 1"),
+        ("acme/rocket", "open issues: gh exited 1"),
+        ("acme/rocket", "open PRs: GitHub answered HTTP 418"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_gh_stderr_is_not_in_the_reason_a_cycle_fails_for_either() -> None:
+    gh = FakeGh({"GET rate_limit": failed(HOSTILE)})
+    with pytest.raises(SourceError) as raised:
+        await build_source(clock=FixedClock(), runner=gh).collect(config())
+    assert str(raised.value) == "gh api rate_limit failed: gh exited 1"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "text"),
+    [
+        (
+            "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+            "GitHub had a server error (HTTP 502)",
+        ),
+        (
+            "gh: HTTP 401: Bad credentials (https://api.github.com/graphql)",
+            "gh is not signed in",
+        ),
+        (
+            "To get started with GitHub CLI, please run:  gh auth login",
+            "gh is not signed in",
+        ),
+        (
+            "gh: Resource not accessible by integration (HTTP 403)",
+            "GitHub refused access",
+        ),
+        (
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "GitHub's rate limit was reached",
+        ),
+        (
+            "gh: You have exceeded a secondary rate limit",
+            "GitHub's rate limit was reached",
+        ),
+        ("gh: Not Found (HTTP 404)", "not found"),
+        ("error connecting to api.github.com", "GitHub could not be reached"),
+        ("dial tcp: lookup api.github.com: i/o timeout", "GitHub could not be reached"),
+        ("gh: HTTP 422: Unprocessable", "GitHub answered HTTP 422"),
+        ("something nobody has seen before", "gh exited 3"),
+        ("", "gh exited 3"),
+    ],
+)
+def test_a_known_gh_failure_is_named_in_fixed_words(stderr: str, text: str) -> None:
+    assert failure(CommandResult(returncode=3, stdout="", stderr=stderr)) == text
+
+
+# --- odd answers
+
+
+@pytest.mark.parametrize(
+    ("key", "answer", "message"),
+    [
+        (
+            "OpenIssues acme/rocket",
+            issues(issue_node("acme/rocket#1", updated_at="2025-12-30T10:00:00")),
+            "open issues: an answer that is not the data asked for: ",
+        ),
+        # On the path that compares it with the window's start, where it used to raise.
+        (
+            "RecentPulls acme/rocket",
+            pulls(
+                pull_node(
+                    "acme/rocket#7",
+                    state="MERGED",
+                    ended_at=IN_WINDOW,
+                    updated_at="2025-12-30T10:00:00",
+                )
+            ),
+            "merged and closed PRs: an answer that is not the data asked for: ",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_timestamp_without_a_time_zone_is_a_validation_error_not_a_crash(
+    key: str, answer: Answer, message: str
+) -> None:
+    _, collection, _ = await collected(one_repo() | {key: answer})
+    [(target, problem)] = problems(collection)
+    assert target == "acme/rocket"
+    assert problem.startswith(message)
+    assert problem.endswith("updatedAt: Input should have timezone info")
+    assert not collection.complete
+
+
+@pytest.mark.anyio
+async def test_one_malformed_repo_is_skipped_and_recorded_not_the_owners_whole_listing() -> None:
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(
+            busy_repo("acme/launchpad"),
+            {"nameWithOwner": "acme/broken", "url": 7},
+            repo_node("acme/silo", open_issues=1, pushed_at="2025-06-01T00:00:00"),
+            busy_repo("acme/rocket") | {"nameWithOwner": "<script>alert(1)</script>", "url": None},
+            busy_repo("acme/rocket"),
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert [repo.repo for repo in data.repos] == ["acme/launchpad", "acme/rocket"]
+    assert not collection.complete
+    assert [(target, message.split(";")[0]) for target, message in problems(collection)] == [
+        ("acme", "repo acme/broken: url: Input should be a valid string"),
+        ("acme", "repo acme/silo: pushedAt: Input should have timezone info"),
+        ("acme", "repo (unnamed): url: Input should be a valid string"),
+    ]
+    assert "OpenIssues acme/rocket" in gh.keys
+    assert not [key for key in gh.keys if "broken" in key or "silo" in key]
+
+
+# --- a server error is tried once more
+
+
+@pytest.mark.anyio
+async def test_a_server_error_on_a_query_is_tried_once_more() -> None:
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(
+            repo_node("acme/ideas", open_issues=1, branch=None),
+            busy_repo("acme/rocket"),
+        ),
+        "GET repos/acme/ideas": InTurn([failed("gh: HTTP 503"), {"default_branch": "trunk"}]),
+        "OpenIssues acme/ideas": issues(issue_node("acme/ideas#1")),
+        "OpenIssues acme/rocket": InTurn(
+            [failed("gh: HTTP 502: Bad Gateway"), issues(issue_node("acme/rocket#1"))]
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [issue.ref for issue in data.issues] == ["acme/ideas#1", "acme/rocket#1"]
+    assert gh.keys.count("OpenIssues acme/rocket") == 2
+    assert gh.keys.count("GET repos/acme/ideas") == 2
+
+
+@pytest.mark.anyio
+async def test_a_failure_that_is_not_a_server_error_is_not_tried_again() -> None:
+    answers = one_repo() | {
+        "OpenIssues acme/rocket": InTurn(
+            [failed("gh: HTTP 404: Not Found"), issues(issue_node("acme/rocket#1"))]
+        ),
+    }
+    data, collection, gh = await collected(answers)
+    assert problems(collection) == [("acme/rocket", "open issues: not found")]
+    assert gh.keys.count("OpenIssues acme/rocket") == 1
+    assert data.issues == []
 
 
 @pytest.mark.anyio
@@ -752,7 +1238,7 @@ async def test_a_repo_or_an_owner_that_cannot_be_read_is_an_error_beside_the_res
                 )
             },
             None,
-            "gh api rate_limit failed: To get started with GitHub CLI, please run:  gh auth login",
+            "gh api rate_limit failed: gh is not signed in",
         ),
         (
             {"GET rate_limit": {"message": "nope"}},
@@ -762,7 +1248,7 @@ async def test_a_repo_or_an_owner_that_cannot_be_read_is_an_error_beside_the_res
         (
             {"OwnerRepos acme": failed("gh: HTTP 502: Bad Gateway")},
             None,
-            "acme: repos: gh: HTTP 502: Bad Gateway",
+            r"acme: repos: GitHub had a server error \(HTTP 502\)",
         ),
     ],
 )

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastmcp import FastMCP
 from pydantic import BaseModel
 from starlette.routing import Route
@@ -17,6 +18,7 @@ from app_mission_control.guard import RequestGuard
 from app_mission_control.module import Module
 from app_mission_control.registry import build_modules
 from app_mission_control.settings import Settings
+from app_mission_control.validation import validation_refusal
 from app_mission_control.web import serve_web_app
 
 SERVICE = "app-mission-control"
@@ -81,6 +83,8 @@ def create_app(
         allowed_hosts=settings.allowed_hosts,
         max_body_bytes=settings.max_body_bytes,
     )
+    # A 422 says what is wrong and where, bounded, and never sends the request's values back.
+    app.add_exception_handler(RequestValidationError, validation_refusal)
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> Health:

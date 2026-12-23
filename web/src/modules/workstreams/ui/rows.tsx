@@ -1,120 +1,15 @@
-// The rows the views share: an attention item, a workstream's facts, a pull request, a session, a
+// The rows the views share (the attention list has its own file, Attention.tsx): a workstream's facts, a pull request, a session, a
 // milestone. Each row's left rail and tags carry its state in shape and words, never colour alone.
 import type { ReactNode } from 'react';
 
 import type { PullGroup } from '../domain/rules.ts';
-import { emptyText, formatDate, plural, pullGroup } from '../domain/rules.ts';
-import type {
-  AttentionItem,
-  AttentionRule,
-  Card,
-  Freshness,
-  Milestone,
-  Pull,
-  ReviewDecision,
-  Session,
-  Severity,
-} from '../domain/schemas.ts';
-import { SOURCES } from '../domain/schemas.ts';
+import { formatDate, plural, pullGroup } from '../domain/rules.ts';
+import type { Card, Milestone, Pull, ReviewDecision, Session } from '../domain/schemas.ts';
 import type { Look } from './looks.ts';
 import { CHECKS, SESSION_STATES, checksText, sessionName } from './looks.ts';
-import type { Shape, Tone } from './parts.tsx';
-import { Ago, Mark, Out, Progress, Section, Tag } from './parts.tsx';
+import type { Tone } from './parts.tsx';
+import { Ago, Out, Progress, Tag } from './parts.tsx';
 import { sessionsHref, workstreamHref } from './route.ts';
-
-// Attention (U2).
-
-const RULES: Record<AttentionRule, string> = {
-  'stale-source': 'No fresh data',
-  'partial-source': 'Partial data',
-  'pr-failing': 'Checks failing',
-  'pr-ready': 'Ready to merge',
-  'session-waiting': 'Waiting on you',
-  'session-failed': 'Session failed',
-  'issue-ready': 'Ready to start',
-  'issue-orphan': 'In no workstream',
-};
-
-const SEVERITIES: { severity: Severity; title: string; shape: Shape }[] = [
-  { severity: 'act', title: 'Needs you', shape: 'alert' },
-  { severity: 'watch', title: 'Worth a look', shape: 'ring' },
-];
-
-function AttentionSubject({ item }: { item: AttentionItem }) {
-  if (item.url !== null) {
-    return (
-      <>
-        <Out href={item.url}>{item.title}</Out> <span className="ref">{item.ref}</span>
-      </>
-    );
-  }
-  if (item.ref.startsWith('session:')) {
-    return <a href={sessionsHref()}>{item.title}</a>;
-  }
-  if (item.ref.startsWith('source:')) {
-    return <span>{item.title} collector</span>;
-  }
-  // An issue or a PR with no URL: named as what it is, with nothing to follow.
-  return (
-    <>
-      <span>{item.title}</span> <span className="ref">{item.ref}</span>
-    </>
-  );
-}
-
-/**
- * The attention list: what needs the reader (`act`) always above what is only worth a look
- * (`watch`), whatever order the items arrive in.
- */
-export function Attention({
-  items,
-  freshness,
-  inWorkstream = false,
-}: {
-  items: readonly AttentionItem[];
-  freshness: Freshness;
-  /** On a workstream's own page, where naming the workstream again says nothing. */
-  inWorkstream?: boolean;
-}) {
-  return (
-    <Section title="Attention" count={items.length}>
-      {items.length === 0 && (
-        <p className="empty">{emptyText('Nothing needs you right now.', freshness, SOURCES)}</p>
-      )}
-      {SEVERITIES.map(({ severity, title, shape }) => {
-        const of = items.filter((item) => item.severity === severity);
-        return (
-          of.length > 0 && (
-            <div key={severity} className={`attention attention--${severity}`}>
-              <h3>
-                <Mark shape={shape} />
-                {title} <span className="count">{of.length}</span>
-              </h3>
-              <ul className="rows" aria-label={title}>
-                {of.map((item) => (
-                  <li key={`${item.rule} ${item.ref}`} className={`row row--${severity}`}>
-                    <p className="row-main">
-                      <AttentionSubject item={item} />
-                    </p>
-                    <p className="row-meta">
-                      <strong>{RULES[item.rule]}</strong>
-                      {!inWorkstream && item.workstream !== null && (
-                        <>
-                          {' in '}
-                          <a href={workstreamHref(item.workstream)}>{item.workstream}</a>
-                        </>
-                      )}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )
-        );
-      })}
-    </Section>
-  );
-}
 
 // A workstream's facts: on its card (V1) and at the head of its page (V2).
 

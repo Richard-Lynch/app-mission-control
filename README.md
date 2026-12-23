@@ -142,7 +142,8 @@ older than 15 minutes, 30 for GitHub.
   its open counts first and details only those with open items or activity in the last 14 days,
   one after another (D14). GitHub's rate limit is shared with everything else that uses `gh`: a
   cycle that starts below `rate_limit_floor` (1,000 points) is reported as skipped and sends
-  nothing, and what a cycle cost is logged (`github_collected`). A query that fails, or a list
+  nothing, and what a cycle cost is logged (`github_collected`). A query that fails (after one more
+  try when GitHub answered a server error), or a list
   shorter than GitHub counted, is named in the snapshot's `errors` and the snapshot is sent as
   partial; the run exits 1 only when nothing could be collected or the app did not store it.
 

@@ -15,13 +15,17 @@ One cycle follows design D14:
 4. The closed descendants of every open epic (D5), wherever they are: an epic's children are
    asked for only when the snapshot does not hold them all yet.
 
-Every list is paged to its end and held against GitHub's own count. A query that fails, a count
-that does not match, an item the contract refuses and a budget that reaches the floor mid-cycle
-each become an entry in ``errors``: the snapshot is then sent as partial (D3), never as a short
-list presented as whole.
+Every list is paged to its end and held against GitHub's own count, an item's nested lists
+(labels, assignees, blocked-by, closing issues, check contexts) included: one longer than the page
+that came with its item is asked for again on its own. A query that fails (after one more try
+when GitHub answered a server error), a count that does not match, paging that does not advance,
+an item the contract refuses and a budget that reaches the floor mid-cycle each become an entry in
+``errors``: the snapshot is then sent as partial (D3), never as a short list presented as whole.
+What ``gh`` writes to stderr never goes into an entry (``github_gh.py``).
 """
 
 import dataclasses
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Literal
@@ -32,11 +36,20 @@ from pydantic import ValidationError
 from app_mission_control.modules.collector.adapters import (
     github_queries as queries,
 )
+from app_mission_control.modules.collector.adapters.github_gh import (
+    failure,
+    server_error,
+)
 from app_mission_control.modules.collector.adapters.github_wire import (
+    CheckContext,
+    CheckRollup,
     Connection,
     GraphResponse,
     IssueNode,
+    ItemNode,
+    Login,
     MilestoneNode,
+    Named,
     PullNode,
     QueryData,
     RepoNode,
@@ -78,6 +91,8 @@ GH_API = ("gh", "api", "--hostname", "github.com")
 """Every command starts so: github.com whatever the host's default is (D12 allows no other)."""
 REST_GET = (*GH_API, "--method", "GET")
 MESSAGE_LIMIT = 300
+REPO_NAME = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
+"""What a repo's ``owner/name`` looks like: a name that is not so is not repeated in an error."""
 
 type Variables = Mapping[str, str | int]
 
@@ -218,12 +233,12 @@ class GithubSource:
             SourceError: ``gh`` cannot be run, is not signed in, or answered something else.
         """
         try:
-            result = await self._runner.run([*REST_GET, "rate_limit"])
-        except CommandError as error:
+            result = await self._run([*REST_GET, "rate_limit"])
+        except GhQueryError as error:
             msg = f"gh cannot be run: {error}"
             raise SourceError(msg) from error
         if result.returncode != 0:
-            msg = f"gh api rate_limit failed: {_brief(result.stderr) or 'no reason given'}"
+            msg = f"gh api rate_limit failed: {failure(result)}"
             raise SourceError(msg)
         try:
             return RestRateLimit.model_validate_json(result.stdout).resources.graphql.remaining
@@ -236,8 +251,14 @@ class GithubSource:
         listed: dict[str, RepoNode] = {}
         for owner in settings.owners:
             ask = _Ask(owner, "repos", queries.OWNER_REPOS, {"owner": owner})
-            nodes = await self._pages(cycle, ask, _owner_repos)
-            listed.update({node.name_with_owner: node for node in nodes})
+            for raw in await self._pages(cycle, ask, _owner_repos):
+                # One by one: a repo that is not what was asked for is left out alone.
+                try:
+                    node = RepoNode.model_validate(raw)
+                except ValidationError as error:
+                    cycle.error(owner, f"repo {_repo_name(raw)}: {_problems(error)}")
+                    continue
+                listed[node.name_with_owner] = node
         known = {repo.lower() for repo in listed}
         for repo in settings.repos:
             if repo.lower() in known:
@@ -271,8 +292,7 @@ class GithubSource:
             cycle.error(repo, f"default branch: {error}")
             return None
         if result.returncode != 0:
-            reason = _brief(result.stderr) or f"gh exited {result.returncode}"
-            cycle.error(repo, f"default branch: {reason}")
+            cycle.error(repo, f"default branch: {failure(result)}")
             return None
         try:
             return RestRepo.model_validate_json(result.stdout).default_branch
@@ -311,7 +331,7 @@ class GithubSource:
         recent = [
             issue for issue in closed if issue.closed_at is not None and issue.closed_at >= since
         ]
-        return _built_issues(cycle, repo, [*opened, *recent])
+        return await self._built_issues(cycle, repo, [*opened, *recent])
 
     async def _pulls(self, cycle: _Cycle, node: RepoNode, since: datetime) -> list[GithubPull]:
         """Every open PR of the repo, and those merged or closed inside the window.
@@ -338,12 +358,9 @@ class GithubSource:
         built: list[GithubPull] = []
         for pull in [*opened, *recent]:
             try:
-                built.append(to_pull(pull))
+                built.append(to_pull(await self._whole_pull(cycle, repo, pull)))
             except ValidationError as error:
                 cycle.error(repo, f"PR #{pull.number}: {_problems(error)}")
-                continue
-            if pull.cut_short:
-                cycle.error(repo, f"PR #{pull.number}: more {_listing(pull.cut_short)} than sent")
         return built
 
     async def _descendants(self, cycle: _Cycle, issues: dict[str, GithubIssue]) -> None:
@@ -374,7 +391,7 @@ class GithubSource:
                     {**_repo_variables(repo), "number": int(number)},
                 )
                 nodes = await self._pages(cycle, ask, _sub_issues)
-                for child in _built_issues(cycle, repo, nodes):
+                for child in await self._built_issues(cycle, repo, nodes):
                     issues.setdefault(child.ref, child)
             queue += sorted(
                 (
@@ -384,6 +401,101 @@ class GithubSource:
                 ),
                 key=_order,
             )
+
+    # --- an item's nested lists
+
+    async def _built_issues(
+        self, cycle: _Cycle, target: str, nodes: Sequence[IssueNode]
+    ) -> list[GithubIssue]:
+        """The contract's issues, each with its nested lists whole; one it refuses is an error."""
+        built: list[GithubIssue] = []
+        for node in nodes:
+            try:
+                built.append(to_issue(await self._whole_issue(cycle, target, node)))
+            except ValidationError as error:
+                cycle.error(target, f"issue {node.ref}: {_problems(error)}")
+        return built
+
+    async def _whole_issue(self, cycle: _Cycle, target: str, node: IssueNode) -> IssueNode:
+        """The issue with each nested list that came cut short read to its end."""
+        if not node.cut_short:
+            return node
+        item = _Item(target, f"issue {node.ref}", node)
+        return node.model_copy(
+            update={
+                "labels": await self._nested(
+                    cycle, item, "labels", node.labels, queries.ISSUE_LABELS, _issue_labels
+                ),
+                "assignees": await self._nested(
+                    cycle, item, "assignees", node.assignees, queries.ISSUE_ASSIGNEES, _assignees
+                ),
+                "blocked_by": await self._nested(
+                    cycle, item, "blocked-by", node.blocked_by, queries.ISSUE_BLOCKED_BY, _blockers
+                ),
+            }
+        )
+
+    async def _whole_pull(self, cycle: _Cycle, target: str, node: PullNode) -> PullNode:
+        """The PR with each nested list that came cut short read to its end.
+
+        Its checks most of all: ``checks.state`` is only right over every check context, and a
+        failing one may be the 101st.
+        """
+        if not node.cut_short:
+            return node
+        item = _Item(target, f"PR #{node.number}", node)
+        update: dict[str, object] = {
+            "closing_issues_references": await self._nested(
+                cycle,
+                item,
+                "closing issues",
+                node.closing_issues_references,
+                queries.PULL_CLOSING_ISSUES,
+                _closing_issues,
+            )
+        }
+        if node.status_check_rollup is not None:
+            contexts = await self._nested(
+                cycle,
+                item,
+                "checks",
+                node.status_check_rollup.contexts,
+                queries.PULL_CHECKS,
+                _check_contexts,
+            )
+            update["status_check_rollup"] = CheckRollup(contexts=contexts)
+        return node.model_copy(update=update)
+
+    async def _nested[T](
+        self,
+        cycle: _Cycle,
+        item: _Item,
+        what: str,
+        sent: Connection[T],
+        query: str,
+        pick: Callable[[QueryData], Connection[T] | None],
+    ) -> Connection[T]:
+        """One nested list of an item, whole: asked for on its own when ``sent`` is cut short.
+
+        The list is read again from its start, so what is kept is one answer held against one
+        count. When that fails the error is recorded, and the page that came with the item
+        stays: the snapshot is partial.
+        """
+        if not sent.short:
+            return sent
+        node = item.node
+        repo = node.repository.name_with_owner
+        ask = _Ask(
+            item.target,
+            f"{item.name}: {what}",
+            query,
+            {**_repo_variables(repo), "number": node.number},
+        )
+        before = len(cycle.errors)
+        found = await self._pages(cycle, ask, pick)
+        if len(cycle.errors) != before:
+            return sent
+        return Connection[T](total_count=len(found), nodes=[*found])
 
     # --- gh
 
@@ -397,12 +509,17 @@ class GithubSource:
     ) -> list[T]:
         """Every node of one list, page after page to its end.
 
-        A page that fails, a list that is not there and a total that differs from GitHub's count
-        each become an error against the list's target; what was read before it is still handed
-        back. ``go_on`` ends an ordered list early, at the first node it refuses.
+        A page that fails, a list that is not there, a total that differs from GitHub's count
+        and paging that does not advance (``_onward``) each become an error against the list's
+        target; what was read before it is still handed back. ``go_on`` ends an ordered list
+        early, at the first node it refuses: a node GitHub would not show before that one (it
+        arrives as null) is an error too, as no count is there to catch it.
         """
         target, what, variables = ask.target, ask.what, ask.variables
         found: list[T] = []
+        received = 0
+        withheld = 0
+        asked: set[str] = set()
         after: str | None = None
         while True:
             try:
@@ -416,19 +533,19 @@ class GithubSource:
             if connection is None:
                 cycle.error(target, f"{what}: not found")
                 break
-            found += connection.found
-            if go_on is not None and not all(go_on(node) for node in connection.found):
+            taken, stopped = _taken(connection.nodes, go_on)
+            received += len(connection.nodes)
+            withheld += sum(1 for node in taken if node is None)
+            found += [node for node in taken if node is not None]
+            if stopped:
+                problem = f"GitHub withheld {withheld} of the items listed" if withheld else None
+                after = None
+            else:
+                problem, after = _onward(connection, received, len(found), asked)
+            if problem is not None:
+                cycle.error(target, f"{what}: {problem}")
+            if after is None:
                 break
-            info = connection.page_info
-            cursor = None if info is None or not info.has_next_page else info.end_cursor
-            if cursor is None or cursor == after:
-                if connection.total_count != len(found):
-                    cycle.error(
-                        target,
-                        f"{what}: GitHub counted {connection.total_count}, sent {len(found)}",
-                    )
-                break
-            after = cursor
         return found
 
     async def _graphql(self, cycle: _Cycle, query: str, variables: Variables) -> QueryData:
@@ -458,11 +575,8 @@ class GithubSource:
             cycle.charge(data.rate_limit.cost, data.rate_limit.remaining)
         if result.returncode == 0 and data is not None and not response.errors:
             return data
-        reason = (
-            "; ".join(error.message for error in response.errors)
-            or _brief(result.stderr)
-            or f"gh exited {result.returncode} with no data"
-        )
+        # GitHub's own account of it, from the answer; else fixed words, never gh's stderr.
+        reason = "; ".join(error.message for error in response.errors) or failure(result)
         if "rate limit" in reason.lower() or any(
             error.type == "RATE_LIMITED" for error in response.errors
         ):
@@ -470,33 +584,80 @@ class GithubSource:
         raise GhQueryError(_brief(reason))
 
     async def _run(self, argv: Sequence[str]) -> CommandResult:
-        """Run one ``gh`` command.
+        """Run one ``gh`` command, once more when GitHub answers a server error (HTTP 5xx).
+
+        One more try and no more: every command here only reads, so asking again is safe, and
+        an error that lasts is told in the snapshot and tried again next cycle.
 
         Raises:
             GhQueryError: It could not be started, or did not finish in time.
         """
         try:
-            return await self._runner.run(argv)
+            result = await self._runner.run(argv)
+            if server_error(result):
+                result = await self._runner.run(argv)
         except CommandError as error:
             raise GhQueryError(str(error)) from error
+        return result
 
 
-def _built_issues(cycle: _Cycle, target: str, nodes: Sequence[IssueNode]) -> list[GithubIssue]:
-    """The contract's issues; one it refuses, or one with a list cut short, is an error."""
-    built: list[GithubIssue] = []
-    for node in nodes:
-        try:
-            built.append(to_issue(node))
-        except ValidationError as error:
-            cycle.error(target, f"issue {node.ref}: {_problems(error)}")
-            continue
-        if node.cut_short:
-            cycle.error(target, f"issue {node.ref}: more {_listing(node.cut_short)} than sent")
-    return built
+@dataclasses.dataclass(frozen=True)
+class _Item:
+    """An issue or a PR whose nested lists are read: the target of its errors, and its name."""
+
+    target: str
+    name: str
+    node: ItemNode
 
 
-def _owner_repos(data: QueryData) -> Connection[RepoNode] | None:
+def _taken[T](
+    nodes: Sequence[T | None], go_on: Callable[[T], bool] | None
+) -> tuple[Sequence[T | None], bool]:
+    """The nodes of a page that count, and whether the list ends here.
+
+    Without ``go_on`` that is all of them. With it, those up to the first one it refuses: what
+    comes after that one in an ordered list is outside what was asked for.
+    """
+    if go_on is None:
+        return nodes, False
+    for position, node in enumerate(nodes):
+        if node is not None and not go_on(node):
+            return nodes[: position + 1], True
+    return nodes, False
+
+
+def _onward[T](
+    connection: Connection[T], received: int, kept: int, asked: set[str]
+) -> tuple[str | None, str | None]:
+    """After a page: what is wrong with the list so far, if anything, and the next cursor.
+
+    No cursor ends the list. It ends with a problem when GitHub counted another number of items
+    than it sent, and when paging does not advance: more items than the count, a page with
+    nothing in it, or a cursor that was already followed (``asked``, which this adds to).
+    """
+    total = connection.total_count
+    if received > total:
+        return f"GitHub counted {total}, sent more", None
+    info = connection.page_info
+    cursor = None if info is None or not info.has_next_page else info.end_cursor
+    if cursor is None:
+        return (None if kept == total else f"GitHub counted {total}, sent {kept}"), None
+    if not connection.nodes:
+        return "GitHub sent a page with nothing in it and said there is more", None
+    if cursor in asked:
+        return "GitHub sent the same cursor twice", None
+    asked.add(cursor)
+    return None, cursor
+
+
+def _owner_repos(data: QueryData) -> Connection[dict[str, object]] | None:
     return None if data.repository_owner is None else data.repository_owner.repositories
+
+
+def _repo_name(raw: Mapping[str, object]) -> str:
+    """The name a repo node gives, when it is one; never some other text GitHub sent."""
+    name = raw.get("nameWithOwner")
+    return name if isinstance(name, str) and REPO_NAME.fullmatch(name) else "(unnamed)"
 
 
 def _milestones(data: QueryData) -> Connection[MilestoneNode] | None:
@@ -517,6 +678,43 @@ def _sub_issues(data: QueryData) -> Connection[IssueNode] | None:
     return data.repository.issue.sub_issues
 
 
+def _issue_labels(data: QueryData) -> Connection[Named] | None:
+    return (
+        None
+        if data.repository is None or data.repository.issue is None
+        else (data.repository.issue.labels)
+    )
+
+
+def _assignees(data: QueryData) -> Connection[Login] | None:
+    return (
+        None
+        if data.repository is None or data.repository.issue is None
+        else (data.repository.issue.assignees)
+    )
+
+
+def _blockers(data: QueryData) -> Connection[ItemNode] | None:
+    return (
+        None
+        if data.repository is None or data.repository.issue is None
+        else (data.repository.issue.blocked_by)
+    )
+
+
+def _closing_issues(data: QueryData) -> Connection[ItemNode] | None:
+    if data.repository is None or data.repository.pull_request is None:
+        return None
+    return data.repository.pull_request.closing_issues_references
+
+
+def _check_contexts(data: QueryData) -> Connection[CheckContext] | None:
+    if data.repository is None or data.repository.pull_request is None:
+        return None
+    rollup = data.repository.pull_request.status_check_rollup
+    return None if rollup is None else rollup.contexts
+
+
 def _repo_variables(repo: str) -> dict[str, str | int]:
     owner, _, name = repo.partition("/")
     return {"owner": owner, "name": name}
@@ -526,10 +724,6 @@ def _order(ref: str) -> tuple[str, int]:
     """Sort key of an item ref: by repo, then by number as a number."""
     repo, _, number = ref.partition("#")
     return repo, int(number)
-
-
-def _listing(names: Sequence[str]) -> str:
-    return " and ".join(names)
 
 
 def _brief(text: str) -> str:

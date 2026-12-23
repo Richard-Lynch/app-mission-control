@@ -8,7 +8,7 @@ reports that item and leaves it out, never the whole cycle.
 
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app_mission_control.modules.snapshots.ports.models import (
@@ -31,9 +31,15 @@ MERGE_STATES = frozenset({"clean", "blocked", "behind", "dirty", "unstable", "ha
 
 
 class Wire(BaseModel):
-    """Base of the wire models: GraphQL's camelCase names, unknown fields ignored."""
+    """Base of the wire models: GraphQL's camelCase names, unknown fields ignored.
 
-    model_config = ConfigDict(extra="ignore", frozen=True, alias_generator=to_camel)
+    A timestamp must say its time zone (``AwareDatetime``): one that does not is refused as the
+    answer is read, where comparing it with the window's start would raise instead.
+    """
+
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, alias_generator=to_camel, populate_by_name=True
+    )
 
 
 class PageInfo(Wire):
@@ -76,7 +82,7 @@ class Numbered(Wire):
 
 
 class Updated(Wire):
-    updated_at: datetime
+    updated_at: AwareDatetime
 
 
 class Latest(Wire):
@@ -85,8 +91,12 @@ class Latest(Wire):
     nodes: list[Updated | None] = Field(default_factory=list)
 
     def since(self, moment: datetime) -> bool:
-        """Whether anything in the list was updated at or after ``moment``."""
-        return any(node is not None and node.updated_at >= moment for node in self.nodes)
+        """Whether anything in the list was updated at or after ``moment``.
+
+        An item GitHub will not show arrives as null. When it was updated is then unknown, so it
+        counts as activity: the list is asked for, and what is missing from it shows there.
+        """
+        return any(node is None or node.updated_at >= moment for node in self.nodes)
 
 
 class RepoName(Wire):
@@ -109,7 +119,7 @@ class RepoNode(Wire):
     name_with_owner: str
     url: str
     is_private: bool
-    pushed_at: datetime | None = None
+    pushed_at: AwareDatetime | None = None
     default_branch_ref: Named | None = None
     open_issues: Counted
     open_pulls: Counted
@@ -129,7 +139,7 @@ class MilestoneNode(Wire):
     number: int
     title: str
     state: str
-    due_on: datetime | None = None
+    due_on: AwareDatetime | None = None
     url: str
     open_issues: Counted
     closed_issues: Counted
@@ -145,9 +155,9 @@ class IssueNode(ItemNode):
     state: str
     state_reason: str | None = None
     url: str
-    created_at: datetime
-    updated_at: datetime
-    closed_at: datetime | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    closed_at: AwareDatetime | None = None
     labels: Connection[Named]
     milestone: Numbered | None = None
     assignees: Connection[Login]
@@ -189,10 +199,10 @@ class PullNode(ItemNode):
     head_ref_name: str
     base_ref_name: str
     author: Login | None = None
-    created_at: datetime
-    updated_at: datetime
-    merged_at: datetime | None = None
-    closed_at: datetime | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    merged_at: AwareDatetime | None = None
+    closed_at: AwareDatetime | None = None
     review_decision: str | None = None
     merge_state_status: str
     closing_issues_references: Connection[ItemNode]
@@ -220,11 +230,25 @@ class RateLimit(Wire):
 
 
 class OwnerNode(Wire):
-    repositories: Connection[RepoNode]
+    repositories: Connection[dict[str, object]]
+    """Each repo as GitHub sent it: the source reads them one by one (``RepoNode``), so one that
+    is not what was asked for is left out alone, not the owner's whole listing with it."""
 
 
-class IssueChildren(Wire):
-    sub_issues: Connection[IssueNode]
+class IssueLists(Wire):
+    """One issue's lists, each asked for by a query of its own: its children, or a nested list."""
+
+    sub_issues: Connection[IssueNode] | None = None
+    labels: Connection[Named] | None = None
+    assignees: Connection[Login] | None = None
+    blocked_by: Connection[ItemNode] | None = None
+
+
+class PullLists(Wire):
+    """One PR's nested lists, each asked for by a query of its own."""
+
+    closing_issues_references: Connection[ItemNode] | None = None
+    status_check_rollup: CheckRollup | None = None
 
 
 class RepositoryNode(Wire):
@@ -233,7 +257,8 @@ class RepositoryNode(Wire):
     milestones: Connection[MilestoneNode] | None = None
     issues: Connection[IssueNode] | None = None
     pull_requests: Connection[PullNode] | None = None
-    issue: IssueChildren | None = None
+    issue: IssueLists | None = None
+    pull_request: PullLists | None = None
 
 
 class QueryData(Wire):

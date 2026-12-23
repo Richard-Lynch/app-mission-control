@@ -221,6 +221,10 @@ def check_web_app() -> None:
         check(
             f"GET {asset.rsplit('.', 1)[-1]} asset", request("GET", asset).status == 200
         )
+    icons = re.findall(r'<link rel="icon"[^>]* href="(/[^"]+)"', page.text)
+    check("the page links one favicon", len(icons) == 1)
+    for icon in icons:
+        check(f"GET {icon} is served", request("GET", icon).status == 200)
     check("no CORS header is sent", "access-control-allow-origin" not in page.headers)
     check("GET /healthz", request("GET", "/healthz").json() == {"status": "ok"})
 

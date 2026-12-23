@@ -50,8 +50,25 @@ def serve(
 
 
 def logs_to_stderr() -> None:
-    """Module commands log to stderr, so stdout is their result alone (``<app> <m> <cmd> | jq``)."""
-    structlog.configure(logger_factory=structlog.PrintLoggerFactory(sys.stderr))
+    """Module commands log to stderr, so stdout is their result alone (``<app> <m> <cmd> | jq``).
+
+    A logged traceback is the plain one: the default renderer, where ``rich`` is installed, prints
+    every frame's local variables, and those can hold a tool's output or what a config file names.
+    """
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.StackInfoRenderer(),
+            structlog.dev.set_exc_info,
+            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
+            structlog.dev.ConsoleRenderer(
+                colors=sys.stderr.isatty(),  # none in a pipe or a log file
+                exception_formatter=structlog.dev.plain_traceback,
+            ),
+        ],
+        logger_factory=structlog.PrintLoggerFactory(sys.stderr),
+    )
 
 
 def mount(cli: typer.Typer, modules: Sequence[Module]) -> None:
