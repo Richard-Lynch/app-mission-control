@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+import structlog
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -749,12 +750,87 @@ async def test_a_hostile_source_key_never_becomes_a_message_a_target_or_an_accou
 
 @pytest.mark.anyio
 async def test_an_unsafe_account_on_an_unreadable_row_is_not_named() -> None:
-    rows = [row(), row("bad", account="/home/tester/.claude-x", state="unknown")]
+    rows = [row(), row("bad", account="/home/tester/.claude-x", kind="hologram")]
     collection = await collect(HostRunner(answer(listing(*rows))))
     assert [error.model_dump() for error in collection.errors] == [
         {"target": "ccs", "message": "1 session(s) could not be read and were left out"}
     ]
     assert "/home" not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "account",
+    [
+        "/home/tester/.claude-x",
+        "../a1",
+        "~/.claude-x",
+        "a1/sub",
+        "C:\\claude",
+        "an account with spaces",
+        "tok_" + "x" * 80,
+        "a9\n",
+        ".hidden",
+        7,
+    ],
+)
+async def test_an_account_that_is_not_a_plain_name_makes_its_row_unreadable(
+    account: object,
+) -> None:
+    """A path-like or token-like account is never sent: not on the session, not as an account."""
+    rows = [row(), row("bad", account=account)]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert collection.data.model_dump()["accounts"] == [{"name": "a1"}]
+    assert collection.complete is False
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "ccs", "message": "1 session(s) could not be read and were left out"}
+    ]
+    if isinstance(account, str):
+        assert account.strip() not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("account", ["a1", "work.2", "A_b-c", "x" * 64])
+async def test_a_plain_account_name_is_sent(account: str) -> None:
+    collection = await collect(HostRunner(answer(listing(row(account=account)))))
+    assert [session.account for session in sent(collection)] == [account]
+    assert collection.complete is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("account", [None, ""])
+async def test_a_row_with_no_account_is_the_default_accounts(account: str | None) -> None:
+    collection = await collect(HostRunner(answer(listing(row(account=account)))))
+    assert [session.account for session in sent(collection)] == ["default"]
+    assert collection.complete is True
+
+
+@pytest.mark.anyio
+async def test_a_session_in_an_unknown_state_is_set_aside_and_the_snapshot_stays_complete() -> None:
+    """D16: it is not sent, not guessed at, and does not keep the snapshot partial."""
+    rows = [
+        row(),
+        row("no-evidence", state="unknown"),
+        row("no-evidence-2", account="/home/tester/.claude-x", state="unknown", kind="hologram"),
+    ]
+    with structlog.testing.capture_logs() as logs:
+        collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert collection.complete is True
+    assert collection.errors == ()
+    assert collection.data.model_dump()["accounts"] == [{"name": "a1"}]
+    assert [
+        log["count"] for log in logs if log["event"] == "sessions_in_unknown_state_set_aside"
+    ] == [2]
+    assert "/home" not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_only_sessions_in_an_unknown_state_is_an_empty_complete_snapshot() -> None:
+    collection = await collect(HostRunner(answer(listing(row(state="unknown")))))
+    assert sent(collection) == []
+    assert collection.complete is True
 
 
 @pytest.mark.anyio
@@ -831,7 +907,7 @@ async def test_approvals_that_cannot_be_read_are_null_not_zero(
 async def test_rows_that_cannot_be_read_are_left_out_and_counted() -> None:
     rows: list[Row] = [
         row(),
-        row("unknown-state", state="unknown"),
+        row("new-state", state="hibernating"),
         row("new-kind", kind="hologram"),
         row("other-account", account="a2", started_at="yesterday"),
         row("no-dates", account="a2", started_at=None, updated_at=None),

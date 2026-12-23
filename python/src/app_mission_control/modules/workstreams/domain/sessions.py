@@ -1,10 +1,10 @@
 """Sessions placed in workstreams by evidence only (design D6, G5), and the forest by lineage.
 
-First match wins: an explicit ``attached_to``, then the session's branch (the head branch of a PR
-that belongs to a workstream), then crew lineage (the nearest ancestor attached by either of
-those). Anything else is unattached. An ``attached_to`` that names an issue in a workstream's tree
-attaches to that workstream; one that names nothing in a workstream is no evidence, and the next
-step is tried.
+First match wins: an explicit ``attached_to``, then the session's branch (the head branch, in the
+PR's head repo, of a PR that belongs to a workstream), then crew lineage (the nearest ancestor
+attached by either of those). Anything else is unattached. An ``attached_to`` that names an issue
+in a workstream's tree attaches to that workstream; one that names nothing in a workstream is no
+evidence, and the next step is tried.
 """
 
 from collections.abc import Mapping, Sequence
@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Literal
 
 from app_mission_control.modules.snapshots.ports.models import (
+    GithubPull,
     SessionRecord,
 )
 from app_mission_control.modules.workstreams.domain.models import (
@@ -23,7 +24,6 @@ from app_mission_control.modules.workstreams.domain.order import (
     Number,
     assemble,
     number_of,
-    repo_of,
     session_key,
 )
 
@@ -31,6 +31,15 @@ type AttachReason = Literal["explicit", "branch", "lineage"]
 type Attachment = tuple[str, AttachReason]
 type Branch = tuple[str, str]
 """A repo and a branch in it."""
+
+
+def head_branch(pull: GithubPull) -> Branch | None:
+    """The repo and branch a PR's commits come from (G5); None when the head repo is not known.
+
+    A PR from a fork has its head branch in the fork, so a session in the PR's own repo on a
+    branch of the same name (``main``, say) is not on it, and a session in the fork is.
+    """
+    return None if pull.head_repo is None else (pull.head_repo, pull.head_ref)
 
 
 def last_activity(record: SessionRecord) -> datetime:
@@ -90,8 +99,9 @@ def _attach_directly(
     """The sessions attached by their own evidence: explicitly, else by their branch."""
     by_branch: dict[Branch, str] = {}
     for pull in sorted(pulls, key=_branch_preference):
-        if pull.workstream is not None:
-            by_branch.setdefault((repo_of(pull.ref), pull.head_ref), pull.workstream)
+        branch = head_branch(pull)
+        if pull.workstream is not None and branch is not None:
+            by_branch.setdefault(branch, pull.workstream)
 
     direct: dict[str, Attachment] = {}
     for record in records:

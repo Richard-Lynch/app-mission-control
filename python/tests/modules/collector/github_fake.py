@@ -240,7 +240,9 @@ def pull_node(  # ruff: ignore[too-many-parameters] a builder: each is one field
     review: str | None = None,
     closes: Sequence[str] = (),
     url: str | None = None,
+    head_repo: str | None = "",
 ) -> Json:
+    """A PR as GitHub answers it. ``head_repo``: empty for its own repo, None for a deleted fork."""
     repo, _, number = ref.partition("#")
     return {
         **item(ref),
@@ -249,6 +251,7 @@ def pull_node(  # ruff: ignore[too-many-parameters] a builder: each is one field
         "isDraft": False,
         "url": f"https://github.com/{repo}/pull/{number}" if url is None else url,
         "headRefName": f"feat/pull-{number}",
+        "headRepository": None if head_repo is None else {"nameWithOwner": head_repo or repo},
         "baseRefName": "main",
         "author": None if author is None else {"login": author},
         "createdAt": "2025-10-01T09:00:00Z",

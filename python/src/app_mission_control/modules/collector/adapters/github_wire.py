@@ -197,6 +197,7 @@ class PullNode(ItemNode):
     is_draft: bool
     url: str
     head_ref_name: str
+    head_repository: RepoName | None = None
     base_ref_name: str
     author: Login | None = None
     created_at: AwareDatetime
@@ -387,7 +388,10 @@ def to_checks(rollup: CheckRollup | None) -> PullChecks:
 
 
 def to_pull(node: PullNode) -> GithubPull:
-    """The contract's PR; a deleted author is ``ghost``, an unheard-of merge state ``unknown``."""
+    """The contract's PR; a deleted author is ``ghost``, an unheard-of merge state ``unknown``.
+
+    ``head_repo`` is null when GitHub names no head repository (a fork that was deleted).
+    """
     merge_state = node.merge_state_status.lower()
     return GithubPull.model_validate(
         {
@@ -397,6 +401,9 @@ def to_pull(node: PullNode) -> GithubPull:
             "draft": node.is_draft,
             "url": node.url,
             "head_ref": node.head_ref_name,
+            "head_repo": (
+                None if node.head_repository is None else node.head_repository.name_with_owner
+            ),
             "base_ref": node.base_ref_name,
             "author": GHOST if node.author is None else node.author.login,
             "closes": [issue.ref for issue in node.closing_issues_references.found],

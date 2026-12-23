@@ -171,6 +171,7 @@ export const Pull = z.strictObject({
   draft: z.boolean(),
   url: GithubUrl,
   head_ref: text,
+  head_repo: RepoRef.nullable(),
   base_ref: text,
   author: text,
   closes: z.array(ItemRef),

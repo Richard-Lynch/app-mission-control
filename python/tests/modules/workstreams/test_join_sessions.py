@@ -104,6 +104,42 @@ def test_the_repo_and_the_branch_must_both_be_set_and_both_match() -> None:
     assert set(placed(sessions).values()) == {(None, None)}
 
 
+def test_a_forks_pull_does_not_take_a_session_on_the_same_branch_name() -> None:
+    """A fork's PR from its ``main`` is not the repo's ``main``: the head repo must match (G5)."""
+    fork = pull(
+        "acme/rocket#12", head_ref="main", head_repo="zed-example/rocket", closes=["acme/rocket#2"]
+    )
+    sessions = [
+        session("in-the-repo", repo="acme/rocket", branch="main"),
+        session("in-the-fork", repo="zed-example/rocket", branch="main"),
+    ]
+    model = model_of(sessions, [fork])
+    assert {s.session_id: (s.workstream, s.attach_reason) for s in model.sessions} == {
+        "in-the-repo": (None, None),
+        "in-the-fork": (EPIC, "branch"),
+    }
+    assert model.pulls[0].sessions == ["in-the-fork"]
+
+
+def test_a_pull_whose_head_repo_is_not_known_takes_no_session_by_its_branch() -> None:
+    """A deleted fork, or a snapshot from before the field: null, and so no evidence."""
+    for unknown in (
+        pull("acme/rocket#12", head_ref="main", head_repo=None, closes=["acme/rocket#2"]),
+        GithubPull.model_validate(
+            {
+                key: value
+                for key, value in ROCKET.model_dump(mode="json").items()
+                if key != "head_repo"
+            }
+        ),
+    ):
+        assert unknown.head_repo is None
+        on_it = session("s1", repo="acme/rocket", branch=unknown.head_ref)
+        model = model_of([on_it], [unknown])
+        assert (model.sessions[0].workstream, model.sessions[0].attach_reason) == (None, None)
+        assert model.pulls[0].sessions == []
+
+
 def test_the_branch_of_a_pull_in_no_workstream_attaches_nothing() -> None:
     """Yet the PR still lists the session: G5's last sentence."""
     model = model_of([session("s1", repo="acme/rocket", branch="feat/loose")])
