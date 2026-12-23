@@ -32,7 +32,7 @@ import {
   sourceRefreshed,
   unhealthy,
 } from './rules.ts';
-import { nth } from '../test/fakeWorkstreamsApi.ts';
+import { exampleItem } from '../test/fakeWorkstreamsApi.ts';
 import type { Pull, SourceFreshness } from './schemas.ts';
 import { Pulls, SessionState, Sessions, Workstream } from './schemas.ts';
 
@@ -300,13 +300,10 @@ test('issues flatten with the epic first', () => {
 
 describe('pull request groups', () => {
   const { pulls } = Pulls.parse(pullsExample);
-  // By repo, then number: launchpad#9, launchpad#10 (merged, from a fork), rocket#5, rocket#6.
-  const [failing, fork, ready, merged] = [
-    nth(pulls, 0),
-    nth(pulls, 1),
-    nth(pulls, 2),
-    nth(pulls, 3),
-  ];
+  const failing = exampleItem(pulls, 'acme/launchpad#9');
+  const fork = exampleItem(pulls, 'acme/launchpad#10'); // merged, from a fork
+  const ready = exampleItem(pulls, 'acme/rocket#5');
+  const merged = exampleItem(pulls, 'acme/rocket#6');
   const open: Pull = {
     ...ready,
     review_decision: null,
@@ -315,8 +312,11 @@ describe('pull request groups', () => {
   };
 
   test('the examples: one failing, one ready, two merged', () => {
-    expect(pulls.map(pullGroup)).toEqual(['failing', 'done', 'ready', 'done']);
-    expect(groupPulls(pulls)).toEqual([
+    // These four by name, in the order the API gives them (by repo, then number): another PR
+    // added to the example is not this test's.
+    const four = [failing, fork, ready, merged];
+    expect(four.map(pullGroup)).toEqual(['failing', 'done', 'ready', 'done']);
+    expect(groupPulls(four)).toEqual([
       { group: 'failing', pulls: [failing] },
       { group: 'ready', pulls: [ready] },
       { group: 'done', pulls: [fork, merged] },

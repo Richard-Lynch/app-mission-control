@@ -40,7 +40,46 @@ export function fakeWorkstreamsApi(overrides: Partial<WorkstreamsApi> = {}): Wor
   };
 }
 
-/** The item at `index`, for a test that knows it is there: it throws instead of handing back undefined. */
+/**
+ * What names an example item: the first of these that it has. `ref` (an issue, a PR, an attention
+ * row, a tree node), `session_id` (a session), `id` (a workstream card), `repo` and `number`
+ * together (a milestone, named as its URL ends: `acme/rocket/milestone/1`), `repo` (an unattached
+ * row), `name`, `target` (a source's error). The python tests' `item_ref` reads an item alike.
+ */
+export function itemRef(item: object): string | null {
+  const text = (key: string): string | null => {
+    const value: unknown = Reflect.get(item, key);
+    return typeof value === 'string' ? value : null;
+  };
+  const repo = text('repo');
+  const number: unknown = Reflect.get(item, 'number');
+  const milestone =
+    repo !== null && typeof number === 'number' ? `${repo}/milestone/${String(number)}` : repo;
+  return (
+    text('ref') ?? text('session_id') ?? text('id') ?? milestone ?? text('name') ?? text('target')
+  );
+}
+
+/**
+ * The item of `list` that `ref` names (`itemRef`): the one way a test reaches an item of an
+ * example, parsed or as the JSON has it, so that adding an item to an example moves no test off
+ * its own. Exactly one item must answer: it throws on none or on several. A child is found in
+ * its parent's list: `exampleItem(exampleItem(teams, lead).children, child)`.
+ */
+export function exampleItem<T extends object>(list: readonly T[], ref: string): T {
+  const found = list.filter((item) => itemRef(item) === ref);
+  const [only] = found;
+  if (only === undefined || found.length !== 1) {
+    const held = list.map((item) => itemRef(item) ?? '(unnamed)').join(', ');
+    throw new Error(`${String(found.length)} items named ${ref} among: ${held}`);
+  }
+  return only;
+}
+
+/**
+ * The item at `index` of a list the test itself made or the page rendered (never an example's:
+ * that is `exampleItem`): it throws instead of handing back undefined.
+ */
 export function nth<T>(list: readonly T[], index: number): T {
   const item = list[index];
   if (item === undefined) {

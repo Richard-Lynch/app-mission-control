@@ -401,6 +401,12 @@ def listed(document: object, *path: str) -> list[dict[str, object]]:
     return found
 
 
+def named(items: list[dict[str, object]], repo: str) -> dict[str, object]:
+    """The example's item for `repo` (a repo, or its one milestone), wherever it is in its list."""
+    (found,) = [item for item in items if item["repo"] == repo]
+    return found
+
+
 def moved(text: str, by: timedelta) -> str:
     """`text` with every timestamp of the contract's form in it moved by `by`."""
 
@@ -467,11 +473,11 @@ def add_backlog(snapshots: dict[str, object]) -> None:
             **change,
         }
 
-    repos.append({**repos[0], "repo": LONG_REPO, "url": home})
+    repos.append({**named(repos, "acme/rocket"), "repo": LONG_REPO, "url": home})
     # A milestone whose title cannot break, for the milestones view.
     milestones.append(
         {
-            **milestones[0],
+            **named(milestones, "acme/rocket"),
             "repo": LONG_REPO,
             "number": 1,
             "title": UNBROKEN,

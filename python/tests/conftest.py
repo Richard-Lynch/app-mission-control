@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import structlog
@@ -62,6 +63,73 @@ def example(name: str) -> Json:
     document: object = json.loads((EXAMPLES / f"{name}.json").read_text(encoding="utf-8"))
     assert isinstance(document, dict)
     return document
+
+
+type ItemPath = tuple[str | int, ...]
+
+
+class ExampleItem(NamedTuple):
+    """One item of an example: where it is in its document, and what it holds."""
+
+    path: ItemPath
+    """Its place, for ``changed`` and for an error's ``loc``: never written out in a test."""
+    value: Json
+
+
+def item_ref(item: Json) -> str | None:
+    """What names an example item: the first of these that it has.
+
+    ``ref`` (an issue, a PR, an attention row, a tree node, a blocker), ``session_id`` (a
+    session), ``id`` (a workstream card), ``repo`` and ``number`` together (a milestone, named as
+    its URL ends: ``acme/rocket/milestone/1``), ``repo`` (a repo, an unattached row), ``name``
+    (an account), ``target`` (a source's error).
+    """
+    for key in ("ref", "session_id", "id"):
+        named = item.get(key)
+        if isinstance(named, str):
+            return named
+    repo, number = item.get("repo"), item.get("number")
+    if isinstance(repo, str):
+        return f"{repo}/milestone/{number}" if isinstance(number, int) else repo
+    for key in ("name", "target"):
+        named = item.get(key)
+        if isinstance(named, str):
+            return named
+    return None
+
+
+def _items(node: object, path: ItemPath, within: str | None) -> Iterator[ExampleItem]:
+    """Every object that is in a list under ``node``, however deep, each with its path."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from _items(value, (*path, key), within)
+    elif isinstance(node, list):
+        for position, value in enumerate(node):
+            here = (*path, position)
+            if isinstance(value, dict) and (within is None or within in path):
+                yield ExampleItem(here, value)
+            yield from _items(value, here, within)
+
+
+def example_item(name: str, ref: str, within: str | None = None) -> ExampleItem:
+    """The item of the example ``name`` that ``ref`` names (``item_ref``): the one way a test
+    reaches an example item, so that adding an item to an example moves no test off its own.
+
+    ``within`` is a list's key (``"pulls"``, ``"attention"``), for a ref that more than one list
+    of the document holds. Exactly one item must answer: none or several fails, naming them.
+    """
+    found = [item for item in _items(example(name), (), within) if item_ref(item.value) == ref]
+    assert len(found) == 1, (name, ref, within, [item.path for item in found])
+    (only,) = found
+    return only
+
+
+def value_at(document: object, path: ItemPath) -> object:
+    """What ``document`` holds at ``path``."""
+    target = document
+    for key in path:
+        target = _child(target, key)
+    return target
 
 
 def changed(document: Json, path: tuple[str | int, ...], value: object) -> Json:

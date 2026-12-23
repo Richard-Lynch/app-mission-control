@@ -6,6 +6,7 @@ import type { Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 import {
+  exampleItem,
   examples,
   failingWorkstreamsApi,
   fakeWorkstreamsApi,
@@ -188,7 +189,9 @@ describe('loaded with the example', () => {
 describe('what the example does not show', () => {
   test('closed for another reason, a closed blocker, and links to things outside the answer', async () => {
     const { children } = example.tree;
-    const [done, build, flight] = [nth(children, 0), nth(children, 1), nth(children, 2)];
+    const done = exampleItem(children, 'acme/rocket#2');
+    const build = exampleItem(children, 'acme/rocket#3');
+    const flight = exampleItem(children, 'acme/rocket#4');
     const tree = {
       ...example.tree,
       children: [
@@ -231,7 +234,7 @@ describe('what the example does not show', () => {
   });
 
   test('a milestone alone, without labels, is still shown on its issue', async () => {
-    const build = nth(example.tree.children, 1);
+    const build = exampleItem(example.tree.children, 'acme/rocket#3');
     const tree = { ...example.tree, children: [{ ...build, labels: [] }] };
     await loaded(answering({ tree }));
     expect(region('Issues').getByText('milestone First flight')).toBeInTheDocument();

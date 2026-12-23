@@ -14,6 +14,9 @@ import {
   Unattached,
   Workstream,
 } from './schemas.ts';
+import { exampleItem } from '../test/fakeWorkstreamsApi.ts';
+
+const EPIC = 'acme/rocket#1';
 
 // Every read example that is committed, found by name: a new `read-*.json` with no schema here
 // fails the first test below instead of going unparsed.
@@ -80,9 +83,9 @@ test("each source's freshness names its stale limit, and an answer without one i
 });
 
 test("a card's progress carries its gap, and one without is refused", () => {
-  const [card] = Overview.parse(overview).workstreams;
-  expect(card?.progress).toEqual({ total: 4, completed: 1, missing: 0 });
-  const [raw] = overview.workstreams;
+  const card = exampleItem(Overview.parse(overview).workstreams, EPIC);
+  expect(card.progress).toEqual({ total: 4, completed: 1, missing: 0 });
+  const raw = exampleItem(overview.workstreams, EPIC);
   const without = { ...raw, progress: { total: 4, completed: 1 } };
   expect(Overview.safeParse({ ...overview, workstreams: [without] }).success).toBe(false);
 });
@@ -115,7 +118,7 @@ test('a timestamp is UTC to the second, as the contract has it', () => {
 });
 
 test('a timestamp with a fraction of a second is refused wherever it sits', () => {
-  const [card] = overview.workstreams;
+  const card = exampleItem(overview.workstreams, EPIC);
   const fractional = {
     ...overview,
     workstreams: [{ ...card, last_activity_at: '2026-01-01T11:58:00.000Z' }],
@@ -145,26 +148,27 @@ test('the sessions answer counts the sessions the tool cannot classify, or says 
 });
 
 test('the trees are parsed all the way down', () => {
-  const [, lead] = sessions.teams;
+  const lead = exampleItem(sessions.teams, '11111111-1111-4111-8111-111111111111');
+  const child = exampleItem(lead.children, '22222222-2222-4222-8222-222222222222');
   const deep = {
     ...sessions,
-    teams: [{ ...lead, children: [{ ...lead?.children[0], state: 'sleeping' }] }],
+    teams: [{ ...lead, children: [{ ...child, state: 'sleeping' }] }],
   };
   expect(Sessions.safeParse(deep).success).toBe(false);
 
-  const [child] = workstream.tree.children;
-  const tree = { ...workstream.tree, children: [{ ...child, children: [{ ref: 'nope' }] }] };
+  const issue = exampleItem(workstream.tree.children, 'acme/rocket#2');
+  const tree = { ...workstream.tree, children: [{ ...issue, children: [{ ref: 'nope' }] }] };
   expect(Workstream.safeParse({ ...workstream, tree }).success).toBe(false);
 });
 
 test('a url that is not on github.com is refused (D12)', () => {
-  const [card] = overview.workstreams;
+  const card = exampleItem(overview.workstreams, EPIC);
   const elsewhere = { ...overview, workstreams: [{ ...card, url: 'https://example.com/x' }] };
   expect(Overview.safeParse(elsewhere).success).toBe(false);
 });
 
 test('a session directory is a name, never a path', () => {
-  const [session] = workstream.sessions;
+  const session = exampleItem(workstream.sessions, '44444444-4444-4444-8444-444444444444');
   for (const repo_dir of ['a/b', '..', '.']) {
     const moved = { ...workstream, sessions: [{ ...session, repo_dir }] };
     expect(Workstream.safeParse(moved).success, repo_dir).toBe(false);
