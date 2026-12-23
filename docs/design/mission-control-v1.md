@@ -17,7 +17,8 @@ One screen that answers, without opening GitHub or a terminal:
 | U6  | Is what I am looking at current?                      | Freshness banner per source, never hidden     |
 
 It is read-only in v1: it never changes an issue, a PR or a session. It is read mostly on a phone,
-so every view is designed mobile-first and works at 360 px wide.
+so every view is designed mobile-first and works at 360 px wide: the end-to-end test lays the
+overview out in a browser at that width and fails if anything reaches outside the screen (section 7).
 
 ## 2. Shape
 
@@ -290,11 +291,11 @@ How the views hold up with a real backlog and in the edge cases:
 
 | ID  | Point                     | What holds                                                                                               |
 | --- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
-| W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group of at most 5 items starts open and a longer one folded; once the reader has opened or closed a group that choice holds until the view is left. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
-| W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. Choosing is following a link, never a form |
-| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only) |
-| W4  | Empty and not refreshed   | A source the last answer called current or partial is shown as "Not refreshed" as soon as a refresh has failed, and otherwise once the snapshot that answer told of passes the source's own limit: when `age_s` plus the seconds since the answer arrived is above `stale_after_s` (section 5). The page holds no limit of its own: until that moment the app itself would call the source current, and after it, with no newer answer, the page cannot know whether a newer snapshot came. Each source has its own moment (sessions before GitHub, by default). A source that was stale or had never reported stays as it was. Once a refresh has failed or any source is "Not refreshed", an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3) |
-| W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers |
+| W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group that first appears with at most 5 items starts open and a longer one folded, and from then on only the reader opens or closes it, until the view is left: a poll that takes an open group past 5 does not fold it under the reader, and one that shortens a folded group does not open it. A group that empties and later has items again is a new group. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
+| W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. A scope never hides that something outside it needs the reader: when `act` items are in repos the scope leaves out, the line that names the scope says how many ("3 that need you are outside this scope"), beside the link that shows everything. `watch` items left out are not counted there: the line already says how many of the items are shown. Choosing is following a link, never a form |
+| W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only). The only other controls are the two filters of the sessions view, which write the URL. The tests press every button and set every filter on every view, and fail if anything but the API's reads was called or anything was sent (`web/src/modules/workstreams/test/readOnly.ts`) |
+| W4  | Empty and not refreshed   | A source the last answer called current or partial is shown as "Not refreshed" as soon as a refresh has failed, and otherwise once the snapshot that answer told of passes the source's own limit: when `age_s` plus the seconds since the answer arrived is above `stale_after_s` (section 5). The page holds no stale limit of its own: until that moment the app itself would call the source current, and after it, with no newer answer, the page cannot know whether a newer snapshot came. Each source has its own moment (sessions before GitHub, by default). The one number that is the page's is the age of its own answer (W5). A source that was stale or had never reported stays as it was. Once a refresh has failed, any source is "Not refreshed" or the answer is too old (W5), an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3). "No session matches these filters" is such a sentence: the filters match none of the sessions the page holds, which is all it says when the sessions source is not current or the page is not refreshed |
+| W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers. Until the re-ask is answered, the rows on the page are from before the tab was hidden, however current their sources still are by their own limits, so a backstop applies: an answer older than two poll intervals (60 s) counts for no source. Every source it called current or partial is shown as "Not refreshed" and the empty sentences carry their doubt (W4), until an answer arrives. The rule is the answer's age alone, with no word from the poller on whether a request is out or owed: while the tab is shown a request goes out every interval and settles within its bound (W6), so an answer is at most 50 s old unless the asking stopped, and whenever it stopped (the tab hidden, the device asleep) a re-ask is out or owed from the moment the page is seen again. Two intervals is the shortest limit a healthy, visible page never reaches. The source's stale limit alone was not accepted: by default it lets rows up to 30 minutes old stand under "Current" |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
 | W7  | Favicon                   | `web/public/favicon.svg`, linked from `index.html` and served with the built app from `/`                |
 
@@ -329,24 +330,36 @@ How the views hold up with a real backlog and in the edge cases:
   GitHub limit is twice the GitHub interval, the common limit 15 sessions intervals. The limit
   travels with every answer (`stale_after_s`, section 5), so nothing else repeats it.
   Worked example, GitHub at its defaults, with a cycle that takes 4.5 minutes. A snapshot is
-  stamped (`collected_at`) when its cycle ends, and the next cycle starts one interval later:
+  stamped (`collected_at`) when its cycle ends, and the next cycle starts one interval after that
+  end, whatever the cycle did:
 
   | Time (min) | What happens                                                    | Age of the newest snapshot |
   | ---------- | --------------------------------------------------------------- | -------------------------- |
   | 0          | cycle 1 ends, snapshot 1 is stamped and sent                    | 0                          |
   | 15         | cycle 2 starts                                                  | 15                         |
   | 19.5       | cycle 2 ends, snapshot 2 arrives                                | 19.5, then 0               |
-  | 19.5       | or cycle 2 fails or is skipped (D14): nothing is sent           | 19.5 and rising            |
-  | 30         | the limit: snapshot 1 is stale, R1 fires                        | 30                         |
-  | 34.5       | cycle 3 starts                                                  | 34.5                       |
-  | 39         | cycle 3 ends, snapshot 3 arrives                                | 39, then 0                 |
 
   So healthy snapshots are an interval plus a cycle apart (19.5 minutes), inside the limit with
   room for a cycle of up to 15 minutes; under the common 15-minute limit a healthy GitHub source
-  would be flagged before its next snapshot. One missed cycle is not tolerated: the snapshot is
-  about 39 minutes old before the next arrives, so the source is shown stale for the last 9 of
-  them, which is the point of the rule. A reader who raises `[github] interval_s` raises
-  `..._GITHUB_STALE_AFTER_S` to twice it.
+  would be flagged before its next snapshot.
+
+  One missed cycle is not tolerated. How long the source is stale depends on when cycle 2 ends,
+  since the wait for cycle 3 starts there. A cycle skipped at the rate-limit floor (D14) returns
+  at once; one that fails can fail as late as its last request:
+
+  | Time (min) | Cycle 2 is skipped at the rate-limit floor      | Cycle 2 fails at its very end                   |
+  | ---------- | ----------------------------------------------- | ----------------------------------------------- |
+  | 15         | cycle 2 starts and returns at once: nothing sent | cycle 2 starts                                 |
+  | 19.5       |                                                 | cycle 2 fails: nothing sent                     |
+  | 30         | the limit: snapshot 1 is stale, R1 fires; cycle 3 starts | the limit: snapshot 1 is stale, R1 fires |
+  | 34.5       | cycle 3 ends, snapshot 3 arrives: 34.5, then 0  | cycle 3 starts                                  |
+  | 39         |                                                 | cycle 3 ends, snapshot 3 arrives: 39, then 0    |
+
+  So after one miss the next snapshot arrives when snapshot 1 is between 34.5 minutes old (two
+  intervals and a cycle: the cycle was skipped) and 39 (two intervals and two cycles: it failed
+  at its end), and the source is shown stale for the last 4.5 to 9 of them, which is the point of
+  the rule. A reader who raises `[github] interval_s` raises `..._GITHUB_STALE_AFTER_S` to twice
+  it.
 - The app serves the built web app itself, from the directory `APP_MISSION_CONTROL_WEB_DIR` names
   (the local run's image sets it), behind the same request guard as the API: one origin, no CORS.
   It serves the directory's own files only: a symbolic link in it, to a file or to a directory, is
@@ -354,6 +367,16 @@ How the views hold up with a real backlog and in the edge cases:
 - `make e2e` starts the local run's image under another name and port, sends the invented example
   snapshots and checks every view's route, the web app, the request guard, the loopback-only port
   and that the snapshots survive a restart. It runs with `make smoke`, which CI requires.
+  It also lays the built web app out in a browser on a 360 px screen (section 1): a headless
+  Chromium in a container of the test's own (the `browser` service of `local/compose.yaml`, a
+  pinned image under a profile the local run never starts), in the app's network, driven over the
+  DevTools protocol by `local/browser.py` with the standard library. Nothing is installed on the
+  host or in the devcontainer and no package is added. It opens the overview and a workstream
+  with the examples, then the overview with an invented backlog added to them (hundreds of
+  attention rows, with names that have nowhere to break), its groups folded and then all open,
+  and fails if the page is not 360 px wide, scrolls sideways, or any element reaches outside the
+  screen. The examples' pages are also written as screenshots to `logs/e2e/` (360 and 1280 px,
+  light and dark); `docs/screenshots/` is a copy of those files.
   The name and the port are the checkout's own (the port is derived from the name, 18000 to
   18999), so two checkouts never want the same one. A stopped run leaves no container running:
   an interrupt or a termination signal removes what the run made; a run killed outright cannot,

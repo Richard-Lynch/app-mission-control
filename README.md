@@ -60,7 +60,10 @@ answers only to its own origin (`127.0.0.1:8642` and `localhost:8642`): a reques
 `make e2e` checks all of this against the built image with invented data (it runs with
 `make smoke`, which CI requires): every view's API answers, the web app is served, a foreign
 `Host` or `Origin` is refused, the port is loopback only, the container's environment names no
-credential, and the snapshots survive a restart.
+credential, and the snapshots survive a restart. It also opens the web app in a headless browser
+on a 360 px screen, with a long invented attention list, and fails if anything reaches outside
+the screen. The browser is a pinned image the test pulls and runs itself: nothing is installed for
+it. The screenshots in `docs/screenshots/` are the ones that run writes to `logs/e2e/`.
 
 ## How it fits together
 
@@ -134,7 +137,7 @@ the watch keeps going whatever a round reports. The app marks a source stale whe
 older than 15 minutes, 30 for GitHub (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` and
 `..._GITHUB_STALE_AFTER_S`, the app's settings). The GitHub limit is paired with `[github]
 interval_s`: keep it at twice the interval. A healthy source is then never flagged, and one missed
-GitHub cycle is: its snapshot is about 39 minutes old before the next arrives (the worked example
+GitHub cycle is: its snapshot is 34.5 to 39 minutes old before the next arrives (the worked example
 is in section 7 of the design).
 
 `make collect` exits 1 when a source failed. What each source does, one entry per source:

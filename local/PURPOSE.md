@@ -3,7 +3,7 @@ name: local
 purpose: The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py]
+contents: [compose.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py]
 ---
 
 # local
@@ -13,10 +13,11 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 
 | File                      | What it is                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------- |
-| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume   |
+| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume; and the test's `browser` service, which the local run never starts |
 | `Dockerfile`              | the production image of `python/Dockerfile`, plus the built web app and the volume's directory |
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
+| `browser.py`              | what the test drives its headless browser with: the DevTools protocol over a pipe, standard library only |
 
 - `make local-up` builds the web app (in the devcontainer), builds the image and starts it at
   `http://127.0.0.1:8642`; `make local-down` stops it and keeps the volume. The port is `LOCAL_PORT`
@@ -26,6 +27,11 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 - `make e2e` runs the same Compose file under a name and a port of the checkout's own, with no
   restart policy. It removes what it made when it ends or is interrupted; a run killed outright
   leaves a container that stops itself within ten minutes, and the checkout's next run removes it.
+- `make e2e` also opens the built web app in a headless Chromium (the `browser` service: a pinned
+  image, pulled by the test, in the app's network) on a 360 px screen, with the examples and with
+  an invented backlog of hundreds of attention rows whose names have nowhere to break, and fails
+  if anything reaches outside the screen. It writes the examples' pages as screenshots to
+  `logs/e2e/`; `docs/screenshots/` is a copy of them.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

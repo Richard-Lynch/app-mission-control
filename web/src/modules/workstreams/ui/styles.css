@@ -490,6 +490,15 @@ h4 {
   margin-top: 0;
 }
 
+/* What needs the reader and is outside the scope: the colour and shape of "Needs you", in words. */
+.scope .outside {
+  color: var(--act);
+}
+
+.scope .outside .mark {
+  margin-right: 0.25rem;
+}
+
 .picks {
   display: flex;
   flex-wrap: wrap;

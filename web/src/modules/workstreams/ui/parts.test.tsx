@@ -1,10 +1,11 @@
 // The external link check (design D12), in the two places a URL could become a link: the schema
 // every answer is parsed with, and `Out`, the one component that renders a link out.
+// And the progress bar, which is never full while part of the tree is not collected (G10).
 import { render, screen } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
 
 import { GithubUrl } from '../domain/schemas.ts';
-import { Out } from './parts.tsx';
+import { Out, Progress } from './parts.tsx';
 
 /** Hosts that only look like github.com, and URLs that are not https. */
 const ELSEWHERE = [
@@ -59,5 +60,42 @@ describe('a URL on github.com', () => {
 
   test('is accepted by the schema', () => {
     expect(GithubUrl.safeParse(href).success).toBe(true);
+  });
+});
+
+describe('a progress bar', () => {
+  function bar(name: string) {
+    return screen.getByRole<HTMLProgressElement>('progressbar', { name });
+  }
+
+  test('is not full while children are missing: two closed and one not collected', () => {
+    render(<Progress done={2} total={2} noun="issue" missing={1} />);
+    const shown = bar('2 of 2 issues done, and 1 sub-issue not in the snapshot');
+    // Measured against the three GitHub counts, not the two the snapshot holds.
+    expect(shown).toHaveAttribute('value', '2');
+    expect(shown).toHaveAttribute('max', '3');
+    expect(shown.position).toBeCloseTo(2 / 3);
+    expect(shown.parentElement).toHaveTextContent('2/2, 1 not collected');
+  });
+
+  test('is full when the whole tree is held and done', () => {
+    render(<Progress done={2} total={2} noun="issue" />);
+    const shown = bar('2 of 2 issues done');
+    expect(shown).toHaveAttribute('max', '2');
+    expect(shown.position).toBe(1);
+  });
+
+  test('is empty, against the gap, when none of the tree is held', () => {
+    render(<Progress done={0} total={0} noun="issue" missing={5} />);
+    const shown = bar('Progress not known: 5 sub-issues not in the snapshot');
+    expect(shown).toHaveAttribute('max', '5');
+    expect(shown.position).toBe(0);
+  });
+
+  test('is empty when there is nothing to do and nothing missing', () => {
+    render(<Progress done={0} total={0} noun="issue" />);
+    const shown = bar('0 of 0 issues done');
+    expect(shown).toHaveAttribute('max', '1');
+    expect(shown.position).toBe(0);
   });
 });

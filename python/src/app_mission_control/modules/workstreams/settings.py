@@ -33,7 +33,7 @@ class WorkstreamsSettings(BaseSettings):
             "minutes with a 4.5 minute cycle): under the common 15 minute limit a healthy "
             "source would be flagged stale. Twice the interval leaves room for a cycle as long "
             "as the interval itself. It does not tolerate a missed cycle: after one miss the "
-            "snapshot is about 39 minutes old before the next arrives, past this limit, and "
+            "snapshot is 34.5 to 39 minutes old before the next arrives, past this limit, and "
             "the source is rightly shown stale (design section 7)."
         ),
     )

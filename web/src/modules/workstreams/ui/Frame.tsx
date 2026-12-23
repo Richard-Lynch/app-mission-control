@@ -78,8 +78,10 @@ function SourceCell({
 
 /**
  * Each source's state and the age of its data, counted up from when the answer arrived. A source
- * is not shown as current or partial once a refresh has `failed`, or once the snapshot the answer
- * told of has passed the source's own stale limit with no newer answer (`sourceRefreshed`).
+ * is not shown as current or partial once a refresh has `failed`, once the answer is older than
+ * two poll intervals (a tab shown again after a long time hidden, while its re-ask is out), or
+ * once the snapshot the answer told of has passed the source's own stale limit with no newer
+ * answer (`sourceRefreshed`).
  */
 export function FreshnessBanner({
   freshness,
@@ -110,19 +112,27 @@ export function FreshnessBanner({
 /**
  * In place of an empty list built from `sources`. It says `nothing` outright only when they are
  * all current and the view's answer is still refreshed: an empty list from a stale, partial or
- * silent source, or under a "Not refreshed" banner, is not the truth (D3).
+ * silent source, or under a "Not refreshed" banner, is not the truth (D3). `children` follow the
+ * sentence: a way out of the empty list, such as a link that takes the filters off.
  */
 export function Empty({
   nothing,
   freshness,
   sources,
+  children,
 }: {
   nothing: string;
   freshness: Freshness;
   sources: readonly SourceName[];
+  children?: ReactNode;
 }) {
   const refreshed = useContext(Refreshed);
-  return <p className="empty">{emptyText(nothing, freshness, sources, refreshed)}</p>;
+  return (
+    <p className="empty">
+      {emptyText(nothing, freshness, sources, refreshed)}
+      {children !== undefined && <> {children}</>}
+    </p>
+  );
 }
 
 type NotAWorkstream = (freshness: Freshness) => string;

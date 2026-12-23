@@ -10,6 +10,7 @@ import {
   fakeWorkstreamsApi,
   nth,
 } from '../test/fakeWorkstreamsApi.ts';
+import { watchWrites } from '../test/readOnly.ts';
 import { OverviewView } from './OverviewView.tsx';
 
 const current: SourceFreshness = {
@@ -214,7 +215,8 @@ describe('loaded with the example', () => {
   });
 
   test('nothing to press changes data: every button only shows or hides a list', async () => {
-    await loaded();
+    const watch = watchWrites(fakeWorkstreamsApi());
+    await loaded(watch.api);
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(5);
     for (const button of buttons) {
@@ -222,6 +224,9 @@ describe('loaded with the example', () => {
       expect(button).toHaveAttribute('aria-expanded');
     }
     expect(document.querySelector('form, input, select, textarea')).toBeNull();
+    // Pressed, every one of them: the page asked for its one read and sent nothing.
+    expect(await watch.pressEverything()).toBe(5);
+    watch.expectOnlyReads();
   });
 });
 
@@ -491,38 +496,44 @@ describe('over time', () => {
     expect(screen.getByText('Checked 0 s ago, every 30 seconds')).toBeInTheDocument();
   });
 
-  test('a refresh that hangs: no second request, and each source stops reading as current at its own stale limit', async () => {
+  test('a refresh that hangs: no second request, and a source stops reading as current at its own stale limit', async () => {
     vi.useFakeTimers();
+    // The limits are the answer's own: sessions 880 s old against 900 s, GitHub 60 s against 1800 s.
+    const sessions = { ...current, age_s: 880, complete: false };
     const overview = vi
       .fn<WorkstreamsApi['overview']>()
-      .mockResolvedValueOnce(examples.overview)
+      .mockResolvedValueOnce({
+        ...examples.overview,
+        freshness: { github: { ...current, stale_after_s: 1800 }, sessions },
+      })
       .mockReturnValue(new Promise(() => null));
     render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
     await pass(0);
 
-    // The example's limits, from the answer itself: sessions 30 s old against 900 s, GitHub 60 s
-    // against 1800 s. Far past three poll intervals, both are still inside them.
-    await pass(870_000);
-    expect(overview).toHaveBeenCalledTimes(2);
+    await pass(20_000);
     expect(nth(cells(), 0)).toHaveTextContent('Current');
     expect(nth(cells(), 1)).toHaveTextContent('Partial');
 
     // The sessions snapshot passes its limit: that source alone is no longer vouched for.
     await pass(5000);
-    expect(overview).toHaveBeenCalledTimes(2);
     expect(nth(cells(), 0)).toHaveTextContent('Current');
     expect(nth(cells(), 1)).toHaveClass('source--unrefreshed');
     expect(nth(cells(), 1)).toHaveTextContent('Not refreshed');
 
-    // Then GitHub's passes its own, later one.
-    await pass(865_000);
+    // The next poll goes out and hangs: no second request beside it, at any later tick.
+    await pass(35_000);
+    expect(overview).toHaveBeenCalledTimes(2);
     expect(nth(cells(), 0)).toHaveTextContent('Current');
+
+    // Two poll intervals with no answer: GitHub's own limit is half an hour away, but the rows
+    // on the page are old, so nothing on it reads as current any more.
     await pass(5000);
-    const [github, sessions] = cells();
+    expect(overview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    const [github] = cells();
     expect(github).toHaveClass('source--unrefreshed');
     expect(github).toHaveTextContent('Not refreshed');
     expect(github).not.toHaveTextContent('Current');
-    expect(sessions).toHaveClass('source--unrefreshed');
   });
 
   test('stale and never reported stay what they are when the page stops refreshing', async () => {

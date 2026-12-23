@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 
@@ -52,7 +52,9 @@ describe('sessions and teams', () => {
     const api = fakeWorkstreamsApi({ sessions: () => Promise.resolve({ freshness, teams }) });
     render(<SessionsView api={api} state={state} account={account} />);
     await banner();
-    return within(screen.getByRole('list', { name: 'Sessions by team' }));
+    // Null when the filters leave no session to list.
+    const tree = screen.queryByRole('list', { name: 'Sessions by team' });
+    return within(tree ?? document.body);
   }
 
   function names() {
@@ -198,6 +200,29 @@ describe('sessions and teams', () => {
       screen.getByText('No sessions: none is live, and none ended in the last 7 days.'),
     ).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Showing 0 of 0 sessions');
+  });
+
+  test('no match says only that when the sessions are current', async () => {
+    await sessions('busy', 'a2', examples.sessions.teams, healthy);
+    const said = screen.getByText('No session matches these filters.');
+    expect(said).toHaveTextContent(/^No session matches these filters\. Show every session$/);
+  });
+
+  test('no match over sessions that are not current carries the doubt every empty sentence does', async () => {
+    const stale = { ...current, stale: true };
+    await sessions('busy', 'a2', examples.sessions.teams, { github: current, sessions: stale });
+    const said = screen.getByText(
+      'No session matches these filters. But Sessions data is stale, so this may not be all.',
+    );
+    // The way out of the filters still follows the sentence.
+    expect(within(said).getByRole('link', { name: 'Show every session' })).toHaveAttribute(
+      'href',
+      '#/sessions',
+    );
+    // GitHub says nothing of sessions: its state does not change the sentence.
+    cleanup();
+    await sessions('busy', 'a2', examples.sessions.teams, { github: stale, sessions: current });
+    expect(screen.getByText('No session matches these filters.')).toBeInTheDocument();
   });
 
   test('no sessions from a source that never reported is not called empty', async () => {

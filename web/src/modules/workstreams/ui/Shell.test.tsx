@@ -2,13 +2,15 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 
+import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
+import { watchWrites } from '../test/readOnly.ts';
 import { Shell } from './Shell.tsx';
 
 /** Open the app at `hash`, as a reload or a bookmark of that URL does. */
-async function open(hash: string) {
+async function open(hash: string, api: WorkstreamsApi = fakeWorkstreamsApi()) {
   window.location.hash = hash;
-  const view = render(<Shell api={fakeWorkstreamsApi()} />);
+  const view = render(<Shell api={api} />);
   await screen.findByRole('heading', { level: 1 });
   return view;
 }
@@ -157,17 +159,33 @@ describe('the frame', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Showing 1 of 4 sessions');
   });
 
-  test.each(['#/', '#/workstreams/acme/rocket/1', '#/sessions', '#/milestones', '#/pulls'])(
+  test.each([
+    ['#/', 5, []],
+    ['#/workstreams/acme/rocket/1', 2, []],
+    ['#/sessions', 2, ['State', 'Account']],
+    ['#/milestones', 0, []],
+    ['#/pulls', 0, []],
+  ])(
     '%s has no control that changes anything: links and filters only',
-    async (hash) => {
-      await open(hash);
+    async (hash, controls, filters) => {
+      const watch = watchWrites(fakeWorkstreamsApi());
+      await open(hash, watch.api);
       await screen.findByRole('region', { name: 'Data freshness' });
       // The only buttons show or hide part of a list (the attention list's folds).
       for (const button of screen.queryAllByRole('button')) {
         expect(button).toHaveAttribute('type', 'button');
         expect(button).toHaveAttribute('aria-expanded');
       }
-      expect(document.querySelector('form, input, textarea, [contenteditable]')).toBeNull();
+      // The only form controls are the session filters, which write the URL and nothing else.
+      expect(
+        [...document.querySelectorAll('form, input, select, textarea, [contenteditable]')].map(
+          (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
+        ),
+      ).toEqual(filters.map((name) => ['SELECT', name]));
+      // Every button pressed and every filter set to each of its options: nothing was sent, and
+      // nothing was asked of the API but its reads.
+      expect(await watch.pressEverything()).toBe(controls);
+      watch.expectOnlyReads();
       // Every link out goes to GitHub, and nowhere else.
       const out = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];
       expect(out.every((link) => link.href.startsWith('https://github.com/'))).toBe(true);

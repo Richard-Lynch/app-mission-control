@@ -1,0 +1,103 @@
+// For the tests (never the app): the proof that v1 is read-only (design section 1, W3). A test
+// presses everything a view offers and then asks what was called: of the port, the reads and
+// nothing else; of the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a
+// form), none at all. A view reaches the API through the port alone, so a control that posts shows
+// up as one or the other.
+import { act, fireEvent } from '@testing-library/react';
+import { expect, vi } from 'vitest';
+
+import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+
+/** The port's methods that read. In v1 that is every one of them. */
+export const READS: readonly string[] = [
+  'overview',
+  'workstream',
+  'sessions',
+  'milestones',
+  'pulls',
+];
+
+export interface ReadOnlyWatch<Api> {
+  /** The port to give the view: the one given, with every call to it noted by name. */
+  api: Api;
+  /**
+   * Press every button on the page, and those a press brings onto it, each twice (open and shut
+   * again), and choose every option of every `select`. How many controls that was.
+   */
+  pressEverything: () => Promise<number>;
+  /** Fails unless every call so far was a read of the port, and nothing was sent any other way. */
+  expectOnlyReads: () => void;
+}
+
+/**
+ * Watch `api` and the browser's ways to send something, until the test's mocks are restored. Every
+ * method of `api` is watched, whatever it is called: one that is not in `READS` is a write.
+ */
+export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch<Api> {
+  const calls: string[] = [];
+  const watched = new Proxy(api, {
+    get(target, name, receiver): unknown {
+      const value: unknown = Reflect.get(target, name, receiver);
+      if (typeof value !== 'function') {
+        return value;
+      }
+      return (...args: unknown[]): unknown => {
+        calls.push(String(name));
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+  const fetched = vi
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('a test sends nothing'));
+  const opened = vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(() => undefined);
+  // jsdom has no sendBeacon: one is put there so that a call to it is seen, not a TypeError.
+  const beacon = vi.fn(() => true);
+  Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true });
+  const submitted = vi.fn((event: Event) => {
+    event.preventDefault();
+  });
+  document.addEventListener('submit', submitted);
+
+  const settle = async () => {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+
+  return {
+    api: watched,
+    pressEverything: async () => {
+      const pressed = new Set<Element>();
+      const unpressed = () =>
+        [...document.querySelectorAll('button, [role="button"]')].find(
+          (button) => !pressed.has(button),
+        );
+      for (let next = unpressed(); next !== undefined; next = unpressed()) {
+        pressed.add(next);
+        fireEvent.click(next);
+        await settle();
+      }
+      for (const button of pressed) {
+        fireEvent.click(button);
+        await settle();
+      }
+      const selects = [...document.querySelectorAll('select')];
+      for (const select of selects) {
+        for (const value of [...select.options].map((option) => option.value)) {
+          fireEvent.change(select, { target: { value } });
+          await settle();
+        }
+      }
+      return pressed.size + selects.length;
+    },
+    expectOnlyReads: () => {
+      document.removeEventListener('submit', submitted);
+      expect(calls.filter((name) => !READS.includes(name))).toEqual([]);
+      expect(fetched).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      expect(beacon).not.toHaveBeenCalled();
+      expect(submitted).not.toHaveBeenCalled();
+    },
+  };
+}

@@ -11,6 +11,7 @@ import {
   fakeWorkstreamsApi,
   nth,
 } from '../test/fakeWorkstreamsApi.ts';
+import { watchWrites } from '../test/readOnly.ts';
 import { WorkstreamView } from './WorkstreamView.tsx';
 
 const ID = 'acme/rocket#1';
@@ -160,7 +161,8 @@ describe('loaded with the example', () => {
   });
 
   test('nothing to press changes data: a button only shows or hides a group of attention items', async () => {
-    await loaded();
+    const watch = watchWrites(fakeWorkstreamsApi());
+    await loaded(watch.api);
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((button) => button.textContent)).toEqual([
       'Session failed 1',
@@ -171,6 +173,10 @@ describe('loaded with the example', () => {
       expect(button).toHaveAttribute('aria-expanded', 'true');
     }
     expect(region('Attention').queryByRole('status')).toBeNull();
+    expect(document.querySelector('form, input, select, textarea')).toBeNull();
+    // Pressed, both of them: the page asked for its one read and sent nothing.
+    expect(await watch.pressEverything()).toBe(2);
+    watch.expectOnlyReads();
   });
 });
 
