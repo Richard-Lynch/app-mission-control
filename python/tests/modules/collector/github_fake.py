@@ -2,10 +2,12 @@
 
 ``FakeGh`` is a ``CommandRunner`` that answers each ``gh api`` command by what it asks for, not by
 its turn: the key of a GraphQL query is its name, the repo (or owner, or issue) it is about and its
-cursor, as in ``OpenIssues acme/rocket after=cursor-1``; a REST call's is ``GET <path>``. The
+cursor, as in ``OpenIssues acme/rocket after=cursor-1``; a REST call's is ``GET <path>``. One
+answer serves every time its key is asked, unless it is ``InTurn``: one answer per time. The
 builders make answers in the shape the live API gives, with invented names only (design D9).
 """
 
+import dataclasses
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -19,7 +21,20 @@ from tests.conftest import Json
 RECORDED = Path(__file__).with_name("github_responses.json")
 """Answers in the live API's shape, with every name invented: the contract example's dataset."""
 
-type Answer = Json | CommandResult | Exception
+type One = Json | CommandResult | Exception
+
+
+@dataclasses.dataclass
+class InTurn:
+    """Answers to one key in the order it is asked; the last one serves from then on."""
+
+    answers: list[One]
+
+    def next(self) -> One:
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+type Answer = One | InTurn
 
 EMPTY_BY_DEFAULT = {
     "Milestones": "milestones",
@@ -65,6 +80,8 @@ class FakeGh:
         self.keys.append(key)
         self.variables.append(variables)
         answer = self.answers.get(key)
+        if isinstance(answer, InTurn):
+            answer = answer.next()
         if answer is None:
             operation = key.split(" ", maxsplit=1)[0]
             assert operation in EMPTY_BY_DEFAULT, f"unexpected command: {key}"
@@ -261,3 +278,15 @@ def pulls(*nodes: Json, total: int | None = None, cursor: str | None = None) -> 
 
 def sub_issues(*nodes: Json, total: int | None = None, cursor: str | None = None) -> Json:
     return body(repository={"issue": {"subIssues": page(nodes, total=total, cursor=cursor)}})
+
+
+def issue_list(field: str, connection: Json) -> Json:
+    """One nested list of one issue, as the query that asks for it alone answers."""
+    return body(repository={"issue": {field: connection}})
+
+
+def pull_list(field: str, connection: Json) -> Json:
+    """One nested list of one PR; its check contexts are inside ``statusCheckRollup``."""
+    if field == "contexts":
+        return body(repository={"pullRequest": {"statusCheckRollup": {field: connection}}})
+    return body(repository={"pullRequest": {field: connection}})
