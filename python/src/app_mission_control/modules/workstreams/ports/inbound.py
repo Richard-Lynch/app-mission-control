@@ -6,6 +6,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     ItemRef,
 )
 from app_mission_control.modules.workstreams.domain.models import (
+    Freshness,
     MilestonesResponse,
     OverviewResponse,
     PullsResponse,
@@ -15,11 +16,16 @@ from app_mission_control.modules.workstreams.domain.models import (
 
 
 class WorkstreamNotFoundError(Exception):
-    """The ref is not a workstream: not an open issue with sub-issues and no parent (D5)."""
+    """The ref is not a workstream: not an open issue with sub-issues and no parent (D5).
 
-    def __init__(self, ref: ItemRef) -> None:
+    That is read from the latest GitHub snapshot, so the error carries ``freshness``: with the
+    source missing, stale or partial, "not a workstream" is only "not one the app holds".
+    """
+
+    def __init__(self, ref: ItemRef, freshness: Freshness) -> None:
         super().__init__(f"{ref} is not a workstream")
         self.ref = ref
+        self.freshness = freshness
 
 
 class WorkstreamsUseCases(Protocol):
@@ -37,7 +43,7 @@ class WorkstreamsUseCases(Protocol):
         """A2: one workstream, by its epic's ref.
 
         Raises:
-            WorkstreamNotFoundError: ``ref`` is not a workstream.
+            WorkstreamNotFoundError: ``ref`` is not a workstream; it carries the freshness.
         """
         ...
 

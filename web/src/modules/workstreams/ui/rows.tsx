@@ -17,7 +17,12 @@ export function CardFacts({ card, time }: { card: Card; time: number }) {
   const { sessions, attention } = card;
   return (
     <>
-      <Progress done={card.progress.completed} total={card.progress.total} noun="issue" />
+      <Progress
+        done={card.progress.completed}
+        total={card.progress.total}
+        missing={card.progress.missing}
+        noun="issue"
+      />
       <ul className="tags">
         {attention.act > 0 && (
           <li>

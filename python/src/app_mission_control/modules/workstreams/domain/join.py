@@ -62,6 +62,7 @@ def source_freshness(snapshot: Snapshot, now: datetime, stale_after_s: int) -> S
         collected_at=snapshot.collected_at,
         age_s=age_s,
         stale=age_s > stale_after_s,
+        stale_after_s=stale_after_s,
         complete=snapshot.complete,
         errors=snapshot.errors,
     )
@@ -255,7 +256,13 @@ def _card(
         url=epic.url,
         repo=repo_of(workstream),
         progress=Progress(
-            total=len(below), completed=sum(issue.state == "closed" for issue in below)
+            total=len(below),
+            completed=sum(issue.state == "closed" for issue in below),
+            # G10: what GitHub counts under the epic or an issue below it and the snapshot lacks.
+            missing=sum(
+                max(0, issue.sub_issues_total - len(index.children_of(issue.ref)))
+                for issue in (epic, *below)
+            ),
         ),
         open_pulls=len(open_pulls),
         failing_pulls=sum(pull.checks.state == "failing" for pull in open_pulls),

@@ -5,10 +5,10 @@ import overview from '../../../../../contract/examples/read-overview.json';
 import pulls from '../../../../../contract/examples/read-pulls.json';
 import sessions from '../../../../../contract/examples/read-sessions.json';
 import workstream from '../../../../../contract/examples/read-workstream.json';
-import { HttpError } from '../../../common/errors.ts';
 import { refPath } from '../domain/rules.ts';
 import { Milestones, Overview, Pulls, Sessions, Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 
 /** The five example responses, parsed: what the API answers for the example snapshots. */
 export const examples = {
@@ -23,11 +23,16 @@ export const examples = {
 export function fakeWorkstreamsApi(overrides: Partial<WorkstreamsApi> = {}): WorkstreamsApi {
   return {
     overview: () => Promise.resolve(examples.overview),
-    // As the API: 404 for anything that is not a workstream.
+    // As the API: 404, with the freshness, for anything that is not a workstream.
     workstream: (id) =>
       id === examples.workstream.workstream.id
         ? Promise.resolve(examples.workstream)
-        : Promise.reject(new HttpError(`/api/workstreams/items/${refPath(id)}`, 404)),
+        : Promise.reject(
+            new NotAWorkstreamError(
+              `/api/workstreams/items/${refPath(id)}`,
+              examples.overview.freshness,
+            ),
+          ),
     sessions: () => Promise.resolve(examples.sessions),
     milestones: () => Promise.resolve(examples.milestones),
     pulls: () => Promise.resolve(examples.pulls),

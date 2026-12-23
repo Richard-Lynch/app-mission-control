@@ -19,6 +19,9 @@
 # Seconds between GitHub collections under `make collect-watch`. 900 is the default: a cycle over
 # a busy owner costs a few hundred rate-limit points and minutes, and the hourly budget is shared
 # with everything else that uses `gh` on this host, so this is the slow clock.
+# It is paired with the app's GitHub stale limit (APP_MISSION_CONTROL_WORKSTREAMS_GITHUB_STALE_AFTER_S,
+# 1800 by default: twice this). Raise one and raise the other, or the app shows a healthy source
+# as stale between two snapshots. One missed cycle does show as stale: that is meant.
 interval_s = 900
 # Every repo of these owners is scanned...
 owners = ["acme"]
@@ -35,7 +38,8 @@ rate_limit_floor = 1000
 # collector has a shorter PATH than your shell.
 command = "ccs"
 # Seconds between sessions collections under `make collect-watch`. 60 is the default: the listing
-# is local and cheap, and sessions change by the minute.
+# is local and cheap, and sessions change by the minute. The app calls this source stale after
+# APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S (900 by default): keep that well above this.
 interval_s = 60
 
 # Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.

@@ -1,5 +1,6 @@
 """MCP interface, through a real in-memory FastMCP client and through the app's /mcp."""
 
+import json
 from collections.abc import AsyncIterator
 
 import pytest
@@ -120,6 +121,46 @@ def test_the_app_names_the_tools_as_the_design_lists_them(client: TestClient) ->
 async def test_get_of_what_is_not_a_workstream_is_a_tool_error(mcp: McpClient) -> None:
     with pytest.raises(ToolError, match="acme/rocket#1 is not a workstream"):
         await mcp.call_tool("get", {"ref": "acme/rocket#1"})
+
+
+@pytest.mark.anyio
+async def test_the_tool_error_is_the_404s_document_with_its_freshness(
+    mcp: McpClient, stocked: FakeSnapshots
+) -> None:
+    """An agent can tell "not a workstream" from "GitHub data is missing", as the REST 404 lets."""
+    with pytest.raises(ToolError) as current:
+        await mcp.call_tool("get", {"ref": "acme/rocket#999"})
+    assert json.loads(str(current.value)) == {
+        "detail": "acme/rocket#999 is not a workstream",
+        "freshness": example("read-overview")["freshness"],
+    }
+
+    stocked.stored = {}
+    with pytest.raises(ToolError) as never:
+        await mcp.call_tool("get", {"ref": "acme/rocket#1"})
+    assert json.loads(str(never.value)) == {
+        "detail": "acme/rocket#1 is not a workstream",
+        "freshness": {"github": None, "sessions": None},
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("stocked")
+async def test_every_tool_names_each_sources_stale_limit(mcp: McpClient) -> None:
+    for tool, arguments in (
+        ("overview", {}),
+        ("get", {"ref": "acme/rocket#1"}),
+        ("sessions", {}),
+        ("milestones", {}),
+        ("pulls", {}),
+    ):
+        answer = (await mcp.call_tool(tool, arguments)).structured_content
+        assert answer is not None
+        freshness = answer["freshness"]
+        assert (freshness["github"]["stale_after_s"], freshness["sessions"]["stale_after_s"]) == (
+            1800,
+            900,
+        )
 
 
 @pytest.mark.anyio

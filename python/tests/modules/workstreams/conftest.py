@@ -27,6 +27,9 @@ from app_mission_control.modules.workstreams.module import (
 from app_mission_control.modules.workstreams.ports.inbound import (
     WorkstreamsUseCases,
 )
+from app_mission_control.modules.workstreams.settings import (
+    WorkstreamsSettings,
+)
 from app_mission_control.settings import Settings
 from tests.conftest import FixedClock
 from tests.modules.workstreams.fakes import ExampleUseCases, FakeSnapshots, stored
@@ -64,7 +67,14 @@ def stocked(snapshots: FakeSnapshots) -> FakeSnapshots:
 
 @pytest.fixture
 def service(snapshots: FakeSnapshots) -> WorkstreamsService:
-    return WorkstreamsService(snapshots=snapshots, clock=FixedClock(EXAMPLE_NOW))
+    """The service as ``module.py`` builds it: each source judged by its default limit."""
+    settings = WorkstreamsSettings()
+    return WorkstreamsService(
+        snapshots=snapshots,
+        clock=FixedClock(EXAMPLE_NOW),
+        stale_after_s=settings.stale_after_s,
+        github_stale_after_s=settings.github_stale_after_s,
+    )
 
 
 @pytest.fixture

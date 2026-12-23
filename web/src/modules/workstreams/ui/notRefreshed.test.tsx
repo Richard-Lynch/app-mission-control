@@ -4,7 +4,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { NetworkError } from '../../../common/errors.ts';
-import { MISSED_POLLS, POLL_MS } from '../domain/rules.ts';
+import { POLL_MS } from '../domain/rules.ts';
 import type { SourceFreshness } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { examples, fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
@@ -16,6 +16,7 @@ const current: SourceFreshness = {
   collected_at: '2026-01-01T12:00:00Z',
   age_s: 60,
   stale: false,
+  stale_after_s: 900,
   complete: true,
   errors: [],
 };
@@ -64,7 +65,7 @@ test('a refresh fails: the empty lists stop saying there is nothing outright', a
   expect(screen.queryByText('No workstreams: no open issue has sub-issues.')).toBeNull();
 });
 
-test('no answer for too long, with no failure yet: the same', async () => {
+test('no answer until the sources pass their stale limit, with no failure yet: the same', async () => {
   const milestones = vi
     .fn<WorkstreamsApi['milestones']>()
     .mockResolvedValueOnce({ freshness: healthy, milestones: [] })
@@ -73,7 +74,12 @@ test('no answer for too long, with no failure yet: the same', async () => {
   await pass(0);
   expect(screen.getByText('No milestones.')).toBeInTheDocument();
 
-  await pass(MISSED_POLLS * POLL_MS + 5000);
+  // 60 s old when answered, against the limit the answer names (900 s): at the limit, still said.
+  await pass((current.stale_after_s - current.age_s) * 1000);
+  expect(sources()).toEqual(['source source--current', 'source source--current']);
+  expect(screen.getByText('No milestones.')).toBeInTheDocument();
+
+  await pass(5000);
   expect(screen.queryByRole('alert')).toBeNull();
   expect(sources()).toEqual(['source source--unrefreshed', 'source source--unrefreshed']);
   expect(screen.getByText(`No milestones. ${DOUBT}`)).toBeInTheDocument();

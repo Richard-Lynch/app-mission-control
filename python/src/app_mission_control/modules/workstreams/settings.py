@@ -16,15 +16,24 @@ class WorkstreamsSettings(BaseSettings):
     stale_after_s: int = Field(
         default=15 * 60,
         gt=0,
-        description="A source older than this many seconds is stale (rule R1: 15 minutes).",
+        description=(
+            "A source older than this many seconds is stale (rule R1: 15 minutes). It judges the "
+            "sessions source, which the collector repeats every `[sessions] interval_s` (default "
+            "60, on the host): 15 of its intervals."
+        ),
     )
     github_stale_after_s: int = Field(
         default=30 * 60,
         gt=0,
         description=(
-            "The GitHub source's own limit (rule R1: 30 minutes). The collector repeats it every "
-            "15 minutes by default and a cycle takes minutes, so under the common limit a "
-            "healthy source would be flagged stale before its next snapshot arrived: this is "
-            "two intervals, one missed cycle."
+            "The GitHub source's own limit (rule R1: 30 minutes). Paired with the collector's "
+            "`[github] interval_s` (default 900, on the host): keep this at twice that interval. "
+            "A snapshot is stamped when its cycle ends and the next cycle starts an interval "
+            "later, so two healthy snapshots are an interval plus a cycle apart (about 19.5 "
+            "minutes with a 4.5 minute cycle): under the common 15 minute limit a healthy "
+            "source would be flagged stale. Twice the interval leaves room for a cycle as long "
+            "as the interval itself. It does not tolerate a missed cycle: after one miss the "
+            "snapshot is about 39 minutes old before the next arrives, past this limit, and "
+            "the source is rightly shown stale (design section 7)."
         ),
     )

@@ -129,7 +129,11 @@ and print one line of JSON per collection. GitHub's is the slow one: a collectio
 costs a few hundred of the 5,000 rate-limit points an hour that everything using `gh` on the host
 shares, and takes minutes. A slow or failed collection of one source never delays the other, and
 the watch keeps going whatever a round reports. The app marks a source stale when its snapshot is
-older than 15 minutes, 30 for GitHub.
+older than 15 minutes, 30 for GitHub (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` and
+`..._GITHUB_STALE_AFTER_S`, the app's settings). The GitHub limit is paired with `[github]
+interval_s`: keep it at twice the interval. A healthy source is then never flagged, and one missed
+GitHub cycle is: its snapshot is about 39 minutes old before the next arrives (the worked example
+is in section 7 of the design).
 
 `make collect` exits 1 when a source failed. What each source does, one entry per source:
 

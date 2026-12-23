@@ -32,6 +32,8 @@ export const SourceFreshness = z.strictObject({
   collected_at: Timestamp,
   age_s: count,
   stale: z.boolean(),
+  /** The source's stale limit in seconds: what `stale` was judged against (rule R1). */
+  stale_after_s: z.int().positive(),
   complete: z.boolean(),
   errors: z.array(SnapshotError),
 });
@@ -43,6 +45,13 @@ export const Freshness = z.strictObject({
   sessions: SourceFreshness.nullable(),
 });
 export type Freshness = z.infer<typeof Freshness>;
+
+/**
+ * The body of A2's 404, `NotFoundResponse`: what was asked for is not a workstream in the latest
+ * GitHub snapshot, and `freshness` says how far that snapshot can be trusted.
+ */
+export const NotFound = z.strictObject({ freshness: Freshness, detail: z.string() });
+export type NotFound = z.infer<typeof NotFound>;
 
 export const SOURCES = ['github', 'sessions'] as const;
 export type SourceName = (typeof SOURCES)[number];
@@ -86,7 +95,11 @@ export const Card = z.strictObject({
   title: z.string(),
   url: GithubUrl,
   repo: RepoRef,
-  progress: z.strictObject({ total: count, completed: count }),
+  /**
+   * `total` and `completed` count the issues the snapshot holds below the epic; `missing` is how
+   * many sub-issues GitHub counts in the tree that the snapshot does not hold (design G10).
+   */
+  progress: z.strictObject({ total: count, completed: count, missing: count }),
   open_pulls: count,
   failing_pulls: count,
   sessions: z.strictObject({ busy: count, idle: count, ended: count }),

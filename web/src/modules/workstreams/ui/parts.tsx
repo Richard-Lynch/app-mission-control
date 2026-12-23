@@ -2,7 +2,7 @@
 // comes with a shape (Mark) and a word.
 import type { ReactNode } from 'react';
 
-import { formatDuration, plural, secondsSince } from '../domain/rules.ts';
+import { formatDuration, progressText, secondsSince } from '../domain/rules.ts';
 
 export type Shape = 'check' | 'cross' | 'dot' | 'ring' | 'half' | 'alert' | 'square' | 'dash';
 
@@ -79,14 +79,33 @@ export function Ago({ at, time }: { at: string; time: number }) {
   );
 }
 
-/** Done out of total, as a bar and in words. */
-export function Progress({ done, total, noun }: { done: number; total: number; noun: string }) {
-  const words = `${String(done)} of ${plural(total, noun)} done`;
+/**
+ * Done out of total, as a bar and in words. `missing` is a workstream's gap (design G10): what
+ * GitHub counts and the snapshot does not hold is said beside the count, so 0/0 never stands alone
+ * for a tree that is only not collected.
+ */
+export function Progress({
+  done,
+  total,
+  noun,
+  missing = 0,
+}: {
+  done: number;
+  total: number;
+  noun: string;
+  missing?: number;
+}) {
   return (
     <div className="progress">
-      <progress value={done} max={Math.max(total, 1)} aria-label={words} />
+      <progress
+        value={done}
+        max={Math.max(total, 1)}
+        aria-label={progressText(done, total, noun, missing)}
+      />
       <span aria-hidden="true">
-        {done}/{total}
+        {(missing === 0 || total > 0) && `${String(done)}/${String(total)}`}
+        {missing > 0 && total > 0 && ', '}
+        {missing > 0 && `${String(missing)} not collected`}
       </span>
     </div>
   );

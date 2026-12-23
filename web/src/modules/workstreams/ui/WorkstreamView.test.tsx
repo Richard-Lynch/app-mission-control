@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { HttpError } from '../../../common/errors.ts';
 import type { Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 import {
   examples,
   failingWorkstreamsApi,
@@ -14,6 +15,15 @@ import { WorkstreamView } from './WorkstreamView.tsx';
 
 const ID = 'acme/rocket#1';
 const example = examples.workstream;
+
+/** The example's GitHub freshness: current and complete. */
+function nthGithub() {
+  const { github } = example.freshness;
+  if (github === null) {
+    throw new Error('the example has a GitHub snapshot');
+  }
+  return github;
+}
 
 function answering(change: Partial<Workstream>): WorkstreamsApi {
   return fakeWorkstreamsApi({ workstream: () => Promise.resolve({ ...example, ...change }) });
@@ -236,15 +246,66 @@ describe('what the example does not show', () => {
   });
 });
 
+describe('a tree the snapshot does not hold whole', () => {
+  test('the gap is said under Issues and on the bar, never 0 of 0 alone', async () => {
+    const lacking = {
+      ...example.workstream,
+      progress: { total: 0, completed: 0, missing: 3 },
+    };
+    await loaded(answering({ workstream: lacking }));
+    expect(
+      region('Epic').getByRole('progressbar', {
+        name: 'Progress not known: 3 sub-issues not in the snapshot',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      region('Issues').getByText(
+        '0 issues under the epic, 0 done. GitHub counts 3 more sub-issues that are not in the snapshot, so this is not the whole tree.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test('with no gap nothing is added', async () => {
+    await loaded();
+    expect(region('Issues').getByText('4 issues under the epic, 1 done')).toBeInTheDocument();
+  });
+});
+
 describe('failures', () => {
   test('what is not a workstream is said as that, with the way back', async () => {
+    // The fake's 404 carries the example's freshness: GitHub is current and complete there.
     render(<WorkstreamView api={fakeWorkstreamsApi()} id="acme/launchpad#7" />);
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Could not load workstream acme/launchpad#7');
     expect(alert).toHaveTextContent(
       'acme/launchpad#7 is not a workstream: it may be closed, or have no sub-issues any more.',
     );
+    expect(alert).not.toHaveTextContent('may still be one');
     expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('href', '#/');
+  });
+
+  test.each([
+    ['GitHub has never reported', null],
+    ['GitHub data is partial', { ...nthGithub(), complete: false }],
+    ['GitHub data is stale', { ...nthGithub(), stale: true }],
+  ])('a 404 while %s is not said as "not a workstream"', async (doubt, github) => {
+    const freshness = { ...example.freshness, github };
+    const api = fakeWorkstreamsApi({
+      workstream: () => Promise.reject(new NotAWorkstreamError('/x', freshness)),
+    });
+    render(<WorkstreamView api={api} id={ID} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      `${ID} is not among the workstreams the app holds. But ${doubt}, so it may still be one: collect GitHub again to know.`,
+    );
+    expect(alert).not.toHaveTextContent('it may be closed');
+  });
+
+  test('a 404 with no freshness is only what it is: nothing at this address', async () => {
+    render(<WorkstreamView api={failingWorkstreamsApi(new HttpError('/x', 404))} id={ID} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Nothing is at this address (HTTP 404).');
+    expect(alert).not.toHaveTextContent('is not a workstream');
   });
 
   test('an unreadable snapshot is an alert, never an empty workstream', async () => {

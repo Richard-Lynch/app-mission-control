@@ -31,32 +31,48 @@ export function healthOf(source: SourceFreshness | null): Health {
 /** How often the app asks the API again (design D11). */
 export const POLL_MS = 30_000;
 
-/**
- * How many polls may be missed before the data on screen is no longer called current. The API
- * does not say what its stale limit is (only whether a source was past it when it answered), so
- * the page cannot work out when a source it has stopped hearing about goes stale. It does not
- * guess: after this many intervals with no new answer, or as soon as a refresh has failed, a
- * source the last answer called current or partial is shown as not refreshed.
- */
-export const MISSED_POLLS = 3;
-
 /** What a source is shown as: its health, or `unrefreshed` when the page's answer is too old. */
 export type ShownHealth = Health | 'unrefreshed';
 
 /**
- * A source's health as the page may show it. `refreshed` is false once a refresh has failed or
- * `MISSED_POLLS` intervals have passed since the last answer: then the last answer's "current" or
- * "partial" is only what was true then. Stale and never-reported stay as they are: both are
- * already the worse news.
+ * A source's health as the page may show it. Once the answer no longer counts for the source
+ * (`sourceRefreshed`), the last answer's "current" or "partial" is only what was true then. Stale
+ * and never-reported stay as they are: both are already the worse news.
  */
 export function shownHealth(source: SourceFreshness | null, refreshed: boolean): ShownHealth {
   const health = healthOf(source);
   return refreshed || health === 'stale' || health === 'never' ? health : 'unrefreshed';
 }
 
-/** Whether an answer that arrived `elapsedS` seconds ago, with or without a failed refresh since, still counts. */
-export function isRefreshed(elapsedS: number, refreshFailed: boolean): boolean {
-  return !refreshFailed && elapsedS * 1000 <= MISSED_POLLS * POLL_MS;
+/**
+ * Whether what an answer said of `source` still counts, `elapsedS` seconds after it arrived. Not
+ * once a refresh has failed. Otherwise the API says each source's stale limit (`stale_after_s`),
+ * so the page works out when the snapshot it was told about passes that limit, and guesses
+ * nothing: until then the source would be called current by the API itself; from then, with no
+ * newer answer, the page cannot know whether a newer snapshot came, and says "not refreshed". A
+ * source that was already stale, or has never reported, has no later moment to pass.
+ */
+export function sourceRefreshed(
+  source: SourceFreshness | null,
+  elapsedS: number,
+  refreshFailed: boolean,
+): boolean {
+  if (refreshFailed) {
+    return false;
+  }
+  return source === null || source.stale || source.age_s + elapsedS <= source.stale_after_s;
+}
+
+/**
+ * Whether an answer that arrived `elapsedS` seconds ago still counts as a whole: no refresh has
+ * failed since, and no source it called current or partial has passed its own stale limit.
+ */
+export function isRefreshed(
+  freshness: Freshness,
+  elapsedS: number,
+  refreshFailed: boolean,
+): boolean {
+  return SOURCES.every((name) => sourceRefreshed(freshness[name], elapsedS, refreshFailed));
 }
 
 export const SOURCE_NAMES: Record<SourceName, string> = { github: 'GitHub', sessions: 'Sessions' };
@@ -79,6 +95,34 @@ export function doubts(freshness: Freshness, sources: readonly SourceName[]): st
       ? `${SOURCE_NAMES[source]} has never reported`
       : `${SOURCE_NAMES[source]} data is ${health}`,
   );
+}
+
+/**
+ * What A2's 404 means for `id`, given the `freshness` it carries. "Not a workstream" is read from
+ * the GitHub snapshot: said outright only when that source is current. When it has never
+ * reported, or is stale or partial, the app does not hold the workstream, and cannot know that it
+ * is not one.
+ */
+export function notAWorkstreamText(id: string, freshness: Freshness): string {
+  const found = doubts(freshness, ['github']);
+  return found.length === 0
+    ? `${id} is not a workstream: it may be closed, or have no sub-issues any more.`
+    : `${id} is not among the workstreams the app holds. But ${found.join(' and ')}, so it may still be one: collect GitHub again to know.`;
+}
+
+/**
+ * What a workstream's progress says in words. With a gap (`missing`: sub-issues GitHub counts and
+ * the snapshot does not hold, design G10) the count is never left to read as the whole: 0 of 0
+ * with a gap is "not known", not "nothing to do".
+ */
+export function progressText(done: number, total: number, noun: string, missing = 0): string {
+  if (missing === 0) {
+    return `${String(done)} of ${plural(total, noun)} done`;
+  }
+  const gap = `${plural(missing, `sub-${noun}`)} not in the snapshot`;
+  return total === 0
+    ? `Progress not known: ${gap}`
+    : `${String(done)} of ${plural(total, noun)} done, and ${gap}`;
 }
 
 /**

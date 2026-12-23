@@ -85,6 +85,8 @@ def test_what_is_not_a_workstream_exits_1_and_says_so(service: WorkstreamsServic
     assert result.exit_code == 1
     assert result.stdout == ""
     assert "acme/rocket#1 is not a workstream" in result.stderr
+    # with the freshness, as the 404 has it: here no source has reported, which may be why
+    assert 'freshness: {"github":null,"sessions":null}' in result.stderr
 
 
 def test_an_unreadable_snapshot_exits_1_and_says_so(

@@ -137,6 +137,7 @@ def fresh(*, age_s: int = 0, stale: bool = False, complete: bool = True) -> Sour
         collected_at=NOW - timedelta(seconds=age_s),
         age_s=age_s,
         stale=stale,
+        stale_after_s=900,
         complete=complete,
         errors=[],
     )

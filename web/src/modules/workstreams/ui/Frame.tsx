@@ -13,9 +13,11 @@ import {
   isRefreshed,
   plural,
   shownHealth,
+  sourceRefreshed,
 } from '../domain/rules.ts';
 import type { Freshness, SourceFreshness, SourceName } from '../domain/schemas.ts';
 import { SOURCES } from '../domain/schemas.ts';
+import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 import type { Shape } from './parts.tsx';
 import { Mark } from './parts.tsx';
 import { Refreshed } from './refreshed.ts';
@@ -75,17 +77,18 @@ function SourceCell({
 }
 
 /**
- * Each source's state and the age of its data, counted up from when the answer arrived. When the
- * answer itself is no longer `refreshed`, no source is shown as current or partial.
+ * Each source's state and the age of its data, counted up from when the answer arrived. A source
+ * is not shown as current or partial once a refresh has `failed`, or once the snapshot the answer
+ * told of has passed the source's own stale limit with no newer answer (`sourceRefreshed`).
  */
 export function FreshnessBanner({
   freshness,
   elapsed,
-  refreshed,
+  failed,
 }: {
   freshness: Freshness;
   elapsed: number;
-  refreshed: boolean;
+  failed: boolean;
 }) {
   return (
     <section className="freshness" aria-label="Data freshness">
@@ -96,7 +99,7 @@ export function FreshnessBanner({
             name={name}
             source={freshness[name]}
             elapsed={elapsed}
-            refreshed={refreshed}
+            refreshed={sourceRefreshed(freshness[name], elapsed, failed)}
           />
         ))}
       </ul>
@@ -122,8 +125,16 @@ export function Empty({
   return <p className="empty">{emptyText(nothing, freshness, sources, refreshed)}</p>;
 }
 
-function explain(error: unknown, notFound: string): string {
-  if (error instanceof HttpError && error.status === 404) {
+type NotAWorkstream = (freshness: Freshness) => string;
+
+function explain(error: unknown, notFound: string, notAWorkstream?: NotAWorkstream): string {
+  if (error instanceof NotAWorkstreamError && notAWorkstream) {
+    return notAWorkstream(error.freshness);
+  }
+  if (
+    error instanceof NotAWorkstreamError ||
+    (error instanceof HttpError && error.status === 404)
+  ) {
     return notFound;
   }
   if (error instanceof HttpError && error.status === 503) {
@@ -138,6 +149,7 @@ export function Frame<T extends { freshness: Freshness }>({
   polled,
   what,
   notFound = 'Nothing is at this address (HTTP 404).',
+  notAWorkstream,
   children,
 }: {
   polled: Polled<T>;
@@ -145,6 +157,8 @@ export function Frame<T extends { freshness: Freshness }>({
   what: string;
   /** What a 404 means here. */
   notFound?: string;
+  /** What a workstream's 404 means, given the freshness it carries (rules.ts, `notAWorkstreamText`). */
+  notAWorkstream?: NotAWorkstream;
   /** The view, given the answer and the app's clock now (ms). */
   children: (data: T, time: number) => ReactNode;
 }) {
@@ -170,7 +184,7 @@ export function Frame<T extends { freshness: Freshness }>({
           <Mark shape="cross" />
           Could not load {what}
         </h2>
-        <p>{explain(failure.error, notFound)}</p>
+        <p>{explain(failure.error, notFound, notAWorkstream)}</p>
         <p className="quiet">{RETRY}</p>
       </div>
     );
@@ -178,7 +192,7 @@ export function Frame<T extends { freshness: Freshness }>({
 
   const elapsed = Math.max(0, Math.floor((now - loadedAt) / 1000));
   const time = (answeredAt(data.freshness) ?? loadedAt) + elapsed * 1000;
-  const refreshed = isRefreshed(elapsed, failure !== null);
+  const refreshed = isRefreshed(data.freshness, elapsed, failure !== null);
   return (
     <Refreshed value={refreshed}>
       {failure !== null && (
@@ -187,15 +201,15 @@ export function Frame<T extends { freshness: Freshness }>({
               be announced again at every tick. */}
           <p role="alert">
             <Mark shape="cross" />
-            <strong>Not refreshing.</strong> {explain(failure.error, notFound)} What is below is the
-            last answer, not the current state.
+            <strong>Not refreshing.</strong> {explain(failure.error, notFound, notAWorkstream)} What
+            is below is the last answer, not the current state.
           </p>
           <p className="quiet">
             It was loaded {formatDuration(elapsed)} ago. {RETRY}
           </p>
         </div>
       )}
-      <FreshnessBanner freshness={data.freshness} elapsed={elapsed} refreshed={refreshed} />
+      <FreshnessBanner freshness={data.freshness} elapsed={elapsed} failed={failure !== null} />
       <p className="checked">
         Checked {formatDuration(elapsed)} ago, every {plural(POLL_MS / 1000, 'second')}
       </p>

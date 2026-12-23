@@ -8,12 +8,14 @@ from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path
+from fastapi.responses import JSONResponse
 
 from app_mission_control.modules.snapshots.ports.inbound import (
     SnapshotUnreadableError,
 )
 from app_mission_control.modules.workstreams.domain.models import (
     MilestonesResponse,
+    NotFoundResponse,
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
@@ -31,7 +33,13 @@ _UNREADABLE: dict[int | str, dict[str, object]] = {
     }
 }
 _NOT_FOUND: dict[int | str, dict[str, object]] = {
-    HTTPStatus.NOT_FOUND.value: {"description": "It is not a workstream."}
+    HTTPStatus.NOT_FOUND.value: {
+        "description": (
+            "It is not a workstream in the latest GitHub snapshot; `freshness` says whether that "
+            "snapshot is there, current and complete."
+        ),
+        "model": NotFoundResponse,
+    }
 }
 
 
@@ -42,13 +50,10 @@ async def _answer[T](query: Awaitable[T]) -> T:
         What the use case answered.
 
     Raises:
-        HTTPException: 404 for what is not a workstream; 503 for an unreadable snapshot, which is
-            never answered as empty data.
+        HTTPException: 503 for an unreadable snapshot, which is never answered as empty data.
     """
     try:
         return await query
-    except WorkstreamNotFoundError as error:
-        raise HTTPException(HTTPStatus.NOT_FOUND, detail=str(error)) from error
     except SnapshotUnreadableError as error:
         raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, detail=str(error)) from error
 
@@ -62,14 +67,26 @@ def build_router(use_cases: WorkstreamsUseCases) -> APIRouter:
         """Counts, the attention list, a card per workstream, and what is in none."""
         return await _answer(use_cases.overview())
 
-    @router.get("/items/{owner}/{repo}/{number}", responses=_NOT_FOUND)
+    @router.get(
+        "/items/{owner}/{repo}/{number}",
+        response_model=WorkstreamResponse,
+        responses=_NOT_FOUND,
+    )
     async def get(
         owner: Annotated[str, Path(pattern=_NAME)],
         repo: Annotated[str, Path(pattern=_NAME)],
         number: Annotated[int, Path(ge=1)],
-    ) -> WorkstreamResponse:
-        """One workstream: its card, issue tree, pull requests, sessions and milestones."""
-        return await _answer(use_cases.get(f"{owner}/{repo}#{number}"))
+    ) -> WorkstreamResponse | JSONResponse:
+        """One workstream: its card, issue tree, pull requests, sessions and milestones.
+
+        A 404 carries `freshness` beside `detail`, as every answer does: "not a workstream" is
+        read from the GitHub snapshot, and is only as good as that snapshot.
+        """
+        try:
+            return await _answer(use_cases.get(f"{owner}/{repo}#{number}"))
+        except WorkstreamNotFoundError as error:
+            body = NotFoundResponse(freshness=error.freshness, detail=str(error))
+            return JSONResponse(body.model_dump(mode="json"), HTTPStatus.NOT_FOUND)
 
     @router.get("/sessions")
     async def sessions() -> SessionsResponse:

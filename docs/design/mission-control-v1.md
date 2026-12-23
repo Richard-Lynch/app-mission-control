@@ -186,13 +186,16 @@ carrying prompt or reply text, is never sent (D8).
 ## 5. Read API (module `workstreams`)
 
 All under `/api/workstreams`, all `GET`. Every response is an object with `freshness` beside its
-payload: `{ "github": { "collected_at": "…", "age_s": 42, "stale": false, "complete": true,
-"errors": [] }, "sessions": {…} }`, with a source that has never reported as `null`.
+payload: `{ "github": { "collected_at": "…", "age_s": 42, "stale": false, "stale_after_s": 1800,
+"complete": true, "errors": [] }, "sessions": {…} }`, with a source that has never reported as
+`null`. `stale_after_s` is the source's stale limit when the app answered, the one `stale` was
+judged against (G9), so a reader can work out when what it holds goes stale without a number of
+its own (W4).
 
 | ID  | Path                             | Payload keys                                                              |
 | --- | -------------------------------- | ------------------------------------------------------------------------- |
 | A1  | `/overview`                      | `counts`, `attention[]`, `workstreams[]` (Card), `unattached[]`           |
-| A2  | `/items/{owner}/{repo}/{number}` | `workstream` (Card), `tree` (IssueNode, the epic), `pulls[]` (Pull), `sessions[]` (Session), `milestones[]` (Milestone), `attention[]`; 404 when it is not a workstream |
+| A2  | `/items/{owner}/{repo}/{number}` | `workstream` (Card), `tree` (IssueNode, the epic), `pulls[]` (Pull), `sessions[]` (Session), `milestones[]` (Milestone), `attention[]`; 404 when it is not a workstream, with `detail` and `freshness` (G11) |
 | A3  | `/sessions`                      | `teams[]` (SessionNode): a forest by lineage; a root is a session whose parent is null or not in the snapshot |
 | A4  | `/milestones`                    | `milestones[]` (Milestone)                                                |
 | A5  | `/pulls`                         | `pulls[]` (Pull)                                                          |
@@ -201,7 +204,7 @@ A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 
 
 | Shape       | Fields                                                                                                   |
 | ----------- | -------------------------------------------------------------------------------------------------------- |
-| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`} over the whole tree below the epic, `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open issues in the tree with no open child, blocker, PR or live session: G1), `blocked` (open issues in the tree with an open blocker: G2), `last_activity_at` (the latest `updated_at` of the epic, its tree and its PRs, and `last_activity_at` of its sessions), `attention` {`act`, `watch`} (its attention items, counted) |
+| Card        | `id`, `title`, `url`, `repo`, `progress` {`total`, `completed`, `missing`} over the whole tree below the epic (G10), `open_pulls`, `failing_pulls`, `sessions` {`busy`, `idle`, `ended`}, `ready` (open issues in the tree with no open child, blocker, PR or live session: G1), `blocked` (open issues in the tree with an open blocker: G2), `last_activity_at` (the latest `updated_at` of the epic, its tree and its PRs, and `last_activity_at` of its sessions), `attention` {`act`, `watch`} (its attention items, counted) |
 | `counts`    | `workstreams`, `open_issues`, `open_pulls`, `live_sessions`, `attention_act`, `attention_watch`          |
 | `unattached`| per repo: `repo` (or null), `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); rows with all zeros are omitted. Rows are by `repo`; the row with `repo` null comes last (G8) |
 | IssueNode   | `ref`, `title`, `state`, `state_reason`, `url`, `labels[]`, `milestone` {`repo`, `number`, `title`} or null, `blocked_by[]` {`ref`, `open`}, `pulls[]` (refs), `sessions[]` (session ids), `children[]` (IssueNode, in issue-number order) |
@@ -229,6 +232,8 @@ Where the rules above allow two readings, this is the one that holds:
 | G7  | The orphan rule      | R8 fires for an open issue that is in no workstream: it is not a workstream's epic and not in any workstream's tree. That includes an open issue under a closed root, and one whose parent is not in the snapshot |
 | G8  | Unattached, no repo  | A live session in no workstream whose `repo` is null is counted in one `unattached` row whose `repo` is null, with `open_issues` and `open_pulls` 0. That row comes last, after the rows by `repo` |
 | G9  | What age is measured from | `age_s` is the app's clock when it answers minus the snapshot's `collected_at` (not `received_at`), in whole seconds and never below 0; a source is `stale` when `age_s` is greater than its limit. R6's 24 hours are measured from the same clock. The 14-day and 7-day windows of section 4 are the collector's, measured from its `collected_at` |
+| G10 | Progress with a gap  | `progress.total` and `progress.completed` count the issues the snapshot holds below the epic. `progress.missing` is the gap: over the epic and every issue below it that the snapshot holds, its `sub_issues_total` minus its children in the snapshot, never below 0, summed. It is 0 for a tree the snapshot holds whole. An epic whose children are not in the snapshot (a partial snapshot, or a child in a repo that is not collected) is `total` 0, `completed` 0 and `missing` its sub-issue count: the gap is flagged, and `total` is not filled in from GitHub's count, because what is below a missing issue, and how much of it is done across the tree, is not known. The views never show such a tree as "0 of 0": they say progress is not known and how many sub-issues are not collected, and for a tree held in part they show the count with the gap beside it |
+| G11 | A 404 says what it knows | "Not a workstream" is read from the latest GitHub snapshot, so A2's 404 is `{ "detail": "o/r#n is not a workstream", "freshness": {…} }`: the same `freshness` every answer carries, beside `detail`. With `freshness.github` current and complete, it is not a workstream (closed, or with no sub-issues any more). With it null, stale or not `complete`, the app only does not hold it, and the views and tools say that instead. `workstreams_get` fails with the same document as its error text, and the CLI prints `detail` and the freshness on stderr |
 
 **The contract is code, landed once.** The first stream commits these response models
 (`python/src/app_mission_control/modules/workstreams/domain/models.py`), and one invented example
@@ -243,7 +248,7 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 
 | ID  | Rule                  | Fires when                                                              | Severity |
 | --- | --------------------- | ----------------------------------------------------------------------- | -------- |
-| R1  | `stale-source`        | A source is older than its limit (default 15 min; 30 min for GitHub, section 7) or has never reported | act |
+| R1  | `stale-source`        | A source is older than its limit (default 15 min; 30 min for GitHub, section 7; `stale_after_s` in `freshness`) or has never reported | act |
 | R2  | `partial-source`      | The last snapshot of a source is not `complete`                         | watch    |
 | R3  | `pr-failing`          | An open, non-draft PR has failing checks                                | act      |
 | R4  | `pr-ready`            | An open, non-draft PR has `merge_state` `clean`                         | act      |
@@ -254,7 +259,9 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 
 The same queries are MCP tools (`workstreams_overview`, `workstreams_get`, `workstreams_sessions`,
 `workstreams_milestones`, `workstreams_pulls`) so an agent can ask what a person sees;
-`workstreams_get` takes the workstream's id as `ref`.
+`workstreams_get` takes the workstream's id as `ref`. They answer the same documents, so each
+carries `freshness` with every source's `stale_after_s`, and a card's `progress.missing`; what is
+not a workstream is a tool error whose text is the 404's document (G11).
 
 ## 6. Web
 
@@ -279,7 +286,7 @@ How the views hold up with a real backlog and in the edge cases:
 | W1  | Attention, grouped        | Every `act` item is listed, first. The `watch` items are grouped per rule, in the order R1 to R8, each group one line with its count that shows or hides its rows. A group of at most 5 items starts open and a longer one folded; once the reader has opened or closed a group that choice holds until the view is left. A folded group's rows are not on the page at all, so 1,100 `watch` items are four lines under what needs the reader. The same list is on a workstream's page |
 | W2  | Attention, scoped         | On the overview the list can be scoped to chosen owners and repos. The scope is in the URL (`#/?owner=acme&repo=acme%2Frocket`, each repeated as needed), so it survives a reload and can be bookmarked; no scope leaves the URL bare. An item is shown when its repo is chosen or its repo's owner is. Its repo is its own for an issue or a PR, and its workstream's for a session in one. A source, and a session in no workstream, name no repo and are shown under every scope: a scope never hides what it cannot place. A name in the URL that is not shaped like an owner or a repo is dropped; one no item has is kept, shown with a count of 0, and can be taken off. Only the attention list is scoped: the counts, the cards and the unattached table are not. Choosing is following a link, never a form |
 | W3  | The only buttons          | The buttons that fold a group of attention items or the scope choices are the only buttons in the app. They show or hide what is on the page and change no data (section 1: read-only) |
-| W4  | Empty and not refreshed   | Once a refresh has failed or three polls have been missed, the banner says "Not refreshed"; from then an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3) |
+| W4  | Empty and not refreshed   | A source the last answer called current or partial is shown as "Not refreshed" as soon as a refresh has failed, and otherwise once the snapshot that answer told of passes the source's own limit: when `age_s` plus the seconds since the answer arrived is above `stale_after_s` (section 5). The page holds no limit of its own: until that moment the app itself would call the source current, and after it, with no newer answer, the page cannot know whether a newer snapshot came. Each source has its own moment (sessions before GitHub, by default). A source that was stale or had never reported stays as it was. Once a refresh has failed or any source is "Not refreshed", an empty list says "this page is not refreshed, so this may not be all" after its sentence, as it already does for a stale, partial or silent source (D3) |
 | W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
 | W7  | Favicon                   | `web/public/favicon.svg`, linked from `index.html` and served with the built app from `/`                |
@@ -299,9 +306,35 @@ How the views hold up with a real backlog and in the edge cases:
   of one never delays the other. Within one run a source that fails, in whatever way, is reported
   as failed and the next still runs. A host command runs with no shell, in a process group of its
   own: it is refused when an argument holds a NUL, and killed with everything it started when it
-  runs out of time, writes more than 32 MiB to stdout or to stderr, or the run is cancelled. A source is stale (R1) after its own limit: 15 minutes, and 30 for
-  GitHub (two of its intervals). Scheduling it permanently is a Mac configuration change and is
-  tracked separately.
+  runs out of time, writes more than 32 MiB to stdout or to stderr, or the run is cancelled.
+  Scheduling it permanently is a Mac configuration change and is tracked separately.
+- **Stale limits and intervals are a pair.** A source is stale (R1) after its own limit: 15
+  minutes (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S`, 900), and 30 for GitHub
+  (`..._GITHUB_STALE_AFTER_S`, 1800). The limits are the app's settings and the intervals are the
+  collector's config on the host (`[github] interval_s`, `[sessions] interval_s`): two processes,
+  so neither is derived from the other when they run. Each is documented where it is set, naming
+  the other, and a test holds the defaults together (`python/tests/test_stale_limits.py`): the
+  GitHub limit is twice the GitHub interval, the common limit 15 sessions intervals. The limit
+  travels with every answer (`stale_after_s`, section 5), so nothing else repeats it.
+  Worked example, GitHub at its defaults, with a cycle that takes 4.5 minutes. A snapshot is
+  stamped (`collected_at`) when its cycle ends, and the next cycle starts one interval later:
+
+  | Time (min) | What happens                                                    | Age of the newest snapshot |
+  | ---------- | --------------------------------------------------------------- | -------------------------- |
+  | 0          | cycle 1 ends, snapshot 1 is stamped and sent                    | 0                          |
+  | 15         | cycle 2 starts                                                  | 15                         |
+  | 19.5       | cycle 2 ends, snapshot 2 arrives                                | 19.5, then 0               |
+  | 19.5       | or cycle 2 fails or is skipped (D14): nothing is sent           | 19.5 and rising            |
+  | 30         | the limit: snapshot 1 is stale, R1 fires                        | 30                         |
+  | 34.5       | cycle 3 starts                                                  | 34.5                       |
+  | 39         | cycle 3 ends, snapshot 3 arrives                                | 39, then 0                 |
+
+  So healthy snapshots are an interval plus a cycle apart (19.5 minutes), inside the limit with
+  room for a cycle of up to 15 minutes; under the common 15-minute limit a healthy GitHub source
+  would be flagged before its next snapshot. One missed cycle is not tolerated: the snapshot is
+  about 39 minutes old before the next arrives, so the source is shown stale for the last 9 of
+  them, which is the point of the rule. A reader who raises `[github] interval_s` raises
+  `..._GITHUB_STALE_AFTER_S` to twice it.
 - The app serves the built web app itself, from the directory `APP_MISSION_CONTROL_WEB_DIR` names
   (the local run's image sets it), behind the same request guard as the API: one origin, no CORS.
 - `make e2e` starts the local run's image under another name and port, sends the invented example

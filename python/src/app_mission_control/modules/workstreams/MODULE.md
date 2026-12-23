@@ -36,6 +36,9 @@ time `contract/PURPOSE.md` names, each query answers its `read-*` example exactl
 
 - A source that never reported joins as empty; `freshness` says so with null, and rule R1 fires.
   A stale or partial source is joined as it is and flagged the same way. Nothing is dropped.
+- What is not a workstream is a 404 that carries `freshness` beside `detail` (G11), the same
+  document as a tool error's text over MCP, and exit 1 with both on stderr on the command line:
+  with GitHub missing, stale or partial, "not a workstream" is only "not one the app holds".
 - A stored snapshot that cannot be read (or that holds another source's snapshot) is a 503, a tool
   error over MCP and exit 1 on the command line: never empty data.
 
@@ -44,7 +47,7 @@ Where the design leaves a case open, this is what the join does:
 | Case                                                                      | What the join does                                                              |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | Has sub-issues (D5)                                                       | `sub_issues_total` above 0, or an issue in the snapshot names it as its parent  |
-| An epic whose children the snapshot lacks                                 | Still a workstream, with progress 0 of 0: progress counts what the snapshot has |
+| An epic whose children the snapshot lacks                                 | Still a workstream; progress counts what the snapshot has, and `missing` is the sub-issues GitHub counts that it lacks (G10), so 0 of 0 is flagged |
 | `attached_to` names an issue inside a workstream's tree                   | Attached to that workstream, reason `explicit`                                  |
 | `attached_to` names nothing in a workstream (or GitHub never reported)    | No evidence: the branch is tried, then lineage, then it is unattached           |
 | An issue's milestone is not in the snapshot                               | The node's `milestone` is null (there is no title to show)                      |
@@ -76,7 +79,9 @@ session counts, and a session still names its real `parent_session_id`.
 - `adapters/`: `rest.py`, `mcp.py`, `cli.py`, one function per query, sharing its name.
 - `module.py`: wires the service over the snapshots service `registry.py` hands it; `settings.py`
   reads `APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` (default 900) and, for the GitHub source,
-  which the collector repeats every 900 s, `..._GITHUB_STALE_AFTER_S` (default 1800).
+  which the collector repeats every 900 s, `..._GITHUB_STALE_AFTER_S` (default 1800: twice that
+  interval, a pair `python/tests/test_stale_limits.py` holds; design section 7 has the worked
+  example). Each source's limit is answered in `freshness` as `stale_after_s`.
 
 ## Rules
 

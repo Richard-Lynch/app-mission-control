@@ -93,12 +93,13 @@ class WorkstreamsService(WorkstreamsUseCases):
             Its card, tree, pull requests, sessions, milestones and attention items.
 
         Raises:
-            WorkstreamNotFoundError: ``ref`` is not a workstream.
+            WorkstreamNotFoundError: ``ref`` is not a workstream; it carries the freshness, which
+                says whether the GitHub data it was looked for in can be trusted.
         """
         model = await self._read()  # an unreadable store is an error here too, not a 404
         card = next((card for card in model.cards if card.id == ref), None)
         if card is None:
-            raise WorkstreamNotFoundError(ref)
+            raise WorkstreamNotFoundError(ref, model.freshness)
         return WorkstreamResponse(
             freshness=model.freshness,
             workstream=card,

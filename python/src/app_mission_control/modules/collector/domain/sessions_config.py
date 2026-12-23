@@ -83,7 +83,11 @@ class SessionsConfig(Model):
     )
     interval_s: PositiveInt = Field(
         default=60,
-        description="Seconds between sessions collections under --watch: local and cheap.",
+        description=(
+            "Seconds between sessions collections under --watch: local and cheap. The app's "
+            "common stale limit, APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S (default 900), "
+            "judges this source: keep it well above this interval (design section 7)."
+        ),
     )
     attach: tuple[AttachRule, ...] = Field(default=(), description="First match wins.")
 

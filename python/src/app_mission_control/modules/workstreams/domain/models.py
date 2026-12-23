@@ -33,7 +33,13 @@ class SourceFreshness(Contract):
 
     collected_at: Timestamp
     age_s: NonNegativeInt = Field(description="Seconds since collected_at, when answering.")
-    stale: bool = Field(description="Older than the source's limit (default 15 minutes).")
+    stale: bool = Field(description="Older than the source's limit: age_s above stale_after_s.")
+    stale_after_s: PositiveInt = Field(
+        description=(
+            "The source's stale limit in seconds when answering (rule R1): what `stale` was "
+            "judged against, so a reader can tell when what it holds goes stale."
+        )
+    )
     complete: bool
     errors: list[SnapshotError]
 
@@ -49,6 +55,16 @@ class Response(Contract):
     """Base of every response: its payload sits beside ``freshness``."""
 
     freshness: Freshness
+
+
+class NotFoundResponse(Response):
+    """A2's 404: what was asked for is not a workstream in the latest GitHub snapshot.
+
+    ``freshness`` is what tells "it is not a workstream" from "the GitHub data is missing, stale
+    or partial, so the app cannot know".
+    """
+
+    detail: str
 
 
 # Attention items.
@@ -94,10 +110,22 @@ class AttentionCounts(Contract):
 
 
 class Progress(Contract):
-    """Issues over the whole tree below the epic (the epic itself is not counted)."""
+    """Issues over the whole tree below the epic (the epic itself is not counted).
+
+    ``total`` and ``completed`` count the issues the snapshot holds. ``missing`` is the gap: an
+    epic whose children are not in the snapshot is ``0`` of ``0`` with ``missing`` above 0, which
+    is "not known", never "nothing to do" (design G10).
+    """
 
     total: NonNegativeInt
     completed: NonNegativeInt
+    missing: NonNegativeInt = Field(
+        description=(
+            "Sub-issues GitHub counts in the tree that the snapshot does not hold: over the epic "
+            "and every issue below it, sub_issues_total minus its children in the snapshot, "
+            "never below 0. What is below a missing issue is not known at all."
+        )
+    )
 
 
 class SessionCounts(Contract):
@@ -270,6 +298,7 @@ RESPONSE_MODELS: tuple[type[Response], ...] = (
 )
 SHAPES: tuple[type[Contract], ...] = (
     *RESPONSE_MODELS,
+    NotFoundResponse,
     Freshness,
     SourceFreshness,
     AttentionItem,

@@ -29,7 +29,8 @@ Everything here is invented (design D9): no real repo, issue, session, account o
 
 The five `read-*` files are what the read API answers when the two `snapshot-*` files are the
 stored snapshots and the time is `2026-01-01T12:01:00Z` (so the GitHub snapshot is 60 s old and the
-sessions one 30 s), with the default staleness limit. They were joined by hand from the design's
+sessions one 30 s), with each source's default stale limit (1800 s for GitHub, 900 s for sessions:
+`stale_after_s` in every `freshness`). They were joined by hand from the design's
 rules, and the tests hold them to the models and to each other
 (`python/tests/test_contract_examples.py`). If an implementation of the design disagrees with an
 example, the design text decides, and the example changes in a reviewed PR.

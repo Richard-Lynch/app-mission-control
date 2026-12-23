@@ -84,7 +84,7 @@ def test_the_tree_is_every_descendant_in_any_repo_children_in_number_order() -> 
 
 def test_progress_counts_the_whole_tree_across_repos_not_the_direct_children() -> None:
     card = only_card(three_levels())
-    assert card.progress.model_dump() == {"total": 10, "completed": 3}
+    assert card.progress.model_dump() == {"total": 10, "completed": 3, "missing": 0}
     assert card.repo == "acme/rocket"
 
 
@@ -199,12 +199,41 @@ def test_what_is_not_a_workstream() -> None:
 def test_an_epic_whose_children_the_snapshot_lacks_is_still_a_workstream() -> None:
     """A partial snapshot must not turn an epic into an orphan: its count says it has children."""
     card = only_card([issue(EPIC, sub_issues_total=3, sub_issues_completed=1)])
-    assert (card.id, card.progress.model_dump()) == (EPIC, {"total": 0, "completed": 0})
+    assert (card.id, card.progress.model_dump()) == (
+        EPIC,
+        {"total": 0, "completed": 0, "missing": 3},  # G10: 0 of 0 is flagged, never bare
+    )
+
+
+def test_progress_flags_what_github_counts_and_the_snapshot_lacks_anywhere_in_the_tree() -> None:
+    """G10: the gap is summed over the epic and every issue below it, and is never below 0."""
+    card = only_card(
+        [
+            issue(EPIC, sub_issues_total=3),  # two of its three are here
+            issue("acme/rocket#2", parent=EPIC, state="closed"),
+            issue("acme/rocket#3", parent=EPIC, sub_issues_total=4),  # one of its four is here
+            issue("acme/rocket#4", parent="acme/rocket#3", sub_issues_total=0),
+            # a count behind what the snapshot holds takes nothing off the gap
+            issue("acme/rocket#5", parent="acme/rocket#4", sub_issues_total=0),
+        ]
+    )
+    assert card.progress.model_dump() == {"total": 4, "completed": 1, "missing": 1 + 3}
+
+
+def test_progress_has_no_gap_when_the_snapshot_holds_every_counted_child() -> None:
+    card = only_card(
+        [
+            issue(EPIC, sub_issues_total=2),
+            issue("acme/rocket#2", parent=EPIC, state="closed"),
+            issue("acme/launchpad#3", parent=EPIC),
+        ]
+    )
+    assert card.progress.model_dump() == {"total": 2, "completed": 1, "missing": 0}
 
 
 def test_an_issue_named_as_a_parent_is_a_workstream_whatever_its_count_says() -> None:
     card = only_card([issue(EPIC), issue("acme/rocket#2", parent=EPIC, state="closed")])
-    assert card.progress.model_dump() == {"total": 1, "completed": 1}
+    assert card.progress.model_dump() == {"total": 1, "completed": 1, "missing": 0}
 
 
 def test_a_cycle_of_parents_neither_hangs_nor_joins_a_workstream() -> None:

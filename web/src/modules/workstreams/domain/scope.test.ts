@@ -135,6 +135,7 @@ describe('an empty list on a page that is not refreshed', () => {
     collected_at: '2026-01-01T12:00:00Z',
     age_s: 60,
     stale: false,
+    stale_after_s: 900,
     complete: true,
     errors: [],
   };
