@@ -192,7 +192,8 @@ class GithubSource:
             )
             return None
         cycle = _Cycle(floor=settings.rate_limit_floor, remaining=remaining)
-        since = (self._clock.now() - timedelta(days=WINDOW_DAYS)).replace(microsecond=0)
+        started = self._clock.now()
+        since = (started - timedelta(days=WINDOW_DAYS)).replace(microsecond=0)
 
         listed = await self._listed(cycle, settings)
         if not listed and cycle.errors:
@@ -225,7 +226,8 @@ class GithubSource:
             pulls.update({pull.ref: pull for pull in await self._pulls(cycle, node, since)})
         await self._descendants(cycle, issues)
 
-        usage = _usage(cycle, budget, settings)
+        duration_s = max(0, round((self._clock.now() - started).total_seconds()))
+        usage = _usage(cycle, budget, settings, duration_s)
         log.info(
             "github_collected",
             repos=len(repos),
@@ -642,19 +644,27 @@ class _Item:
     node: ItemNode
 
 
-def _usage(cycle: _Cycle, budget: RestRateLimit.Resources.Budget, settings: GithubConfig) -> Usage:
-    """What the cycle spent, and what that comes to in an hour at the config's interval.
+def _usage(
+    cycle: _Cycle,
+    budget: RestRateLimit.Resources.Budget,
+    settings: GithubConfig,
+    duration_s: int,
+) -> Usage:
+    """What the cycle spent, and what that comes to in an hour under the watch.
 
-    An interval the hour's budget cannot sustain (more than the limit less the floor) is said in
-    the log, not acted on: this cycle is sent as it is, and the floor is what stops a later
-    one. The interval is the reader's to raise (the README has the sum).
+    The watch runs a cycle and then waits ``interval_s`` (``_watch_source`` in ``cli.py``), so
+    one cycle starts every ``interval_s + duration_s`` seconds: the hour's spend is the cycle's
+    cost times 3,600 over that period. A period the hour's budget cannot sustain (more than the
+    limit less the floor) is said in the log, not acted on: this cycle is sent as it is, and
+    the floor is what stops a later one. The interval is the reader's to raise.
     """
+    period_s = settings.interval_s + duration_s
     usage = Usage(
         queries=cycle.queries,
         rate_limit_cost=cycle.spent,
         rate_limit_remaining=cycle.remaining,
         rate_limit_limit=budget.limit,
-        rate_limit_per_hour=cycle.spent * SECONDS_PER_HOUR // settings.interval_s,
+        rate_limit_per_hour=cycle.spent * SECONDS_PER_HOUR // period_s,
     )
     if usage.rate_limit_per_hour > budget.limit - settings.rate_limit_floor:
         structlog.get_logger(__name__).warning(
@@ -662,6 +672,7 @@ def _usage(cycle: _Cycle, budget: RestRateLimit.Resources.Budget, settings: Gith
             source="github",
             rate_limit_cost=cycle.spent,
             interval_s=settings.interval_s,
+            duration_s=duration_s,
             rate_limit_per_hour=usage.rate_limit_per_hour,
             rate_limit_limit=budget.limit,
             rate_limit_floor=settings.rate_limit_floor,

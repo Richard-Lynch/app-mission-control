@@ -15,7 +15,6 @@ from app_mission_control.modules.collector.adapters.sessions import (
     build_source as build_sessions_source,
 )
 from app_mission_control.modules.collector.application.service import (
-    SKIPPED,
     CollectorService,
 )
 from app_mission_control.modules.collector.domain.models import (
@@ -350,20 +349,39 @@ async def test_a_dry_run_sends_nothing_and_says_what_each_snapshot_would_hold(
     ]
 
 
+def strings(document: object) -> list[str]:
+    """Every string value in a JSON document, at any depth; its keys are not among them."""
+    if isinstance(document, str):
+        return [document]
+    if isinstance(document, dict):
+        return [said for value in document.values() for said in strings(value)]
+    if isinstance(document, list):
+        return [said for value in document for said in strings(value)]
+    return []
+
+
 @pytest.mark.anyio
 async def test_a_dry_runs_report_holds_no_text_of_an_item(
     service: CollectorService, github: FakeSource
 ) -> None:
     """Numbers, and the snapshot's own errors: no title, name, branch or login."""
-    report = (await service.dry_run()).model_dump_json()
+    report = strings((await service.dry_run()).model_dump(mode="json"))
     snapshot = github_data()
+    sessions = sessions_data().sessions
+    texts: set[str | None] = set()
     for issue in snapshot.issues:
-        assert issue.title not in report
+        texts |= {issue.title, *issue.assignees, *issue.labels}
     for pull in snapshot.pulls:
-        assert pull.title not in report
-        assert pull.head_ref not in report
-    for session in sessions_data().sessions:
-        assert session.session_id not in report
+        texts |= {pull.title, pull.head_ref, pull.author}
+    for session in sessions:
+        texts |= {session.session_id, session.name, session.branch, session.repo_dir}
+    held = sorted(text for text in texts if text is not None)
+    # the fixtures do hold each kind: titles, logins, labels, names and branches
+    assert any(issue.assignees for issue in snapshot.issues)
+    assert any(session.name for session in sessions)
+    assert any(session.branch for session in sessions)
+    # in no string of the report, as a whole or as a part (a key such as "remaining" aside)
+    assert [text for text in held if any(text in said for said in report)] == []
     assert github.configs == [CONFIG]
 
 
@@ -393,7 +411,10 @@ async def test_a_dry_run_reports_a_skipped_and_a_failed_source_and_goes_on(
         (
             "github",
             "skipped",
-            SKIPPED,
+            (
+                "the source sends nothing this cycle "
+                "(github: the rate limit is below rate_limit_floor)"
+            ),
         ),
         ("sessions", "failed", "ccs cannot be run"),
     ]
@@ -428,9 +449,3 @@ async def test_a_dry_run_holds_the_snapshot_to_the_contract_as_a_send_does(
     assert [(r.outcome, r.detail) for r in report.results] == [
         ("failed", "the github source built SessionsData")
     ]
-
-
-def test_a_skipped_dry_run_says_why_in_fixed_words() -> None:
-    assert SKIPPED == (
-        "the source sends nothing this cycle (github: the rate limit is below rate_limit_floor)"
-    )

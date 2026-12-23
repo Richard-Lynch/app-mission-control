@@ -127,6 +127,22 @@ WIDE_ENDED_PULLS = 900
 WIDE_MILESTONES = 50
 WIDE_SESSIONS = 100
 WIDE_SCREENS = ((PHONE_PX, 800), (1280, 900))
+# W1: a group of things worth a look that first appears with more rows than this starts folded
+# (`OPEN_UP_TO` in the web app's Attention.tsx). Whether, in the attention list, every such
+# group is folded with none of its rows on the page, and at least one group is that long.
+OPEN_UP_TO = 5
+LONG_GROUPS_FOLDED = f"""
+(() => {{
+  const long = [...document.querySelectorAll('.attention--watch .group')].filter(
+    (group) => Number(group.querySelector('button.fold .count').textContent) > {OPEN_UP_TO},
+  );
+  return long.length > 0 && long.every(
+    (group) =>
+      group.querySelector('button.fold').getAttribute('aria-expanded') === 'false' &&
+      group.querySelectorAll('.row').length === 0,
+  );
+}})()
+"""
 # Whether each piece of text in the row headers of the overview's table (a repo's name is two
 # pieces, either side of the break offered after its slash) is on one line: a piece laid out
 # over two lines was broken inside a word. True only if there is such a table to look at.
@@ -939,8 +955,10 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
     Each view is held to what the volume puts on it, so that none passes for being short, then
     measured: nothing reaches outside the screen and the page does not scroll sideways. On the
     overview the first screen is also held to still be the top of the page's content: the
-    freshness banner, the counts and the start of the attention list, whose long groups of
-    things worth a look are folded (W1).
+    freshness banner, the counts and the start of the attention list, and every group of
+    things worth a look that is longer than `OPEN_UP_TO` is folded, none of its rows on the
+    page (W1). That last check is then shown to be one that can fail: one long group is
+    opened, and it must no longer hold.
     """
     add_wide(snapshots)
     send(snapshots, "a whole owner's worth of data")
@@ -986,17 +1004,30 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
                 )
             if not path:
                 check(
-                    f"{name}: the attention list starts on the first screen, and its long"
-                    " groups are folded",
+                    f"{name}: the attention list starts on the first screen",
                     browser.evaluate(
                         "document.querySelector('.attention').getBoundingClientRect().top"
                         f" < {height}"
-                        " && document.querySelectorAll("
-                        "'button.fold[aria-expanded=\"false\"]').length > 0"
                     )
                     is True,
                 )
+                check(
+                    f"{name}: every group of things worth a look that is longer than"
+                    f" {OPEN_UP_TO} is folded, and there is one",
+                    browser.evaluate(LONG_GROUPS_FOLDED) is True,
+                )
             check_fits(browser, name, width)
+            if not path:
+                # The check above is one that can fail: with one long group opened, it does.
+                browser.evaluate(
+                    "document.querySelector("
+                    "'.attention--watch button.fold[aria-expanded=\"false\"]').click()"
+                )
+                browser.wait("document.querySelector('.attention--watch .rows')")
+                check(
+                    f"{name}: with one long group opened, that check no longer holds",
+                    browser.evaluate(LONG_GROUPS_FOLDED) is False,
+                )
 
 
 def main() -> None:

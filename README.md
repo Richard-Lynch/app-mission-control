@@ -155,12 +155,12 @@ wider config on its own, without touching the one in use:
    real run does and sends nothing, to the app or anywhere else. It prints one JSON document:
    per source, whether the snapshot would be `complete`, how many repos, milestones, issues and
    pull requests it holds (`counts`), the queries sent, the rate-limit points they cost, the
-   points left and what that cost comes to in an hour at the config's `interval_s` (`usage`),
+   points left and what that cost comes to in an hour under the watch (`usage`; below),
    the snapshot's size (`snapshot_bytes`; the app takes 20 MB), how long it took (`duration_s`),
    and what could not be read or was refused and why (`errors`, the same fixed words a snapshot
    carries: a repo or an item's reference, never a title, a branch or a person). A dry run
-   spends what a real cycle spends, so it is itself held to `rate_limit_floor`. It exits 1 when
-   a source failed.
+   spends what a real cycle spends, so it is itself held to `rate_limit_floor`. The command
+   exits 1 when a source failed, which `make` reports as an error of its own (exit 2).
 3. When the numbers are ones you can afford (below), make the same change in the real config.
 
 **The GitHub budget.** GitHub allows a sign-in 5,000 GraphQL points an hour, and everything on the
@@ -173,13 +173,14 @@ repos, 84 of them active; 1,840 issues, 1,087 pull requests, 50 milestones), abo
 
 | What | At the size of a whole owner (390 points a cycle) |
 | --- | --- |
-| Safe frequency | The default, every 15 minutes: 4 cycles an hour, about 1,550 points, a third of the hour's 5,000, which with the floor of 1,000 leaves about 2,450 for everything else. |
-| The most it can sustain | `(5000 - rate_limit_floor) / cost` cycles an hour: 10 at this size with nothing else using `gh`, so never an `interval_s` under 360, and a cycle takes 270 of those seconds. A dry run and `github_collected` both say `rate_limit_per_hour`: the cost of this cycle, times the cycles an hour at `interval_s`. |
-| When an interval cannot be sustained | The collector logs `github_interval_over_budget` (a warning, with the numbers) after any cycle whose cost, repeated every `interval_s`, comes to more than 5,000 less the floor in an hour. It changes nothing by itself: the cycle is sent, and the floor is what stops a later one. Raise `interval_s` (and the app's GitHub stale limit with it, to twice the interval). |
-| When the budget is spent | A cycle that starts with fewer points left than `rate_limit_floor` sends nothing and is reported as `skipped`: the app keeps the last snapshot, which is shown stale once it is 30 minutes old. A cycle that reaches the floor part-way stops asking, and sends what it has as a partial snapshot whose `errors` name every repo it did not get to (D2: it replaces the last whole one, and every view says it is partial). The next cycle that starts above the floor is whole again; the points come back on the hour. |
-| Which number is held to the floor | The lowest that any answer of the cycle gave. One sign-in's answers were seen to come from two counters, over a hundred points apart and with different reset times, in no order, so the last answer's number is not the one to trust. |
+| Safe frequency | The default, `interval_s = 900`. Under `make collect-watch` a cycle runs and then the collector waits `interval_s`, so one cycle starts every `interval_s` plus the cycle's own duration: 900 + 262 s here, about 3.1 cycles an hour, about 1,200 points. With the floor of 1,000 that leaves about 2,800 of the hour's 5,000 for everything else. |
+| How the hour's spend is worked out | `rate_limit_per_hour = cost * 3600 / (interval_s + the cycle's seconds)`, in a dry run's `usage` and in `github_collected`. It fits while it is at most `5000 - rate_limit_floor` (4,000 at the defaults) and nothing else uses `gh`: at this size that is at most 10 cycles an hour, one every 348 s or more, so with a 262 s cycle an `interval_s` of 86 or more. A one-off `make collect` or a dry run is one cycle whenever you run it; the figure is what the watch would spend. |
+| When an interval cannot be sustained | The collector logs `github_interval_over_budget` (a warning, with the numbers) after any cycle whose `rate_limit_per_hour`, worked out as above, is more than the limit less the floor. It changes nothing by itself: the cycle is sent, and the floor is what stops a later one. Raise `interval_s` (and the app's GitHub stale limit with it, to twice the interval). |
+| When the budget is spent | Before a cycle the collector asks `gh api rate_limit`, which costs nothing. When that says fewer points are left than `rate_limit_floor`, the cycle sends nothing and is reported as `skipped`: the app keeps the last snapshot, which is shown stale once it is 30 minutes old. A cycle that reaches the floor part-way stops asking, and sends what it has as a partial snapshot whose `errors` name every repo it did not get to (D2: it replaces the last whole one, and every view says it is partial). The next cycle that starts above the floor is whole again; the points come back when the hour's window resets (`gh api rate_limit` names the time). |
+| Which number is held to the floor | Inside a cycle, the lowest that any answer gave. One sign-in's answers were seen to come from two counters, over a hundred points apart and each with its own reset time, in no order, so the last answer's number is not the one to trust. **The look before the cycle sees only one of those counters.** When that one is above the floor and the other is below it, the cycle is not skipped: it starts, and the first answer from the lower counter stops it. Then either nothing could be listed and the source fails (nothing is sent), or what was read so far, which can be little more than the list of repos, is sent as a partial snapshot in place of the last whole one. That repeats each cycle until the lower counter resets. It is a known gap, left for the owner to decide (design D19). |
 
-`make collect` exits 1 when a source failed. What each source does, one entry per source:
+The collector's command exits 1 when a source failed, and `make collect` then reports an error
+(make's own exit code, 2). What each source does, one entry per source:
 
 - `github`: `make collect ARGS="--source github"`. It needs the `gh` CLI signed in on the host and
   nothing else, and it only reads (GraphQL queries and REST GETs through `gh api`; no token is

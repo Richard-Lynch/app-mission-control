@@ -66,8 +66,9 @@ class Usage(Model):
     rate_limit_limit: int = Field(description="The points an hour the sign-in is allowed.")
     rate_limit_per_hour: int = Field(
         description=(
-            "What cycles of this cost spend in an hour when one starts every interval_s "
-            "seconds, as under --watch: to hold against rate_limit_limit less the floor."
+            "What cycles of this cost and duration spend in an hour under --watch, which "
+            "waits interval_s after each cycle ends: cost * 3600 // (interval_s + the "
+            "cycle's seconds). To hold against rate_limit_limit less the floor."
         )
     )
 
