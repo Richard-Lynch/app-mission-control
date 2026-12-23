@@ -119,6 +119,39 @@ WHOLE_WORDS = """
   return pieces.length > 0 && pieces.every((piece) => lines(piece) === 1);
 })()
 """
+# Run in a page before its own code, for a screenshot alone (`steady`): the page's clock stands at
+# `at` (ms), and each source's age in an answer of the read API is the one given for it. Nothing
+# else of an answer is touched, and the page's own code lays all of it out.
+STEADY = """
+(() => {
+  const at = %(at)d;
+  const ages = %(ages)s;
+  const RealDate = Date;
+  globalThis.Date = class extends RealDate {
+    constructor(...given) {
+      if (given.length === 0) super(at);
+      else super(...given);
+    }
+    static now() {
+      return at;
+    }
+  };
+  const send = globalThis.fetch;
+  globalThis.fetch = async (...given) => {
+    const answer = await send(...given);
+    if (!new URL(answer.url).pathname.startsWith('/api/workstreams/')) return answer;
+    const body = await answer.json();
+    for (const [source, age] of Object.entries(ages)) {
+      if (body.freshness?.[source]) body.freshness[source].age_s = age;
+    }
+    return new Response(JSON.stringify(body), {
+      status: answer.status,
+      statusText: answer.statusText,
+      headers: answer.headers,
+    });
+  };
+})()
+"""
 # A timestamp as the contract writes it (design section 4): UTC, to the second.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 STAMPED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -418,9 +451,29 @@ def moved(text: str, by: timedelta) -> str:
     return STAMPED.sub(later, text)
 
 
-def examples_as_of_now() -> dict[str, object]:
+def example_ages() -> dict[str, object]:
+    """How old read-overview.json says each source's snapshot was when it was answered."""
+    overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
+    return {
+        source: at(overview, "freshness", source, "age_s")
+        for source in ("github", "sessions")
+    }
+
+
+def steady(now: datetime) -> str:
+    """The script that holds a page at `now`, the moment the examples were moved to, with each
+    source as old as the read examples say: what the page then shows is what the examples say,
+    whenever in the run it is shot, so that two runs' screenshots are the same bytes."""
+    return STEADY % {
+        "at": int(now.timestamp() * 1000),
+        "ages": json.dumps(example_ages()),
+    }
+
+
+def examples_as_of(now: datetime) -> dict[str, object]:
     """The example snapshots by source, every time in them moved by one amount, so that the app
-    answers now what read-overview.json says it answered then: the same ages, and nothing stale.
+    answers at `now` what read-overview.json says it answered then: the same ages, and nothing
+    stale.
     """
     overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
     collected = at(overview, "freshness", "github", "collected_at")
@@ -430,7 +483,7 @@ def examples_as_of_now() -> dict[str, object]:
     answered = datetime.strptime(collected, STAMP).replace(tzinfo=UTC) + timedelta(
         seconds=age
     )
-    by = datetime.now(UTC).replace(microsecond=0) - answered
+    by = now - answered
     return {
         source: json.loads(
             moved(
@@ -580,7 +633,8 @@ def check_narrow_screen() -> None:
             "document.querySelector('.tree .row')",
         ),
     }
-    snapshots = examples_as_of_now()
+    now = datetime.now(UTC).replace(microsecond=0)
+    snapshots = examples_as_of(now)
     send(snapshots, "the example, as of now")
     SHOTS.mkdir(parents=True, exist_ok=True)
     for stale in SHOTS.glob("*.png"):  # an earlier run's: only this run's are there afterwards
@@ -605,6 +659,8 @@ def check_narrow_screen() -> None:
                             " what is in no workstream is broken inside a word",
                             browser.evaluate(WHOLE_WORDS) is True,
                         )
+                    # Measured as it is; then loaded once more, held still, for the shot alone.
+                    browser.open_with(steady(now), url, shown)
                     browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
         check(
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
