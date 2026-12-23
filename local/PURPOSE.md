@@ -60,6 +60,25 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   screenshots over the committed ones, removes one the run no longer makes, and names each
   file as `added`, `updated`, `removed` or `unchanged`. Look at the ones that changed, then
   commit them. On a tree that has not changed it reports `0 of 8 changed`.
+- What the check costs: `smoke` is required, so a PR that changes what those two pages show
+  must carry the refreshed screenshots. That includes a PR nobody wrote by hand: a Renovate
+  bump of the browser image (`compose.e2e.yaml` pins it by digest) or of a web dependency
+  that moves a pixel fails `smoke`, and Renovate cannot refresh. A person or an agent does:
+  1. `git fetch origin && git switch <the PR's branch>` (in a worktree of its own);
+  2. `make screenshots`, and look at each file it names as changed (`git diff --stat` lists
+     them; open the images): the change should be what the bump explains;
+  3. `git add docs/screenshots && git commit -m "docs: refresh the screenshots"`, then
+     `git push`.
+- Both the check and `make screenshots` print a line per screenshot with a short hash (12 hex
+  digits of SHA-256) of the bytes written and of the bytes committed, whether or not they
+  differ. When CI fails the check and `make screenshots` on the same commit reports
+  `0 of 8 changed`, compare the two logs' `written` hashes. Equal `committed` hashes and
+  different `written` ones mean the two machines lay the same tree out to different bytes
+  (CI is amd64; a Mac's Docker is arm64), not that the tree is behind. So far they have agreed.
+  The way out then, and only then: set `HOLD_COMMITTED_SCREENSHOTS = False` in `e2e.py`, with
+  a comment that links an issue for it. The difference is then printed as a warning in every
+  run and fails none, until the cause is found and the switch is set back. It is in the
+  project's own file, so no workflow is edited.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

@@ -33,7 +33,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from browser import Browser, BrowserError, pull
-from screenshots import COMMITTED, compare
+from screenshots import COMMITTED, compare, report
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
@@ -93,6 +93,13 @@ PHONE_PX = 360
 # pull fails.
 BROWSER_REGISTRY = "Docker Hub (docker.io)"
 SHOTS = ROOT / "logs" / "e2e"
+# Whether a run fails when docs/screenshots/ is not its screenshots, byte for byte
+# (`check_committed_screenshots`). False makes that a printed warning, for every run of this
+# checkout, CI's included: the one switch for it, and the way out only when the short hashes show
+# that two machines write different bytes from the same tree (local/PURPOSE.md says how to tell).
+# Set it to False with a comment that links the issue for it; a difference a refresh on the
+# branch removes is never a reason.
+HOLD_COMMITTED_SCREENSHOTS = True
 # Invented names with nowhere to break: no space, no hyphen. A row that does not wrap its name
 # pushes the page sideways with one of these in it.
 UNBROKEN = "Recalibratethetelemetrydownlinkantennaalignmentprocedure" * 3
@@ -639,22 +646,28 @@ def check_committed_screenshots() -> None:
         "added": "is not committed",
         "removed": "is no longer made",
     }
+    outcome = compare(SHOTS, COMMITTED)
+    # Each screenshot's short hashes, pass or fail: what another machine's log is compared with.
+    for line in report(SHOTS, COMMITTED, outcome):
+        print(f"  {line}", flush=True)
     differ = sorted(
         f"{name} {said[became]}"
-        for name, became in compare(SHOTS, COMMITTED).items()
+        for name, became in outcome.items()
         if became != "unchanged"
     )
     where = COMMITTED.relative_to(ROOT)
-    check(
-        f"{where}/ holds this run's screenshots, byte for byte"
-        + (
-            f": but {', '.join(differ)}. `make screenshots` refreshes them: look at what"
-            " changed, then commit them"
-            if differ
-            else ""
-        ),
-        not differ,
-    )
+    what = f"{where}/ holds this run's screenshots, byte for byte"
+    if differ:
+        what += (
+            f": but {', '.join(differ)}. On this branch, `make screenshots` refreshes them:"
+            " look at what changed, then commit and push them. If that reports 0 changed,"
+            " the two machines write different bytes: compare the hashes above with its own"
+            " (local/PURPOSE.md)"
+        )
+    if differ and not HOLD_COMMITTED_SCREENSHOTS:
+        print(f"  WARNING, not held (HOLD_COMMITTED_SCREENSHOTS): {what}", flush=True)
+        return
+    check(what, not differ)
 
 
 def check_narrow_screen() -> None:

@@ -4,6 +4,7 @@ by the run itself, and brought in step by `make screenshots`.
 The module is the local run's, outside the package, so it is loaded from its file.
 """
 
+import hashlib
 import importlib.util
 from pathlib import Path
 from types import ModuleType
@@ -70,3 +71,32 @@ def test_with_no_screenshot_written_nothing_is_removed_and_the_error_names_the_r
         with pytest.raises(FileNotFoundError, match="make e2e"):
             screenshots.refresh(written, committed)
     assert (committed / "overview-360-light.png").read_bytes() == b"kept"
+
+
+def test_the_report_gives_each_screenshot_a_short_hash_of_what_was_written_and_committed(
+    tmp_path: Path,
+) -> None:
+    """So that two machines' logs show whether they wrote the same bytes."""
+    written, committed = tmp_path / "logs", tmp_path / "docs"
+    written.mkdir()
+    committed.mkdir()
+    (written / "b.png").write_bytes(b"same")
+    (written / "a.png").write_bytes(b"new")
+    (written / "c.png").write_bytes(b"first")
+    (committed / "b.png").write_bytes(b"same")
+    (committed / "a.png").write_bytes(b"old")
+    (committed / "d.png").write_bytes(b"gone")
+    hashes = {
+        text: hashlib.sha256(text).hexdigest()[:12]
+        for text in (b"same", b"new", b"old", b"first", b"gone")
+    }
+    assert screenshots.short_hash(written / "a.png") == hashes[b"new"]
+    assert len(hashes[b"new"]) == 12
+    assert screenshots.short_hash(written / "d.png") == "none"
+    outcome = screenshots.compare(written, committed)
+    assert screenshots.report(written, committed, outcome) == [
+        f"updated   a.png  written {hashes[b'new']}  committed {hashes[b'old']}",
+        f"unchanged b.png  written {hashes[b'same']}  committed {hashes[b'same']}",
+        f"added     c.png  written {hashes[b'first']}  committed none",
+        f"removed   d.png  written none  committed {hashes[b'gone']}",
+    ]

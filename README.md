@@ -66,7 +66,8 @@ on a 360 px screen, with a long invented attention list, and fails if anything r
 the screen. The browser is a pinned image the test pulls and runs itself: nothing is installed for
 it. The screenshots in `docs/screenshots/` are a copy of the ones that run writes to `logs/e2e/`, with
 the times in them fixed for the shot: the run fails when the two differ, and `make screenshots`
-refreshes the copy (look at what changed, then commit it).
+refreshes the copy (look at what changed, then commit it; a dependency bump that moves a pixel
+needs the same, on its branch: `local/PURPOSE.md`).
 
 ## How it fits together
 
