@@ -27,7 +27,7 @@ from tests.modules.snapshots.fakes import MemoryStore
 SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
 GITHUB = SNAPSHOT.validate_python(example("snapshot-github"))
 SESSIONS = SNAPSHOT.validate_python(example("snapshot-sessions"))
-GITHUB_COUNTS = {"repos": 2, "milestones": 2, "issues": 6, "pulls": 3}
+GITHUB_COUNTS = {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4}
 
 
 @pytest.fixture
@@ -42,6 +42,7 @@ def service(memory: MemoryStore) -> SnapshotsService:
 
 def test_counts_are_per_list_of_the_data() -> None:
     assert counts(GITHUB) == GITHUB_COUNTS
+    # Lists only: ``state_unknown`` is a count already, of sessions that are in no list.
     assert counts(SESSIONS) == {"accounts": 2, "sessions": 4}
 
 

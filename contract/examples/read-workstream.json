@@ -77,6 +77,7 @@
         },
         "blocked_by": [],
         "pulls": [
+          "acme/launchpad#10",
           "acme/rocket#6"
         ],
         "sessions": [],
@@ -147,6 +148,31 @@
     ]
   },
   "pulls": [
+    {
+      "ref": "acme/launchpad#10",
+      "title": "Pad-side notes for the guidance design",
+      "state": "merged",
+      "draft": false,
+      "url": "https://github.com/acme/launchpad/pull/10",
+      "head_ref": "main",
+      "head_repo": "grace-example/launchpad",
+      "base_ref": "main",
+      "author": "grace-example",
+      "closes": [
+        "acme/rocket#2"
+      ],
+      "review_decision": "approved",
+      "checks": {
+        "state": "passing",
+        "failing": []
+      },
+      "merge_state": "unknown",
+      "created_at": "2025-12-18T09:00:00Z",
+      "updated_at": "2025-12-19T10:00:00Z",
+      "merged_at": "2025-12-19T10:00:00Z",
+      "workstream": "acme/rocket#1",
+      "sessions": []
+    },
     {
       "ref": "acme/rocket#5",
       "title": "Guidance loop",

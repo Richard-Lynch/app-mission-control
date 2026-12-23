@@ -23,8 +23,15 @@ Validate, store and list the latest snapshot each collector source sent (design 
 - Ingest's limits (`domain/limits.py`), each a 422 in fixed words: a ref's number has 10 digits at
   most, and an issue or a session has at most 100 ancestors in its snapshot (a chain that loops is
   refused too). A PR that leaves its `head_repo` key out is refused the same way (null is an
-  answer, a missing key is not). They are held at `put`, not in the models, so what the store
-  already holds is still read: a snapshot stored before `head_repo` existed loads, as null.
+  answer, a missing key is not), and so is a sessions snapshot that leaves its `state_unknown`
+  count out or sends it as null (design D16: 0 is an answer, null is not). They are held at
+  `put`, not in the models, so what the store already holds is still read: a snapshot stored
+  before `head_repo` or `state_unknown` existed loads, with null for it.
+- A count about sessions (`state_unknown`, a session's `pending_approvals`) is a JSON integer
+  from 0 to 1,000,000 (`SessionCount`, `MAX_SESSION_COUNT` in `domain/models.py`): a boolean, a
+  string or a number with a fraction part is refused, never read as a count, and a larger number
+  is refused too: the bound is far below where a reader's integers stop being exact, so nothing
+  is stored that a reader then refuses (design section 4.2).
 - The models hold what a sessions tool prints to a shape (design D17): an account, a session's
   id and its parent are plain short names, a name is one short line that is not a path, a branch
   has no character git refuses and is capped (the cap and the control-character rule are the
@@ -34,7 +41,8 @@ Validate, store and list the latest snapshot each collector source sent (design 
   uses) Python's `$` also matches before a final line break, so a value ending in one passes
   there and not here.
 - `GET /api/snapshots` (and `<app> snapshots list`) lists each source as `reported`, `absent` or
-  `unreadable`, with `collected_at`, `received_at`, `complete`, `errors` and item counts.
+  `unreadable`, with `collected_at`, `received_at`, `complete`, `errors` and item counts (the
+  length of each list of `data`; `state_unknown` is no list and is not among them).
 - No MCP tools: ingest is not an agent's tool, and what an agent reads is `workstreams`'.
 
 ## The contract

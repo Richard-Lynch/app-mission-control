@@ -30,7 +30,9 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   host command under way is killed with its process group before the collector exits, with 128
   plus the number of the first signal received and `stopped by <signal>` on stderr. A second
   signal, while the first is still cleaning up, cancels every task of the run, a watch's clocks
-  included, so a clean-up that cannot finish does not keep the collector alive. Once stopped,
+  included, so a clean-up that cannot finish does not keep the collector alive: the command is
+  killed before the clean-up waits, so a second signal cuts short only the wait to reap it, and
+  the collector may exit with its command dead and not yet reaped. Once stopped,
   the collector ignores both signals for the moment it takes to exit. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).
@@ -120,9 +122,12 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   (`last`, `escalation`, an approval's `request`) is never read, and a working directory is sent
   as its name (`repo_dir`), never its path. An error's message is fixed words only: never the
   tool's messages nor a name it gives a source outside a fixed vocabulary, since either can hold
-  a host path (the detail is logged on the host). An account is named only when a session row
-  names it or it is a plain short name. A session's id and its crew parent are read as plain
-  short names too: a row with any other is unreadable. A name that is not one short line without
+  a host path (the detail is logged on the host). An account is named (in `accounts`, on a
+  session, as an error's `target`) only when it is a plain short name: a row that names any
+  other is unreadable, and its error, like that of a source whose key names any other, has the
+  tool (`ccs`) as its target. A host with one unnamed account sends `default`. A session's id
+  and its crew parent are read as plain short names too: a row with any other is unreadable.
+  A name that is not one short line without
   a path separator is not sent (the session is, unnamed; `session_names_not_sent` counts them in
   the host's log, and the attach rules still see the tool's name), and what git prints as the
   branch is sent only when it is one by the contract, else null, which can be a branch git itself
@@ -130,8 +135,18 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   `session_branches_not_sent` counts those sessions in the host's log (design D17). Git runs with config that cannot execute a program from
   the directory, and only subcommands that read refs and config.
 - What the tool has and the contract does not: its states `waiting` (sent as `idle` with `waiting`
-  true), `shell` (`idle`) and `starting` (`busy`); a row whose state is `unknown`, or that cannot
-  be read, is left out and counted in `errors`. It has no end time: `ended_at` is the last update
+  true), `shell` (`idle`) and `starting` (`busy`). A row whose state is `unknown` (a session
+  that may be live, whose status word the tool does not recognise) is set aside: it is not sent
+  as a session, it is not an error and does not make the snapshot partial, and how many there
+  are is sent as the snapshot's `state_unknown` (0 when none; when there are any, also logged on the
+  host, `sessions_in_unknown_state_set_aside`), which the sessions view shows as a count (design
+  D16). Every such row is counted, whatever else it holds and however old it is. The contract
+  counts to 1,000,000: with more such rows than that nothing is sent and the source fails
+  (`SourceError`, in fixed words), never a smaller number; a session with more open approvals
+  than that is left out like any session the contract refuses, and the snapshot is partial.
+  A row that
+  cannot be read for any other reason is left out and counted in `errors`, and the snapshot is
+  partial. It has no end time: `ended_at` is the last update
   of a session that is not live. Its remote-control dash and `?` are `none`. A name that is empty
   or only the session's id is null. Lineage is a row's `crew.parent`.
 - `repo` and `branch` come from git in the working directory (`remote get-url origin`, then

@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from app_mission_control.modules.snapshots.domain.models import (
     BRANCH_PATTERN,
     DIRECTORY_NAME_PATTERN,
+    MAX_SESSION_COUNT,
     SAFE_NAME_PATTERN,
     SESSION_NAME_PATTERN,
     TIMESTAMP_PATTERN,
@@ -32,13 +33,17 @@ type Path = tuple[str | int, ...]
 ISSUE: Path = ("data", "issues", 0)
 CLOSED_ISSUE: Path = ("data", "issues", 3)
 PULL: Path = ("data", "pulls", 0)  # open, with a failing check
-MERGED_PULL: Path = ("data", "pulls", 2)
+MERGED_PULL: Path = ("data", "pulls", 3)
 MILESTONE: Path = ("data", "milestones", 0)
 REPO: Path = ("data", "repos", 0)
 LIVE: Path = ("data", "sessions", 0)  # a busy session
 ENDED: Path = ("data", "sessions", 3)  # a failed one
+UNKNOWN: Path = ("data", "state_unknown")
 OPTIONAL: dict[str, set[str]] = {"pulls": {"head_repo"}}
 """Per list of ``data``, the fields a snapshot may leave out: those added after schema 1 shipped."""
+OPTIONAL_DATA = {"state_unknown"}
+"""The keys of ``data`` itself that a stored snapshot may lack, for the same reason: ingest
+refuses a snapshot without them (``limits.py``), and the store still reads one."""
 
 
 @pytest.mark.parametrize(
@@ -301,8 +306,9 @@ def test_the_nullable_session_fields_accept_null(field: str) -> None:
 def test_every_field_is_required(name: str) -> None:
     """No field has a default: a collector that leaves one out is told, not guessed for.
 
-    But for the fields added to schema 1 after it shipped (``OPTIONAL``), which a snapshot stored
-    before them does not have: ``test_a_pull_without_a_head_repo_reads_as_null``.
+    But for the fields added to schema 1 after it shipped (``OPTIONAL``, ``OPTIONAL_DATA``), which
+    a snapshot stored before them does not have: ``test_a_pull_without_a_head_repo_reads_as_null``
+    and ``test_sessions_data_without_its_unknown_count_reads_as_null``.
     """
     document = example(name)
     for key in document:
@@ -311,14 +317,72 @@ def test_every_field_is_required(name: str) -> None:
             SNAPSHOT.validate_python(without)
     data = document["data"]
     assert isinstance(data, dict)
+    assert {key for key, value in data.items() if not isinstance(value, list)} <= OPTIONAL_DATA
     for collection, items in data.items():
-        assert isinstance(items, list)
+        if not isinstance(items, list):
+            continue
+        without_list = {k: v for k, v in data.items() if k != collection}
+        with pytest.raises(ValidationError):
+            SNAPSHOT.validate_python(changed(document, ("data",), without_list))
         first = items[0]
         assert isinstance(first, dict)
         for key in first.keys() - OPTIONAL.get(collection, set()):
             without_field = {k: v for k, v in first.items() if k != key}
             with pytest.raises(ValidationError):
                 SNAPSHOT.validate_python(changed(document, ("data", collection, 0), without_field))
+
+
+def test_sessions_data_without_its_unknown_count_reads_as_null() -> None:
+    """Section 4.2: a snapshot from before the count is still readable, and says "not known"."""
+    document = example("snapshot-sessions")
+    data = document["data"]
+    assert isinstance(data, dict)
+    assert data["state_unknown"] == 2
+    before = {k: v for k, v in data.items() if k != "state_unknown"}
+    for old in (before, {**before, "state_unknown": None}):
+        snapshot = SNAPSHOT.validate_python(changed(document, ("data",), old))
+        assert isinstance(snapshot, SessionsSnapshot)
+        assert snapshot.data.state_unknown is None  # never 0: that would be a count
+        assert json.loads(snapshot.model_dump_json())["data"]["state_unknown"] is None
+
+
+NOT_A_COUNT: list[object] = [
+    -1,
+    1.5,
+    2.0,  # a number with a fraction part, even a zero one
+    True,  # never read as 1
+    "2",  # never read as 2
+    "two",
+    [2],
+    MAX_SESSION_COUNT + 1,
+    2**53,  # past what a reader's integers hold exactly
+    10**30,
+    10**400,
+]
+
+
+@pytest.mark.parametrize("path", [UNKNOWN, (*LIVE, "pending_approvals")])
+@pytest.mark.parametrize("count", NOT_A_COUNT)
+def test_a_count_about_sessions_is_a_json_integer_within_its_bound(
+    path: Path, count: object
+) -> None:
+    """Section 4.2: strict, and bounded, so nothing is stored that a reader then refuses."""
+    document = changed(example("snapshot-sessions"), path, count)
+    with pytest.raises(ValidationError):
+        SNAPSHOT.validate_python(document)
+    with pytest.raises(ValidationError):
+        SNAPSHOT.validate_json(json.dumps(document))
+
+
+@pytest.mark.parametrize("path", [UNKNOWN, (*LIVE, "pending_approvals")])
+@pytest.mark.parametrize("count", [0, 1, MAX_SESSION_COUNT])
+def test_a_count_about_sessions_up_to_its_bound_is_accepted(path: Path, count: int) -> None:
+    document = changed(example("snapshot-sessions"), path, count)
+    for snapshot in (
+        SNAPSHOT.validate_python(document),
+        SNAPSHOT.validate_json(json.dumps(document)),
+    ):
+        assert json.loads(snapshot.model_dump_json()) == document
 
 
 def test_a_pull_without_a_head_repo_reads_as_null() -> None:

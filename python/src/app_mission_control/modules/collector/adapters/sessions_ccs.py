@@ -55,7 +55,8 @@ STATES: dict[str, SessionState] = {
 }
 """The tool's STATE column as the contract's. Its ``unknown`` is not here: it is never guessed."""
 UNKNOWN_STATE = "unknown"
-"""The tool's word for a session it has no evidence about: such a row is set aside (D16)."""
+"""The tool's word for a session that may be live but whose status it does not recognise: such
+a row is set aside and counted (D16)."""
 WAITING = "waiting"
 OK_STATUSES = frozenset({"ok", "not present"})
 """A source's status that is not a failed read (``not present``: there was nothing to read)."""
@@ -221,7 +222,7 @@ def parse_session(row: JsonValue) -> CcsSession | None:
 
 
 def state_is_unknown(row: JsonValue) -> bool:
-    """Whether the tool says it does not know this session's state (its ``unknown``)."""
+    """Whether the tool lists this session in its state ``unknown`` (it may be live: D16)."""
     return isinstance(row, dict) and row.get("state") == UNKNOWN_STATE
 
 

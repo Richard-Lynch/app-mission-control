@@ -54,7 +54,7 @@ def test_put_stores_a_valid_snapshot_whole(client: TestClient, directory: Path) 
         {
             "source": "github",
             "received_at": RECEIVED,
-            "counts": {"repos": 2, "milestones": 2, "issues": 6, "pulls": 3},
+            "counts": {"repos": 2, "milestones": 2, "issues": 6, "pulls": 4},
         },
     )
     on_disk = json.loads((directory / "github.json").read_text())
@@ -594,7 +594,79 @@ def test_a_stored_snapshot_from_before_head_repo_is_still_listed_and_read(
     old = {"received_at": RECEIVED, "snapshot": without_head_repo()}
     (directory / "github.json").write_text(json.dumps(old))
     github = client.get(SNAPSHOTS).json()["sources"][0]
-    assert (github["state"], github["counts"]["pulls"]) == ("reported", 3)
+    assert (github["state"], github["counts"]["pulls"]) == ("reported", 4)
+
+
+# --- a sessions snapshot says how many sessions the tool cannot classify (D16)
+
+SESSION_0 = ("data", "sessions", 0)
+
+
+def without_state_unknown() -> Json:
+    """The sessions example as a collector from before the count sends it."""
+    data = example("snapshot-sessions")["data"]
+    assert isinstance(data, dict)
+    before = {k: v for k, v in data.items() if k != "state_unknown"}
+    return changed(example("snapshot-sessions"), ("data",), before)
+
+
+def test_a_sessions_snapshot_without_its_unknown_count_is_a_422_and_stores_nothing(
+    seeded: TestClient, directory: Path
+) -> None:
+    """A collector that leaves it out has stopped counting: those sessions would go unaccounted
+    for without a word, so it is told. Null is no count either."""
+    null = changed(example("snapshot-sessions"), ("data", "state_unknown"), None)
+    for body in (without_state_unknown(), null):
+        assert rejected(seeded, directory, SESSIONS, body) == 422
+        assert seeded.put(SESSIONS, json=body).json() == {
+            "detail": (
+                "sessions has no state_unknown: send how many sessions the tool lists in a "
+                "state it does not know, 0 when none"
+            )
+        }
+
+
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+@pytest.mark.parametrize("count", [True, "2", 2.0, 1_000_001, 2**53, 10**30, 10**400])
+def test_a_count_that_is_loose_or_over_its_bound_is_a_422_and_stores_nothing(
+    seeded: TestClient, directory: Path, path: tuple[str | int, ...], count: object
+) -> None:
+    """Stored, such a count would make the sessions answer one the web app refuses whole."""
+    body = changed(example("snapshot-sessions"), path, count)
+    assert rejected(seeded, directory, SESSIONS, body) == 422
+
+
+@pytest.mark.parametrize("path", [("data", "state_unknown"), (*SESSION_0, "pending_approvals")])
+def test_a_count_at_its_bound_is_stored(
+    client: TestClient, directory: Path, path: tuple[str | int, ...]
+) -> None:
+    body = changed(example("snapshot-sessions"), path, 1_000_000)
+    assert client.put(SESSIONS, json=body).status_code == 200
+    assert json.loads((directory / "sessions.json").read_text())["snapshot"] == body
+
+
+def test_a_sessions_snapshot_whose_unknown_count_is_zero_is_stored(
+    client: TestClient, directory: Path
+) -> None:
+    body = changed(example("snapshot-sessions"), ("data", "state_unknown"), 0)
+    r = client.put(SESSIONS, json=body)
+    # The receipt counts the lists; the count of what is in no list is not one of them.
+    assert (r.status_code, r.json()["counts"]) == (200, {"accounts": 2, "sessions": 4})
+    assert json.loads((directory / "sessions.json").read_text())["snapshot"] == body
+
+
+def test_a_stored_sessions_snapshot_from_before_the_count_is_still_listed(
+    client: TestClient, directory: Path
+) -> None:
+    """What ingest now refuses, the store still reads: the file was written before the field."""
+    directory.mkdir(parents=True)
+    old = {"received_at": RECEIVED, "snapshot": without_state_unknown()}
+    (directory / "sessions.json").write_text(json.dumps(old))
+    sessions = client.get(SNAPSHOTS).json()["sources"][1]
+    assert (sessions["state"], sessions["counts"]) == (
+        "reported",
+        {"accounts": 2, "sessions": 4},
+    )
 
 
 # --- what a sessions tool prints is held to a shape, at ingest too

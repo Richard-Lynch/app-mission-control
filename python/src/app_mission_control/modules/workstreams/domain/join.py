@@ -86,6 +86,8 @@ class ReadModel:
     sessions: Sequence[Session]
     """By ``started_at``, then ``session_id``."""
     teams: Sequence[SessionNode]
+    state_unknown: int | None
+    """Sessions the tool lists in its state ``unknown`` (D16); None when that is not known."""
     milestones: Sequence[Milestone]
     """By repo, then number."""
 
@@ -166,6 +168,7 @@ def join(
         pulls=pulls,
         sessions=placed,
         teams=teams(placed),
+        state_unknown=sessions.state_unknown if sessions is not None else None,
         milestones=_milestones(github.milestones if github is not None else (), index),
     )
 

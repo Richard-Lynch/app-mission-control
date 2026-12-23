@@ -50,7 +50,7 @@ EMPTY: list[tuple[str, type[Response], dict[str, object]]] = [
             "unattached": [],
         },
     ),
-    ("/sessions", SessionsResponse, {"teams": []}),
+    ("/sessions", SessionsResponse, {"teams": [], "state_unknown": None}),
     ("/milestones", MilestonesResponse, {"milestones": []}),
     ("/pulls", PullsResponse, {"pulls": []}),
 ]

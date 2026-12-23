@@ -111,13 +111,16 @@ class WorkstreamsService(WorkstreamsUseCases):
         )
 
     async def sessions(self) -> SessionsResponse:
-        """A3: every session, as a forest by lineage.
+        """A3: every session, as a forest by lineage, and how many more are set aside (D16).
 
         Returns:
-            The teams, beside the freshness.
+            The teams and the count of sessions in the tool's state ``unknown``, beside the
+            freshness.
         """
         model = await self._read()
-        return SessionsResponse(freshness=model.freshness, teams=list(model.teams))
+        return SessionsResponse(
+            freshness=model.freshness, teams=list(model.teams), state_unknown=model.state_unknown
+        )
 
     async def milestones(self) -> MilestonesResponse:
         """A4: every milestone, with the workstreams that have an issue in it.

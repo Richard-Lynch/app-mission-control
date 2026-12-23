@@ -49,7 +49,9 @@ describe('sessions and teams', () => {
     teams: SessionNode[] = examples.sessions.teams,
     freshness = examples.sessions.freshness,
   ) {
-    const api = fakeWorkstreamsApi({ sessions: () => Promise.resolve({ freshness, teams }) });
+    const api = fakeWorkstreamsApi({
+      sessions: () => Promise.resolve({ ...examples.sessions, freshness, teams }),
+    });
     render(<SessionsView api={api} state={state} account={account} />);
     await banner();
     // Null when the filters leave no session to list.
@@ -192,7 +194,7 @@ describe('sessions and teams', () => {
     view.unmount();
 
     const none = fakeWorkstreamsApi({
-      sessions: () => Promise.resolve({ freshness: healthy, teams: [] }),
+      sessions: () => Promise.resolve({ freshness: healthy, teams: [], state_unknown: 0 }),
     });
     render(<SessionsView api={none} state="busy" account={null} />);
     await banner();
@@ -200,6 +202,87 @@ describe('sessions and teams', () => {
       screen.getByText('No sessions: none is live, and none ended in the last 7 days.'),
     ).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Showing 0 of 0 sessions');
+    expect(document.querySelector('.set-aside')).toBeNull();
+  });
+
+  async function setAside(stateUnknown: number | null, freshness: Freshness = healthy) {
+    const api = fakeWorkstreamsApi({
+      sessions: () =>
+        Promise.resolve({ ...examples.sessions, freshness, state_unknown: stateUnknown }),
+    });
+    const view = render(<SessionsView api={api} state="all" account={null} />);
+    await banner();
+    return view;
+  }
+
+  test('sessions in a state the tool does not know are a count under the tally, not rows (D16)', async () => {
+    await sessions();
+    expect(examples.sessions.state_unknown).toBe(2);
+    const line = screen.getByText(/^Not shown:/);
+    expect(line).toHaveTextContent(
+      'Not shown: 2 sessions that the sessions tool lists in a state it does not know. Each may be live.',
+    );
+    // Counted beside the list, in neither the tally nor the rows.
+    expect(screen.getByRole('status')).toHaveTextContent('Showing 4 of 4 sessions');
+    expect(names()).toHaveLength(4);
+  });
+
+  test('the count stays whatever the filters are, and one session is "it"', async () => {
+    const api = fakeWorkstreamsApi({
+      sessions: () => Promise.resolve({ ...examples.sessions, state_unknown: 1 }),
+    });
+    render(<SessionsView api={api} state="failed" account="a2" />);
+    await banner();
+    expect(screen.getByRole('status')).toHaveTextContent('Showing 1 of 4 sessions');
+    expect(screen.getByText(/^Not shown:/)).toHaveTextContent(
+      'Not shown: 1 session that the sessions tool lists in a state it does not know. It may be live.',
+    );
+  });
+
+  test('no such session: nothing is said', async () => {
+    await setAside(0);
+    expect(document.querySelector('.set-aside')).toBeNull();
+  });
+
+  test('a count that is not known is said, not shown as none', async () => {
+    const view = await setAside(null);
+    expect(document.querySelector('.set-aside')).toHaveTextContent(
+      'Not known: how many sessions the sessions tool lists in a state it does not know. The next sessions snapshot counts them.',
+    );
+    view.unmount();
+    // With no sessions snapshot at all, the banner already says so.
+    await setAside(null, { github: current, sessions: null });
+    expect(document.querySelector('.set-aside')).toBeNull();
+  });
+
+  test('with a count that is not known and no sessions, the empty list does not say none is live', async () => {
+    // A snapshot stored before the count existed: the line above says the count is not known.
+    const api = fakeWorkstreamsApi({
+      sessions: () => Promise.resolve({ freshness: healthy, teams: [], state_unknown: null }),
+    });
+    render(<SessionsView api={api} state="all" account={null} />);
+    await banner();
+    expect(document.querySelector('.set-aside')).toHaveTextContent(/^Not known:/);
+    expect(
+      screen.getByText(
+        'No sessions to show: none is known to be live, and none ended in the last 7 days.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/none is live/)).toBeNull();
+  });
+
+  test('with only such sessions, the empty list does not say none is live', async () => {
+    const api = fakeWorkstreamsApi({
+      sessions: () => Promise.resolve({ freshness: healthy, teams: [], state_unknown: 3 }),
+    });
+    render(<SessionsView api={api} state="all" account={null} />);
+    await banner();
+    expect(screen.getByText(/^Not shown: 3 sessions/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No sessions to show: none is known to be live, and none ended in the last 7 days.',
+      ),
+    ).toBeInTheDocument();
   });
 
   test('no match says only that when the sessions are current', async () => {
@@ -228,13 +311,17 @@ describe('sessions and teams', () => {
   test('no sessions from a source that never reported is not called empty', async () => {
     const api = fakeWorkstreamsApi({
       sessions: () =>
-        Promise.resolve({ freshness: { github: current, sessions: null }, teams: [] }),
+        Promise.resolve({
+          freshness: { github: current, sessions: null },
+          teams: [],
+          state_unknown: null,
+        }),
     });
     render(<SessionsView api={api} state="all" account={null} />);
     await banner();
     expect(
       screen.getByText(
-        'No sessions: none is live, and none ended in the last 7 days. But Sessions has never reported, so this may not be all.',
+        'No sessions to show: none is known to be live, and none ended in the last 7 days. But Sessions has never reported, so this may not be all.',
       ),
     ).toBeInTheDocument();
   });
@@ -340,13 +427,14 @@ describe('pull requests', () => {
     await banner();
   }
 
-  const [failing, ready] = [nth(examples.pulls.pulls, 0), nth(examples.pulls.pulls, 1)];
+  // By repo, then number: the PR at 1 is the merged one from a fork.
+  const [failing, ready] = [nth(examples.pulls.pulls, 0), nth(examples.pulls.pulls, 2)];
 
   test('grouped by what the checks and the review say, worst first', async () => {
     await pulls();
     expect(
       screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(['Checks failing 1', 'Ready to merge 1', 'Merged or closed in the last 14 days 1']);
+    ).toEqual(['Checks failing 1', 'Ready to merge 1', 'Merged or closed in the last 14 days 2']);
 
     const red = region('Checks failing');
     expect(red.getByRole('link', { name: 'Gantry paint spec' })).toHaveAttribute(
@@ -379,8 +467,12 @@ describe('pull requests', () => {
       'href',
       'https://github.com/acme/rocket/pull/6',
     );
-    expect(done.getByText('Merged')).toBeInTheDocument();
+    expect(done.getAllByText('Merged')).toHaveLength(2);
     expect(done.queryByText('Checks passing')).toBeNull();
+    // G5: the fork's PR is from its own `main`, so the session on this repo's `main` is not on it.
+    const fork = done.getByRole('link', { name: 'Pad-side notes for the guidance design' });
+    expect(fork).toHaveAttribute('href', 'https://github.com/acme/launchpad/pull/10');
+    expect(fork.closest('.row')).not.toHaveTextContent('on its branch');
   });
 
   test('the other groups, each with its words', async () => {

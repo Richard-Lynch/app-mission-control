@@ -37,10 +37,12 @@ def counts(snapshot: Snapshot) -> dict[str, int]:
     """Items per list of the snapshot's data.
 
     Returns:
-        The length of each list, by its name in ``data``.
+        The length of each list, by its name in ``data``. What is not a list (a sessions
+        snapshot's ``state_unknown``, itself a count of what is in no list) is not in it.
     """
     data = snapshot.data
-    return {name: len(getattr(data, name)) for name in type(data).model_fields}
+    values = ((name, getattr(data, name)) for name in type(data).model_fields)
+    return {name: len(value) for name, value in values if isinstance(value, list)}
 
 
 class SnapshotsService(SnapshotsUseCases):
@@ -66,8 +68,9 @@ class SnapshotsService(SnapshotsUseCases):
 
         Raises:
             SnapshotSourceMismatchError: The snapshot names another source; nothing is stored.
-            SnapshotOverLimitError: A ref's number is too long, a parent chain too deep, or a
-                PR has no ``head_repo`` key; nothing is stored.
+            SnapshotOverLimitError: A ref's number is too long, a parent chain too deep, a PR
+                has no ``head_repo`` key, or a sessions snapshot has no ``state_unknown`` count;
+                nothing is stored.
         """
         if snapshot.source != source:
             msg = f"the snapshot's source is {snapshot.source!r}, sent to {source!r}"

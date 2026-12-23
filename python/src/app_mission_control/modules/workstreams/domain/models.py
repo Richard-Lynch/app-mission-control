@@ -17,6 +17,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubUrl,
     ItemRef,
     RepoRef,
+    SessionCount,
     SessionFields,
     SnapshotError,
     Timestamp,
@@ -275,6 +276,14 @@ class SessionsResponse(Response):
     teams: list[SessionNode] = Field(
         description=(
             "A forest by lineage: a root is a session whose parent is null or not in the snapshot."
+        )
+    )
+    state_unknown: SessionCount | None = Field(
+        description=(
+            "How many more sessions the sessions tool lists in its state `unknown`: each may be "
+            "live, and none of them is in `teams` or in any other count (D16). Null when it is "
+            "not known: the source never reported, or its snapshot was stored before the count "
+            "existed."
         )
     )
 

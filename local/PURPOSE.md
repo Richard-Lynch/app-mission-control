@@ -38,7 +38,8 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   `compose.e2e.yaml`: a pinned image, pulled by the test, in the app's network; the local run's
   own file does not name it) on a 360 px screen, with the examples and with an invented backlog
   of hundreds of attention rows whose names have nowhere to break (every view with the backlog),
-  and fails if anything reaches outside the screen. The image's pull is bounded (180 s a try, two
+  and fails if anything reaches outside the screen, or if a repo's name in the table of the
+  examples' overview is broken inside a word (design W9). The image's pull is bounded (180 s a try, two
   tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
   `logs/e2e/`; `docs/screenshots/` is a copy of them.
 - It holds no credential and mounts nothing of the host. The image runs as the production image

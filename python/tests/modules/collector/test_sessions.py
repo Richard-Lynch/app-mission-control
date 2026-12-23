@@ -53,6 +53,7 @@ from app_mission_control.modules.collector.ports.outbound import (
     SourceError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
+    MAX_SESSION_COUNT,
     SessionRecord,
     SessionsData,
 )
@@ -717,6 +718,7 @@ async def test_one_account_unreadable_and_no_rows_still_sends_a_partial() -> Non
     assert snapshot.data.model_dump() == {
         "accounts": [{"name": "a1"}, {"name": "a2"}],
         "sessions": [],
+        "state_unknown": 0,
     }
 
 
@@ -985,6 +987,8 @@ async def test_a_session_in_an_unknown_state_is_set_aside_and_the_snapshot_stays
     assert collection.complete is True
     assert collection.errors == ()
     assert collection.data.model_dump()["accounts"] == [{"name": "a1"}]
+    # Counted in the snapshot, where the owner sees it (the sessions view), and in the host's log.
+    assert collection.data.model_dump()["state_unknown"] == 2
     assert [
         log["count"] for log in logs if log["event"] == "sessions_in_unknown_state_set_aside"
     ] == [2]
@@ -996,6 +1000,66 @@ async def test_only_sessions_in_an_unknown_state_is_an_empty_complete_snapshot()
     collection = await collect(HostRunner(answer(listing(row(state="unknown")))))
     assert sent(collection) == []
     assert collection.complete is True
+    assert collection.data.model_dump()["state_unknown"] == 1
+
+
+@pytest.mark.anyio
+async def test_with_no_session_in_an_unknown_state_the_count_is_sent_as_zero() -> None:
+    """The key is always sent: ingest refuses a sessions snapshot without it."""
+    collection = await collect(HostRunner(answer(listing(row()))))
+    assert collection.data.model_dump()["state_unknown"] == 0
+    assert "state_unknown" in collection.data.model_fields_set
+
+
+@pytest.mark.anyio
+async def test_more_sessions_in_an_unknown_state_than_the_contract_counts_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused on purpose, in fixed words: not a crash on the model, and not a smaller number.
+
+    The bound is lowered for the test (a listing of a million rows proves nothing more); at the
+    bound the count is sent, and one over it nothing is.
+    """
+    monkeypatch.setattr(sessions_adapter, "MAX_SESSION_COUNT", 2)
+    rows = [row(), *(row(f"no-evidence-{n}", state="unknown") for n in range(3))]
+    at_the_bound = await collect(HostRunner(answer(listing(*rows[:3]))))
+    assert at_the_bound.data.model_dump()["state_unknown"] == 2
+    with pytest.raises(SourceError) as raised:
+        await collect(HostRunner(answer(listing(*rows))))
+    assert str(raised.value) == (
+        "ccs lists more than 2 sessions in a state it does not know: "
+        "the contract counts no further, so nothing is sent"
+    )
+
+
+@pytest.mark.anyio
+async def test_more_open_approvals_than_the_contract_counts_leaves_that_session_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other count the collector sends: over the bound, its session is left out and the
+    snapshot is partial, as for any session the contract refuses.
+
+    The tool's answer is stood in for by its count (a million approvals prove nothing more).
+    """
+    over = {LEAD: MAX_SESSION_COUNT + 1, CHILD: MAX_SESSION_COUNT}
+    monkeypatch.setattr(sessions_adapter, "parse_pending", lambda _stdout: over)
+    collection = await collect(HostRunner(answer(listing(row(), row(CHILD)))))
+    assert [session.session_id for session in sent(collection)] == [CHILD]
+    assert collection.complete is False
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a1", "message": "a session the contract does not allow was left out"}
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_session_in_an_unknown_state_is_counted_however_old_it_is() -> None:
+    """The 7-day window is for ended sessions, and nothing says this one ended (D16)."""
+    long_ago = iso(NOW - timedelta(days=400))
+    old = row("no-evidence", state="unknown", started_at=long_ago, updated_at=long_ago)
+    collection = await collect(HostRunner(answer(listing(row(), old, row("x", state=None)))))
+    assert collection.data.model_dump()["state_unknown"] == 1
+    # A row with no state at all is not one of them: it is unreadable, and the snapshot partial.
+    assert collection.complete is False
 
 
 @pytest.mark.anyio

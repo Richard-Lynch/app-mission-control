@@ -81,7 +81,7 @@ CREDENTIAL = re.compile(
 READ_ROUTES = {
     "/api/workstreams/overview": ("counts", "attention", "workstreams", "unattached"),
     "/api/workstreams/items/acme/rocket/1": ("workstream", "tree", "pulls", "sessions"),
-    "/api/workstreams/sessions": ("teams",),
+    "/api/workstreams/sessions": ("teams", "state_unknown"),
     "/api/workstreams/milestones": ("milestones",),
     "/api/workstreams/pulls": ("pulls",),
 }
@@ -100,6 +100,25 @@ LONG_ACCOUNT = "ground_support_equipment_inventory_and_maintenance_account"
 BACKLOG_ISSUES = 400
 BACKLOG_PULLS = 30
 BACKLOG_SESSIONS = 20
+# Sessions the tool lists in a state it does not know (design D16): the most the contract counts,
+# so the sessions view's line about them is at its longest.
+BACKLOG_STATE_UNKNOWN = 1_000_000
+# Whether each piece of text in the row headers of the overview's table (a repo's name is two
+# pieces, either side of the break offered after its slash) is on one line: a piece laid out
+# over two lines was broken inside a word. True only if there is such a table to look at.
+WHOLE_WORDS = """
+(() => {
+  const pieces = [...document.querySelectorAll('table tbody th')]
+    .flatMap((cell) => [...cell.childNodes])
+    .filter((node) => node.nodeType === Node.TEXT_NODE);
+  const lines = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size;
+  };
+  return pieces.length > 0 && pieces.every((piece) => lines(piece) === 1);
+})()
+"""
 # A timestamp as the contract writes it (design section 4): UTC, to the second.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 STAMPED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -506,6 +525,11 @@ def add_backlog(snapshots: dict[str, object]) -> None:
         }
         for number in range(1, 1 + BACKLOG_SESSIONS)
     ]
+    # And sessions that are counted, not listed: the sessions view says how many in one line.
+    data = at(snapshots, "sessions", "data")
+    if not isinstance(data, dict):
+        raise TypeError("sessions.data is not a JSON object")
+    data["state_unknown"] = BACKLOG_STATE_UNKNOWN
 
 
 def send(snapshots: dict[str, object], what: str) -> None:
@@ -567,6 +591,12 @@ def check_narrow_screen() -> None:
                     browser.open(url, shown)
                     if width == PHONE_PX:
                         check_fits(browser, f"the example's {name}, {scheme}")
+                    if width == PHONE_PX and name == "overview":
+                        check(
+                            f"the example's {name}, {scheme}: no repo's name in the table of"
+                            " what is in no workstream is broken inside a word",
+                            browser.evaluate(WHOLE_WORDS) is True,
+                        )
                     browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
         check(
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
@@ -624,6 +654,17 @@ def check_narrow_screen() -> None:
                 f"{what} with a backlog shows {said[:40]!r}",
                 browser.evaluate(f"document.body.textContent.includes({json.dumps(said)})"),
             )
+            if path == "sessions":
+                # The line about the sessions that are counted, not listed (W8): on the page
+                # before it is measured, so that it is laid out at 360 px too.
+                line = f"Not shown: {BACKLOG_STATE_UNKNOWN} sessions"
+                check(
+                    f"{what} with a backlog shows {line!r}",
+                    browser.evaluate(
+                        "(document.querySelector('.set-aside')?.textContent ?? '')"
+                        f".startsWith({json.dumps(line)})"
+                    ),
+                )
             check_fits(browser, f"{what} with a backlog")
 
 

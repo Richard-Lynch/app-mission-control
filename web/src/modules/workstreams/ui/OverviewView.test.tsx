@@ -212,6 +212,11 @@ describe('loaded with the example', () => {
       'No repo002',
     ]);
     expect(table.getByRole('rowheader', { name: 'No repo' })).toBeInTheDocument();
+    // A break is offered after the repo's slash, so a narrow cell breaks the name there first.
+    const name = table.getByRole('rowheader', { name: 'acme/launchpad' });
+    expect([...name.childNodes].map((node) => node.nodeName)).toEqual(['#text', 'WBR', '#text']);
+    expect(name.firstChild).toHaveTextContent('acme/');
+    expect(table.getByRole('rowheader', { name: 'No repo' }).querySelector('wbr')).toBeNull();
   });
 
   test('nothing to press changes data: every button only shows or hides a list', async () => {

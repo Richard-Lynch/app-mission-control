@@ -90,7 +90,7 @@ def build_router(use_cases: WorkstreamsUseCases) -> APIRouter:
 
     @router.get("/sessions")
     async def sessions() -> SessionsResponse:
-        """Every session, as a forest by crew lineage."""
+        """Every session, as a forest by crew lineage, and how many more are in no known state."""
         return await _answer(use_cases.sessions())
 
     @router.get("/milestones")

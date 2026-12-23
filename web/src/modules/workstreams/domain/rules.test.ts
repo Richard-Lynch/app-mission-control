@@ -300,7 +300,13 @@ test('issues flatten with the epic first', () => {
 
 describe('pull request groups', () => {
   const { pulls } = Pulls.parse(pullsExample);
-  const [failing, ready, merged] = [nth(pulls, 0), nth(pulls, 1), nth(pulls, 2)];
+  // By repo, then number: launchpad#9, launchpad#10 (merged, from a fork), rocket#5, rocket#6.
+  const [failing, fork, ready, merged] = [
+    nth(pulls, 0),
+    nth(pulls, 1),
+    nth(pulls, 2),
+    nth(pulls, 3),
+  ];
   const open: Pull = {
     ...ready,
     review_decision: null,
@@ -308,12 +314,12 @@ describe('pull request groups', () => {
     checks: { state: 'passing', failing: [] },
   };
 
-  test('the examples: one failing, one ready, one merged', () => {
-    expect(pulls.map(pullGroup)).toEqual(['failing', 'ready', 'done']);
+  test('the examples: one failing, one ready, two merged', () => {
+    expect(pulls.map(pullGroup)).toEqual(['failing', 'done', 'ready', 'done']);
     expect(groupPulls(pulls)).toEqual([
       { group: 'failing', pulls: [failing] },
       { group: 'ready', pulls: [ready] },
-      { group: 'done', pulls: [merged] },
+      { group: 'done', pulls: [fork, merged] },
     ]);
   });
 
