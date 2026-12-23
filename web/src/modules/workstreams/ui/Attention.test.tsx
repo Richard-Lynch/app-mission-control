@@ -427,6 +427,33 @@ describe('the scope lives in the URL', () => {
     expect(rows().filter((row) => row.textContent.includes('Checks failing'))).toHaveLength(40);
   });
 
+  test('a group left open under a small scope is not left open, unpressed, when everything is shown', async () => {
+    // Two open issues in no workstream under the scope, 802 without it.
+    const orphans = bigWatch.filter((item) => item.rule === 'issue-orphan');
+    const depot = orphans.filter((item) => item.ref.startsWith('initech/depot#')).slice(0, 2);
+    const others = orphans.filter((item) => !item.ref.startsWith('initech/depot#'));
+    const overview = { ...bigOverview, attention: [...depot, ...others] };
+    window.location.hash = '#/?repo=initech/depot';
+    render(<Shell api={fakeWorkstreamsApi({ overview: () => Promise.resolve(overview) })} />);
+    await screen.findByRole('region', { name: 'Attention' });
+    // Short enough to start open; the reader presses nothing.
+    expect(fold('In no workstream 2')).toHaveAttribute('aria-expanded', 'true');
+    expect(opened('In no workstream')).toHaveLength(2);
+
+    await follow(screen.getByRole('link', { name: 'Show everything' }));
+    // Another list: its group starts by its own size, folded, with none of its 802 rows on the page.
+    expect(fold('In no workstream 802')).toHaveAttribute('aria-expanded', 'false');
+    expect(opened('In no workstream')).toBeNull();
+    expect(rows()).toHaveLength(0);
+
+    // And back under the scope it starts open again, whatever was pressed in between.
+    fireEvent.click(fold('In no workstream 802'));
+    expect(opened('In no workstream')).toHaveLength(802);
+    fireEvent.click(fold('Scope to owners or repos'));
+    await follow(screen.getByRole('link', { name: 'initech/depot 2' }));
+    expect(opened('In no workstream')).toHaveLength(2);
+  });
+
   test('the example overview scoped to a repo', async () => {
     window.location.hash = '#/?repo=acme/launchpad';
     render(<Shell api={fakeWorkstreamsApi()} />);

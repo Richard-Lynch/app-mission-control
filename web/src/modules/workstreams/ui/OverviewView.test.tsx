@@ -224,8 +224,11 @@ describe('loaded with the example', () => {
       expect(button).toHaveAttribute('aria-expanded');
     }
     expect(document.querySelector('form, input, select, textarea')).toBeNull();
-    // Pressed, every one of them: the page asked for its one read and sent nothing.
-    expect(await watch.pressEverything()).toBe(5);
+    // Pressed, every one of them, and every in-app link clicked (the scope's choices, the
+    // attention rows' and the card's): the page asked for its one read and sent nothing.
+    const pressed = await watch.pressEverything();
+    expect(pressed).toMatchObject({ buttons: 5, filters: 0 });
+    expect(pressed.links).toBeGreaterThan(5);
     watch.expectOnlyReads();
   });
 });

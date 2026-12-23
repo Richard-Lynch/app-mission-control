@@ -182,9 +182,13 @@ describe('the frame', () => {
           (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
         ),
       ).toEqual(filters.map((name) => ['SELECT', name]));
-      // Every button pressed and every filter set to each of its options: nothing was sent, and
+      // Every button pressed, every in-app link clicked and every filter set to each of its
+      // options: nothing was sent, and
       // nothing was asked of the API but its reads.
-      expect(await watch.pressEverything()).toBe(controls);
+      const pressed = await watch.pressEverything();
+      expect(pressed.buttons + pressed.filters).toBe(controls);
+      // The navigation at least, and whatever the view links to inside the app.
+      expect(pressed.links).toBeGreaterThanOrEqual(5);
       watch.expectOnlyReads();
       // Every link out goes to GitHub, and nowhere else.
       const out = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];

@@ -652,21 +652,26 @@ tbody th {
   font-weight: 600;
 }
 
+/* Each filter keeps to its half of the row whatever its longest option is: a select is as wide
+   as its widest option unless it is told it may be narrower. */
 .filters {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--gap);
   margin-top: 0.75rem;
 }
 
 .filters label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.125rem;
   color: var(--muted);
   font-size: 0.8125rem;
 }
 
 .filters select {
+  min-width: 0;
+  max-width: 100%;
   min-height: 2.75rem;
   padding: 0 0.5rem;
   background: var(--strip);

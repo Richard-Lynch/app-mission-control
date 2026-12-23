@@ -29,8 +29,9 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   leaves a container that stops itself within ten minutes, and the checkout's next run removes it.
 - `make e2e` also opens the built web app in a headless Chromium (the `browser` service: a pinned
   image, pulled by the test, in the app's network) on a 360 px screen, with the examples and with
-  an invented backlog of hundreds of attention rows whose names have nowhere to break, and fails
-  if anything reaches outside the screen. It writes the examples' pages as screenshots to
+  an invented backlog of hundreds of attention rows whose names have nowhere to break (every view
+  with the backlog), and fails if anything reaches outside the screen. The image's pull is bounded
+  (180 s a try, two tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
   `logs/e2e/`; `docs/screenshots/` is a copy of them.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.

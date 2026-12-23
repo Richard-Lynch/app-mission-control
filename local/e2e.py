@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from browser import Browser
+from browser import Browser, BrowserError, pull
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
@@ -76,6 +76,8 @@ READ_ROUTES = {
 
 # The narrow screen every view must fit (design section 1), and where the browser's screenshots go.
 PHONE_PX = 360
+# Where the `browser` service's image (local/compose.yaml) is pulled from: named when a pull fails.
+BROWSER_REGISTRY = "Docker Hub (docker.io)"
 SHOTS = ROOT / "logs" / "e2e"
 # Invented names with nowhere to break: no space, no hyphen. A row that does not wrap its name
 # pushes the page sideways with one of these in it.
@@ -438,7 +440,8 @@ def add_backlog(snapshots: dict[str, object]) -> None:
         {
             **live,
             "session_id": str(uuid.UUID(int=number)),
-            "name": f"{UNBROKEN}-{number}",
+            # As long as a session's name may be (80 characters), and still with nowhere to break.
+            "name": f"{UNBROKEN[:76]}-{number}",
             "account": LONG_ACCOUNT,
             "repo": LONG_REPO,
             "repo_dir": UNBROKEN[:48],
@@ -481,7 +484,8 @@ def check_narrow_screen() -> None:
     Two sets of invented data. The examples, as the views' screenshots (written to logs/e2e/, at
     360 and 1280 px, light and dark: docs/screenshots/ is a copy of them). Then the examples with
     a backlog added: an attention list of hundreds of rows with names that have no place to
-    break, which is where a row that does not wrap would push the page sideways.
+    break, which is where a row that does not wrap would push the page sideways. The overview
+    is measured with it, folded and open, and then every other view.
     """
     overview = f"http://{ORIGIN}/#/"
     attention = "document.querySelector('.attention .row')"
@@ -495,7 +499,10 @@ def check_narrow_screen() -> None:
     snapshots = examples_as_of_now()
     send(snapshots, "the example, as of now")
     SHOTS.mkdir(parents=True, exist_ok=True)
-    compose("pull", "--quiet", "browser")
+    try:
+        pull([*COMPOSE, "pull", "--quiet", "browser"], ENVIRONMENT, BROWSER_REGISTRY)
+    except BrowserError as error:
+        raise SystemExit(f"e2e: {error}") from error
     # --no-deps: the app is running, and nothing may write to stdout but the browser.
     command = [*COMPOSE, "run", "--rm", "--no-TTY", "--no-deps", "browser"]
     with Browser(command, ENVIRONMENT) as browser:
@@ -537,6 +544,30 @@ def check_narrow_screen() -> None:
         check_fits(
             browser, "the overview with a backlog, every group and the scope open"
         )
+
+        # Every other view with the same backlog (design section 1: every view works at 360 px),
+        # each with one of the long names on it, so that none passes for being empty.
+        owner, name = LONG_REPO.split("/")
+        row = "document.querySelector('.rows .row')"
+        tree = "document.querySelector('.tree .row')"
+        others = {
+            "the sessions view": ("sessions", tree, LONG_ACCOUNT),
+            "the pull requests view": ("pulls", row, UNBROKEN),
+            "the milestones view": ("milestones", row, "First flight"),
+            "a workstream": (f"workstreams/{owner}/{name}/1", tree, UNBROKEN),
+            "the overview scoped to a repo": (
+                f"?repo={owner}%2F{name}",
+                attention,
+                "outside this scope",
+            ),
+        }
+        for what, (path, shown, said) in others.items():
+            browser.open(f"http://{ORIGIN}/#/{path}", shown)
+            check(
+                f"{what} with a backlog shows {said[:40]!r}",
+                browser.evaluate(f"document.body.textContent.includes({json.dumps(said)})"),
+            )
+            check_fits(browser, f"{what} with a backlog")
 
 
 def main() -> None:

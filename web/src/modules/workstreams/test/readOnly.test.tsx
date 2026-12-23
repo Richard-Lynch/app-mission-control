@@ -2,7 +2,7 @@
 // or the tests that lean on it (OverviewView, WorkstreamView, Shell) prove nothing.
 import { render, screen } from '@testing-library/react';
 import { useState } from 'react';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 import { fakeWorkstreamsApi } from './fakeWorkstreamsApi.ts';
 import { READS, watchWrites } from './readOnly.ts';
@@ -37,7 +37,7 @@ test('a button that only shows or hides something passes, and is counted', async
   render(<Fold />);
   await watch.api.overview();
   // The one on the page and the one it brings onto it.
-  expect(await watch.pressEverything()).toBe(2);
+  expect(await watch.pressEverything()).toEqual({ buttons: 2, filters: 0, links: 0 });
   // Each was pressed twice: the fold is shut again.
   expect(screen.queryByRole('button', { name: 'Inside' })).toBeNull();
   watch.expectOnlyReads();
@@ -58,9 +58,85 @@ test('a select is counted, and every option of it is chosen', async () => {
       <option value="b">B</option>
     </select>,
   );
-  expect(await watch.pressEverything()).toBe(1);
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 1, links: 0 });
   expect(chosen).toEqual(['a', 'b']);
   watch.expectOnlyReads();
+});
+
+test('an in-app link is clicked but not followed, and the address is put back', async () => {
+  window.location.hash = '#/sessions';
+  const clicked = vi.fn();
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <>
+      <a href="#/pulls" onClick={clicked}>
+        Pull requests
+      </a>
+      <a
+        href="#/milestones"
+        onClick={() => {
+          window.location.hash = '#/elsewhere';
+        }}
+      >
+        Milestones
+      </a>
+      <a href="https://github.com/acme/rocket">Out</a>
+    </>,
+  );
+  // The link out is not an in-app link: it is left alone.
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 2 });
+  expect(clicked).toHaveBeenCalledTimes(1);
+  expect(window.location.hash).toBe('#/sessions');
+  watch.expectOnlyReads();
+  window.location.hash = '';
+});
+
+test('a link that posts when it is clicked fails it', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <a
+      href="#/?owner=acme"
+      onClick={() => {
+        void fetch('/api/workstreams/scope', { method: 'POST' }).catch(() => null);
+      }}
+    >
+      acme
+    </a>,
+  );
+  await watch.pressEverything();
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a link that only a press brings onto the page is clicked too', async () => {
+  function Picks() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          Scope
+        </button>
+        {open && (
+          <a
+            href="#/?owner=acme"
+            onClick={() => {
+              navigator.sendBeacon('/api/workstreams/scope', 'acme');
+            }}
+          >
+            acme
+          </a>
+        )}
+      </>
+    );
+  }
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<Picks />);
+  expect(await watch.pressEverything()).toEqual({ buttons: 1, filters: 0, links: 1 });
+  expect(watch.expectOnlyReads).toThrow();
 });
 
 test('a button that posts with fetch fails it', async () => {

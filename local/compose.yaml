@@ -71,6 +71,7 @@ services:
       - >-
         exec /headless-shell/headless-shell
         --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars
+        --disable-background-networking
         --user-data-dir=/tmp/browser
         --host-resolver-rules="MAP 127.0.0.1:${LOCAL_PORT} 127.0.0.1:8000"
         --remote-debugging-pipe 3<&0 4>&1 1>&2

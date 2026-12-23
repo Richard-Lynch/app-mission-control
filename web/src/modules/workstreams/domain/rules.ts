@@ -48,8 +48,9 @@ export function shownHealth(source: SourceFreshness | null, refreshed: boolean):
  * How old an answer may be, in seconds, and still count: two poll intervals (design W5). While
  * the tab is shown, a request goes out every interval and is settled within the adapter's bound,
  * which is below the interval, so the answer on screen is never this old unless the asking
- * stopped: the tab was hidden, or the device slept. Then the rows are from before, a re-ask is
- * out or owed, and until it settles they are not called current.
+ * stopped: the tab was hidden, or the device slept. Then the rows are from before, and they are
+ * not called current until the next ask is answered: the one sent (or owed) at once when a hidden
+ * tab is shown, or the poll's next tick after a sleep, of which the browser tells the page nothing.
  */
 export const ANSWER_BACKSTOP_S = (2 * POLL_MS) / 1000;
 

@@ -17,7 +17,7 @@ import select
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -57,8 +57,49 @@ OVERFLOW = """
 """
 
 
+# How long one try at pulling the browser's image may take, and how many tries it gets.
+PULL_S = 180.0
+PULL_TRIES = 2
+
+
 class BrowserError(Exception):
-    """The browser did not start, did not answer, or refused a command."""
+    """The browser's image could not be pulled, or the browser did not start, did not answer,
+    or refused a command.
+    """
+
+
+def pull(
+    command: Sequence[str],
+    env: dict[str, str],
+    registry: str,
+    *,
+    run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run,
+) -> None:
+    """Pull the browser's image with `command`, within bounds: each try is ended after `PULL_S`
+    seconds, and a try that fails or runs out of time is made once more. The image comes from a
+    registry the test does not control, so a failure says so by name: it is not the app's.
+    """
+    said = ""
+    for _ in range(PULL_TRIES):
+        try:
+            done = run(
+                list(command),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PULL_S,
+            )
+        except subprocess.TimeoutExpired:
+            said = f"no answer in {PULL_S:.0f} s"
+            continue
+        if done.returncode == 0:
+            return
+        said = f"exit {done.returncode}: {done.stderr.strip()[-500:]}"
+    raise BrowserError(
+        f"the browser's image could not be pulled from {registry} in {PULL_TRIES} tries"
+        f" (the last: {said}). This is the registry or the network, not the app: run it again."
+    )
 
 
 class Browser:

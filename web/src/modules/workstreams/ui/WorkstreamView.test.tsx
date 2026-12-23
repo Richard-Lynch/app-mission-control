@@ -175,7 +175,9 @@ describe('loaded with the example', () => {
     expect(region('Attention').queryByRole('status')).toBeNull();
     expect(document.querySelector('form, input, select, textarea')).toBeNull();
     // Pressed, both of them: the page asked for its one read and sent nothing.
-    expect(await watch.pressEverything()).toBe(2);
+    const pressed = await watch.pressEverything();
+    expect(pressed).toMatchObject({ buttons: 2, filters: 0 });
+    expect(pressed.links).toBeGreaterThan(0);
     watch.expectOnlyReads();
   });
 });

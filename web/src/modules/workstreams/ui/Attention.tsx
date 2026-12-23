@@ -112,8 +112,9 @@ function Group({
   items: readonly AttentionItem[];
   inWorkstream: boolean;
 }) {
-  // Decided once, by the group's size when it first appears. After that only a press changes it,
-  // whatever the next poll counts: a group being read never folds itself, and none springs open.
+  // Decided once, by the group's size when it first appears (under each scope: see its key).
+  // After that only a press changes it, whatever the next poll counts: a group being read never
+  // folds itself, and none springs open.
   const [open, setOpen] = useState(() => items.length <= OPEN_UP_TO);
   const id = useId();
   return (
@@ -265,6 +266,7 @@ export function Attention({
   const shown = scope === undefined ? items : items.filter((item) => inScope(item, scope));
   const act = shown.filter((item) => item.severity === 'act');
   const watch = groupByRule(shown.filter((item) => item.severity === 'watch'));
+  const scopeKey = scope === undefined ? '' : [...scope.owners, '', ...scope.repos].join(' ');
   return (
     <Section title="Attention" count={shown.length}>
       {scope !== undefined && <ScopeBar items={items} shown={shown} scope={scope} />}
@@ -298,7 +300,9 @@ export function Attention({
           <ul className="groups" aria-label={SEVERITIES.watch.title}>
             {watch.map((group) => (
               <Group
-                key={group.rule}
+                // By the scope too: under another scope it is another list, so its groups
+                // start by their size again and none is left open with what was not asked for.
+                key={`${group.rule} ${scopeKey}`}
                 rule={group.rule}
                 items={group.items}
                 inWorkstream={inWorkstream}

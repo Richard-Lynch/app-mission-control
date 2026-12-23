@@ -1,5 +1,5 @@
 // For the tests (never the app): the proof that v1 is read-only (design section 1, W3). A test
-// presses everything a view offers and then asks what was called: of the port, the reads and
+// presses everything a view offers (buttons, filters and its in-app links) and then asks what was called: of the port, the reads and
 // nothing else; of the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a
 // form), none at all. A view reaches the API through the port alone, so a control that posts shows
 // up as one or the other.
@@ -17,14 +17,23 @@ export const READS: readonly string[] = [
   'pulls',
 ];
 
+export interface Pressed {
+  buttons: number;
+  filters: number;
+  links: number;
+}
+
 export interface ReadOnlyWatch<Api> {
   /** The port to give the view: the one given, with every call to it noted by name. */
   api: Api;
   /**
    * Press every button on the page, and those a press brings onto it, each twice (open and shut
-   * again), and choose every option of every `select`. How many controls that was.
+   * again); click every in-app link (`a[href^="#"]`) that is on the page while they are all
+   * open; and choose every option of every `select`. A link's handlers run but the link is not
+   * followed, so the view under test stays, and the address is put back afterwards. How many of
+   * each that was.
    */
-  pressEverything: () => Promise<number>;
+  pressEverything: () => Promise<Pressed>;
   /** Fails unless every call so far was a read of the port, and nothing was sent any other way. */
   expectOnlyReads: () => void;
 }
@@ -78,6 +87,20 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         fireEvent.click(next);
         await settle();
       }
+      // Most of what can be pressed is a link. A link may not send anything either: each is
+      // clicked, so a handler on it runs, without being followed.
+      const address = window.location.hash;
+      const stay = (event: Event) => {
+        event.preventDefault();
+      };
+      document.addEventListener('click', stay);
+      const links = [...document.querySelectorAll('a[href^="#"]')];
+      for (const link of links) {
+        fireEvent.click(link);
+        await settle();
+      }
+      document.removeEventListener('click', stay);
+      window.location.hash = address;
       for (const button of pressed) {
         fireEvent.click(button);
         await settle();
@@ -89,7 +112,7 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
           await settle();
         }
       }
-      return pressed.size + selects.length;
+      return { buttons: pressed.size, filters: selects.length, links: links.length };
     },
     expectOnlyReads: () => {
       document.removeEventListener('submit', submitted);
