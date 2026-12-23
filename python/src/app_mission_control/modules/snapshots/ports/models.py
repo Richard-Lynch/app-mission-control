@@ -6,8 +6,10 @@ module's ``ports`` only.
 
 from app_mission_control.modules.snapshots.domain.models import (
     LIVE_STATES,
+    SAFE_NAME_PATTERN,
     SCHEMA,
     SOURCES,
+    BranchName,
     CollectorInfo,
     Contract,
     Envelope,
@@ -21,8 +23,10 @@ from app_mission_control.modules.snapshots.domain.models import (
     ItemRef,
     PullChecks,
     RepoRef,
+    SafeName,
     SessionAccount,
     SessionFields,
+    SessionName,
     SessionRecord,
     SessionsData,
     SessionsSnapshot,
@@ -40,8 +44,10 @@ from app_mission_control.modules.snapshots.domain.models import (
 
 __all__ = [
     "LIVE_STATES",
+    "SAFE_NAME_PATTERN",
     "SCHEMA",
     "SOURCES",
+    "BranchName",
     "CollectorInfo",
     "Contract",
     "Envelope",
@@ -55,8 +61,10 @@ __all__ = [
     "ItemRef",
     "PullChecks",
     "RepoRef",
+    "SafeName",
     "SessionAccount",
     "SessionFields",
+    "SessionName",
     "SessionRecord",
     "SessionState",
     "SessionsData",

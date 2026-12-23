@@ -1,14 +1,23 @@
 """The schema-1 contract: each example round-trips, and each violation is rejected."""
 
 import json
+import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app_mission_control.modules.snapshots.domain.models import (
+    BRANCH_PATTERN,
+    DIRECTORY_NAME_PATTERN,
+    SAFE_NAME_PATTERN,
+    SESSION_NAME_PATTERN,
     TIMESTAMP_PATTERN,
+    BranchName,
     GithubSnapshot,
+    SafeName,
+    SessionName,
     SessionsSnapshot,
     Snapshot,
     StoredSnapshot,
@@ -160,6 +169,45 @@ SESSIONS_VIOLATIONS: list[tuple[Path, object]] = [
     (("data", "accounts"), ["a1"]),
     (("data", "accounts", 0, "name"), ""),
     (("data", "transcripts"), []),
+    # an account, a session's id and its parent are plain short names
+    (("data", "accounts", 0, "name"), "/home/tester/.claude-x"),
+    (("data", "accounts", 0, "name"), "an account with spaces"),
+    (("data", "accounts", 0, "name"), "x" * 65),
+    (("data", "accounts", 0, "name"), "a1\n"),
+    ((*LIVE, "account"), "/home/tester/.claude-x"),
+    ((*LIVE, "account"), "an account with spaces"),
+    ((*LIVE, "account"), ".hidden"),
+    ((*LIVE, "account"), "x" * 65),
+    ((*LIVE, "account"), "a1\n"),
+    ((*LIVE, "session_id"), "/home/tester/sessions/1"),
+    ((*LIVE, "session_id"), "the session that fixes the gauge"),
+    ((*LIVE, "session_id"), "x" * 65),
+    ((*LIVE, "session_id"), "s1\n"),
+    ((*LIVE, "parent_session_id"), "/home/tester/sessions/1"),
+    ((*LIVE, "parent_session_id"), "the session that started this one"),
+    ((*LIVE, "parent_session_id"), "x" * 65),
+    # a name is one short line that is not a path
+    ((*LIVE, "name"), "/home/tester/work/rocket"),
+    ((*LIVE, "name"), "work/rocket"),
+    ((*LIVE, "name"), "C:\\work"),
+    ((*LIVE, "name"), "x" * 81),
+    ((*LIVE, "name"), "two\nlines"),
+    ((*LIVE, "name"), "guidance-lead\n"),
+    ((*LIVE, "name"), "a\x00b"),
+    # a branch is one git would take
+    ((*LIVE, "branch"), "/home/tester/work/rocket"),
+    ((*LIVE, "branch"), "~/work/rocket"),
+    ((*LIVE, "branch"), "C:\\work"),
+    ((*LIVE, "branch"), "please rewrite the guidance loop"),
+    ((*LIVE, "branch"), "x" * 256),
+    ((*LIVE, "branch"), "feat/x\n"),
+    ((*LIVE, "branch"), "feat\tx"),
+    ((*LIVE, "branch"), "feat/x\u2028"),
+    ((*LIVE, "branch"), "a:b"),
+    ((*LIVE, "branch"), "a?b"),
+    ((*LIVE, "branch"), "a*b"),
+    ((*LIVE, "branch"), "a[b"),
+    ((*LIVE, "branch"), "a^b"),
     ((*LIVE, "session_id"), ""),
     ((*LIVE, "name"), ""),
     ((*LIVE, "branch"), ""),
@@ -331,3 +379,120 @@ def test_a_datetime_must_be_utc_to_the_second_too() -> None:
     ):
         with pytest.raises(ValidationError):
             TIMESTAMP.validate_python(wrong)
+
+
+# --- what a sessions tool prints is held to a shape (section 4.2)
+
+
+ORDINARY: list[tuple[str, str]] = [
+    ("account", "a1"),
+    ("account", "default"),
+    ("account", "work.2"),
+    ("account", "A_b-c"),
+    ("account", "x" * 64),
+    ("session_id", "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),
+    ("session_id", "abcd1234"),
+    ("session_id", "x" * 64),
+    ("parent_session_id", "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),
+    ("name", "guidance-lead"),
+    ("name", "guidance-lead.2"),
+    ("name", "s30"),
+    ("name", "fix the fuel gauge"),
+    ("name", "Überprüfung"),
+    ("name", "x" * 80),
+    ("branch", "main"),
+    ("branch", "feat/guidance-loop"),
+    ("branch", "release/v1.2.3"),
+    ("branch", "30-fix-the-thing"),
+    ("branch", "worktree-agent-0f1e2d3c4b5a"),
+    ("branch", "bot/npm_and_yarn/left-pad-1.3.0"),
+    ("branch", "user/@scope/pkg+build#7"),
+    ("branch", "überprüfung"),
+    ("branch", "x" * 255),
+]
+
+
+@pytest.mark.parametrize(("field", "value"), ORDINARY)
+def test_what_an_ordinary_session_has_is_accepted(field: str, value: str) -> None:
+    """Ids, names and branches as the tools give them: slashes, dots and dashes included."""
+    document = changed(example("snapshot-sessions"), (*LIVE, field), value)
+    snapshot = SNAPSHOT.validate_python(document)
+    assert json.loads(snapshot.model_dump_json()) == document
+
+
+def patterns(node: object) -> Iterator[str]:
+    """Every ``pattern`` a JSON schema holds."""
+    if isinstance(node, dict):
+        pattern = node.get("pattern")
+        if isinstance(pattern, str):
+            yield pattern
+        for value in node.values():
+            yield from patterns(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from patterns(value)
+
+
+def test_every_published_pattern_is_one_python_reads_too() -> None:
+    """The API's and the tools' schemas publish them: a reader with another engine checks alike."""
+    published = set(patterns(SNAPSHOT.json_schema()))
+    assert published >= {
+        SAFE_NAME_PATTERN,
+        SESSION_NAME_PATTERN,
+        BRANCH_PATTERN,
+        DIRECTORY_NAME_PATTERN,
+    }
+    for pattern in published:
+        re.compile(pattern)
+
+
+SAFE_NAME: TypeAdapter[str] = TypeAdapter(SafeName)
+SESSION_NAME: TypeAdapter[str] = TypeAdapter(SessionName)
+BRANCH_NAME: TypeAdapter[str] = TypeAdapter(BranchName)
+PROBES = [
+    *(value for _, value in ORDINARY),
+    *(value for _, value in SESSIONS_VIOLATIONS if isinstance(value, str)),
+    *("a", "a b", "a/b", "/a", "a/", "a\\b", "~a", "a~", ".a", "a.", "-a", "a-", "_a", "a\r"),
+    *("a\x7f", "a\x85", "a\u2029", "a\u00a0b", "a\tb", " a", "a ", "..", ".", "a\n", "\na"),
+]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "adapter", "longest"),
+    [
+        (SAFE_NAME_PATTERN, SAFE_NAME, 64),
+        (SESSION_NAME_PATTERN, SESSION_NAME, 80),
+        (BRANCH_PATTERN, BRANCH_NAME, 255),
+    ],
+)
+def test_pydantic_and_python_read_a_pattern_alike(
+    pattern: str, adapter: TypeAdapter[str], longest: int
+) -> None:
+    """Python's ``$`` also matches before a last line break, so it is asked for a full match."""
+    compiled = re.compile(pattern)
+    for probe in PROBES:
+        try:
+            adapter.validate_python(probe)
+            accepted = True
+        except ValidationError:
+            accepted = False
+        by_python = compiled.fullmatch(probe) is not None and 0 < len(probe) <= longest
+        assert accepted == by_python, (pattern, probe)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "adapter", "value"),
+    [
+        (SAFE_NAME_PATTERN, SAFE_NAME, "a1\n"),
+        (SESSION_NAME_PATTERN, SESSION_NAME, "guidance-lead\n"),
+        (BRANCH_PATTERN, BRANCH_NAME, "feat/x\n"),
+    ],
+)
+def test_a_search_in_python_takes_a_final_line_break_that_a_full_match_does_not(
+    pattern: str, adapter: TypeAdapter[str], value: str
+) -> None:
+    """Why "alike" is said of a full match only: a reader that searches is more lenient."""
+    assert re.search(pattern, value) is not None
+    assert re.fullmatch(pattern, value) is None
+    with pytest.raises(ValidationError):
+        adapter.validate_python(value)

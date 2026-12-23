@@ -3,16 +3,24 @@
 Two read-only git commands per directory, through the command runner. Every way this can fail (the
 directory is gone, is not a checkout, has no GitHub remote, git is missing or hangs) answers with
 nulls, never an error: most ended sessions' directories no longer exist. The path goes to git and
-nowhere else.
+nowhere else. What git prints as the branch is sent only when it is one by the contract (design
+section 4.2): anything else, a path or a line of text, is sent as no branch. The contract's
+length cap and its control-character rule are its own, tighter than git's, so a branch git
+accepts can be refused too: the inspector remembers which directories' were (``branch_refused``).
 """
 
 import re
 from pathlib import Path
 from typing import NamedTuple
 
+from pydantic import TypeAdapter, ValidationError
+
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     CommandRunner,
+)
+from app_mission_control.modules.snapshots.ports.models import (
+    BranchName,
 )
 
 GIT_TIMEOUT_S = 10.0
@@ -34,6 +42,9 @@ _GITHUB_REMOTE = re.compile(
 )
 
 
+_BRANCH: TypeAdapter[str] = TypeAdapter(BranchName)
+
+
 class Checkout(NamedTuple):
     """What a working directory is a checkout of; both None when it is not one."""
 
@@ -50,6 +61,16 @@ def github_repo(remote_url: str) -> str | None:
     return f"{match['owner']}/{match['name']}" if match else None
 
 
+def branch_name(printed: str | None) -> str | None:
+    """What git printed as the branch when the contract takes it as one, else None."""
+    if not printed:
+        return None
+    try:
+        return _BRANCH.validate_python(printed)
+    except ValidationError:
+        return None
+
+
 def directory_name(directory: str | None) -> str:
     """The directory's own name, never its path; ``?`` (as the tool shows it) when it has none."""
     name = Path(directory).name if directory else ""
@@ -63,6 +84,11 @@ class GitInspector:
     def __init__(self, runner: CommandRunner) -> None:
         self._runner = runner
         self._seen: dict[str, Checkout] = {}
+        self._refused: set[str] = set()
+
+    def branch_refused(self, directory: str | None) -> bool:
+        """Whether git printed a branch for ``directory`` that the contract does not take."""
+        return directory in self._refused
 
     async def inspect(self, directory: str | None) -> Checkout:
         """The checkout at ``directory``.
@@ -84,8 +110,11 @@ class GitInspector:
         repo = github_repo(remote) if remote else None
         if repo is None:
             return NO_CHECKOUT
-        branch = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
-        return Checkout(repo=repo, branch=branch or None)
+        printed = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
+        branch = branch_name(printed)
+        if printed and branch is None:
+            self._refused.add(directory)
+        return Checkout(repo=repo, branch=branch)
 
     async def _git(self, directory: str, *args: str) -> str | None:
         """One git command's output, stripped; None when it failed in any way."""

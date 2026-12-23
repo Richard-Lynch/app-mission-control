@@ -18,11 +18,21 @@ Validate, store and list the latest snapshot each collector source sent (design 
   unknown schema, a source that differs from the path or a body that fails the contract is a 422;
   the request guard answers a content type that is not JSON with a 415 and a body over the cap with
   a 413. Nothing is stored in any of those cases. A 422 names what is wrong and where, bounded,
-  and never sends a value of the request back (`validation.py`, for every route of the app).
+  and carries no text taken from the request: not a value, not a field's name that is not the
+  contract's, not the tag of a wrong `source` (`validation.py`, for every route of the app).
 - Ingest's limits (`domain/limits.py`), each a 422 in fixed words: a ref's number has 10 digits at
   most, and an issue or a session has at most 100 ancestors in its snapshot (a chain that loops is
-  refused too). They are held at `put`, not in the models, so what the store already holds is
-  still read.
+  refused too). A PR that leaves its `head_repo` key out is refused the same way (null is an
+  answer, a missing key is not). They are held at `put`, not in the models, so what the store
+  already holds is still read: a snapshot stored before `head_repo` existed loads, as null.
+- The models hold what a sessions tool prints to a shape (design D17): an account, a session's
+  id and its parent are plain short names, a name is one short line that is not a path, a branch
+  has no character git refuses and is capped (the cap and the control-character rule are the
+  contract's own, tighter than git's). The patterns are in `domain/models.py`, published in the
+  API's and the tools' schemas, and written to read alike in pydantic's engine and in Python's
+  `re` under a full match; under a search (`re.search`, as a JSON Schema validator in Python
+  uses) Python's `$` also matches before a final line break, so a value ending in one passes
+  there and not here.
 - `GET /api/snapshots` (and `<app> snapshots list`) lists each source as `reported`, `absent` or
   `unreadable`, with `collected_at`, `received_at`, `complete`, `errors` and item counts.
 - No MCP tools: ingest is not an agent's tool, and what an agent reads is `workstreams`'.
@@ -42,7 +52,9 @@ data. Other modules import it from `ports/models.py`; an invented example of eac
 - `adapters/`: `rest.py`, `cli.py`, and `json_store.py`, the store as one JSON file per source in
   the directory `APP_MISSION_CONTROL_SNAPSHOTS_DIR` names (`settings.py`). A write is atomic and durable (a
   temporary file, synced, then renamed, then the directory synced); building the store removes
-  the temporary files unfinished writes left (over a minute old); a file that is not a schema-1 snapshot of its source is
+  the temporary files unfinished writes left, unless a write is in progress: a write holds a
+  shared lock on the directory and a start removes only while it holds the lock alone, so no
+  file's age is read (design D18); a file that is not a schema-1 snapshot of its source is
   reported as unreadable, never as absent.
 - `module.py`: `build_service` (one service, which `registry.py` shares with `workstreams`) and
   `build_module`.

@@ -66,8 +66,8 @@ class SnapshotsService(SnapshotsUseCases):
 
         Raises:
             SnapshotSourceMismatchError: The snapshot names another source; nothing is stored.
-            SnapshotOverLimitError: A ref's number is too long, or a parent chain too deep;
-                nothing is stored.
+            SnapshotOverLimitError: A ref's number is too long, a parent chain too deep, or a
+                PR has no ``head_repo`` key; nothing is stored.
         """
         if snapshot.source != source:
             msg = f"the snapshot's source is {snapshot.source!r}, sent to {source!r}"

@@ -3,6 +3,11 @@
 The models (``models.py``) say what a snapshot is; these say how far one may go. They are held at
 ingest and not in the models, so a file already in the store is still read: the read model keeps
 its own defences for that, and with these bounds a new snapshot never needs them.
+
+One of them is a field, not a size: a PR's ``head_repo`` must be sent, null when GitHub names
+none. The model lets a snapshot leave it out only so that one stored before the field existed is
+still read; a collector that leaves it out has stopped asking for it, and every PR would then
+lose its sessions without a word (G5).
 """
 
 from collections.abc import Iterable, Mapping
@@ -29,6 +34,8 @@ def limit_broken(snapshot: GithubSnapshot | SessionsSnapshot) -> str | None:
 
 
 def _github_limit_broken(data: GithubData) -> str | None:
+    if any("head_repo" not in pull.model_fields_set for pull in data.pulls):
+        return HEAD_REPO_MISSING
     refs = (
         ref
         for issue in data.issues
@@ -52,6 +59,7 @@ def _sessions_limit_broken(data: SessionsData) -> str | None:
     return None
 
 
+HEAD_REPO_MISSING = "a pull has no head_repo: send it, null when GitHub names none"
 _NUMBER_TOO_LONG = f"a ref's number is longer than {MAX_REF_NUMBER_DIGITS} digits"
 
 

@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from structlog.testing import capture_logs
 
 from app_mission_control.modules.collector.adapters.config import (
@@ -20,6 +21,9 @@ from app_mission_control.modules.collector.adapters.github import (
 )
 from app_mission_control.modules.collector.adapters.github_gh import (
     failure,
+)
+from app_mission_control.modules.collector.adapters.github_wire import (
+    PullNode,
 )
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
@@ -319,6 +323,24 @@ async def test_a_pull_carries_the_repo_its_head_branch_is_in() -> None:
         ("acme/rocket#6", "zed-example/rocket"),
         ("acme/rocket#7", None),
     ]
+
+
+@pytest.mark.anyio
+async def test_an_answer_that_does_not_name_the_head_repository_is_refused_not_read_as_null() -> (
+    None
+):
+    """A query that stops asking for it fails: no PR is sent with a ``head_repo`` nobody read."""
+    unasked = {k: v for k, v in pull_node("acme/rocket#5").items() if k != "headRepository"}
+    with pytest.raises(ValidationError, match="headRepository"):
+        PullNode.model_validate(unasked)
+    assert PullNode.model_validate({**unasked, "headRepository": None}).head_repository is None
+    answers = one_repo() | {"OpenPulls acme/rocket": pulls(unasked)}
+    data, collection, _ = await collected(answers)
+    assert data.pulls == []
+    assert collection.complete is False
+    [(target, message)] = problems(collection)
+    assert target == "acme/rocket"
+    assert "headRepository: Field required" in message
 
 
 @pytest.mark.anyio

@@ -44,6 +44,26 @@ DIRECTORY_NAME_PATTERN = (
     rf"^(?:{_NAME_START}{_IN_NAME}*|\.{_NAME_START}{_IN_NAME}*|\.\.{_IN_NAME}+)$"
 )
 REPO_PATTERN = rf"^{_NAME}/{_NAME}$"
+# What a sessions tool prints is its text, and the app stores and shows it: each field below takes
+# only the shape its real values have (design section 4.2), so a path or a line of free text in
+# its place is refused here and never sent by the collector. The API's and the tools' schemas
+# publish each pattern, so each is written to read the same in pydantic's regex engine and in
+# Python's ``re`` under a full match (``re.fullmatch``). Not under a search: Python's ``$`` also
+# matches before a final line break, so ``re.search``, which is how a JSON Schema validator in
+# Python applies a pattern, takes a value that ends in one where pydantic and a full match do not.
+SAFE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+"""A plain short name (an account, a session's id): never a path or a sentence."""
+SESSION_NAME_PATTERN = rf"^{_IN_NAME}+$"
+"""A session's name: one line with no path separator, so not a path."""
+MAX_SESSION_NAME_CHARS = 80
+# A branch: no space, none of the characters git refuses in a ref (~ ^ : ? * [ and the
+# backslash) and no leading slash, as in git; and, the contract's own and tighter than git's, at
+# most MAX_BRANCH_CHARS characters and none of the control characters above (git refuses only the
+# ASCII ones). So an absolute path, a home or a drive path, and a sentence are not branches;
+# "feat/x" is.
+_NOT_IN_BRANCH = rf" ~^:?*\[\\{_CONTROL}"
+BRANCH_PATTERN = rf"^[^/{_NOT_IN_BRANCH}][^{_NOT_IN_BRANCH}]*$"
+MAX_BRANCH_CHARS = 255
 ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
 
 
@@ -97,6 +117,34 @@ GithubUrl = Annotated[
     ),
 ]
 Text = Annotated[str, Field(min_length=1)]
+SafeName = Annotated[
+    str,
+    Field(
+        pattern=SAFE_NAME_PATTERN,
+        description="A letter or digit, then up to 63 letters, digits, _, . or -.",
+        examples=["a1"],
+    ),
+]
+SessionName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_SESSION_NAME_CHARS,
+        pattern=SESSION_NAME_PATTERN,
+        description="One short line with no path separator or control character.",
+        examples=["guidance-lead"],
+    ),
+]
+BranchName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_BRANCH_CHARS,
+        pattern=BRANCH_PATTERN,
+        description="A git branch: no space, control character, leading slash or ~ ^ : ? * [ \\.",
+        examples=["feat/guidance-loop"],
+    ),
+]
 
 
 class Contract(BaseModel):
@@ -198,8 +246,9 @@ class GithubPull(Contract):
         default=None,
         description=(
             "The repo the head branch is in: the PR's own repo, or a fork. Null when it is not "
-            "known (the fork was deleted, or the collector predates the field): no session then "
-            "attaches to the PR by its branch (G5)."
+            "known (the fork was deleted): no session then attaches to the PR by its branch "
+            "(G5). Ingest refuses a PR that leaves the key out (domain/limits.py); only a "
+            "snapshot stored before the field existed has none, and it reads as null."
         ),
     )
     base_ref: Text
@@ -238,15 +287,20 @@ LIVE_STATES: frozenset[SessionState] = frozenset({"busy", "idle"})
 
 
 class SessionAccount(Contract):
-    name: Text
+    name: SafeName
 
 
 class SessionFields(Contract):
     """The section 4.2 fields every view of a session carries (all but ``attached_to``)."""
 
-    session_id: Text
-    name: Text | None = Field(description="Null for an unnamed session, never empty.")
-    account: Text
+    session_id: SafeName
+    name: SessionName | None = Field(
+        description=(
+            "Null for an unnamed session, or one whose name is not a short line without a path "
+            "separator; never empty."
+        )
+    )
+    account: SafeName
     kind: Literal["background", "interactive", "transcript", "record"]
     state: SessionState = Field(description="Live means busy or idle.")
     backend: Literal["bg", "tmux", "ext"] | None
@@ -262,9 +316,9 @@ class SessionFields(Contract):
             "character or line break."
         )
     )
-    branch: Text | None = Field(description="Null as for repo, or when the head is detached.")
+    branch: BranchName | None = Field(description="Null as for repo, or when the head is detached.")
     worktree: bool
-    parent_session_id: Text | None = Field(description="Crew lineage; null for a root.")
+    parent_session_id: SafeName | None = Field(description="Crew lineage; null for a root.")
     remote_control: Literal["ok", "down", "none"]
     pending_approvals: NonNegativeInt | None = Field(
         description="Open crew approvals for the session; null when they cannot be read."
