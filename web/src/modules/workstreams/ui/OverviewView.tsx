@@ -27,6 +27,18 @@ function WorkstreamCard({ card, time }: { card: Card; time: number }) {
   );
 }
 
+/** A repo's name with a break offered after its slash: a narrow cell breaks it there first. */
+function RepoName({ repo }: { repo: string }) {
+  const slash = repo.indexOf('/') + 1;
+  return (
+    <>
+      {repo.slice(0, slash)}
+      <wbr />
+      {repo.slice(slash)}
+    </>
+  );
+}
+
 function Unattached({ rows }: { rows: Overview['unattached'] }) {
   return (
     <Section title="In no workstream">
@@ -42,7 +54,7 @@ function Unattached({ rows }: { rows: Overview['unattached'] }) {
         <tbody>
           {rows.map((row) => (
             <tr key={row.repo ?? ''}>
-              <th scope="row">{row.repo ?? 'No repo'}</th>
+              <th scope="row">{row.repo === null ? 'No repo' : <RepoName repo={row.repo} />}</th>
               <td>{row.open_issues}</td>
               <td>{row.open_pulls}</td>
               <td>{row.live_sessions}</td>

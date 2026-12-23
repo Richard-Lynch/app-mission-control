@@ -103,6 +103,22 @@ BACKLOG_SESSIONS = 20
 # Sessions the tool lists in a state it does not know (design D16): the most the contract counts,
 # so the sessions view's line about them is at its longest.
 BACKLOG_STATE_UNKNOWN = 1_000_000
+# Whether each piece of text in the row headers of the overview's table (a repo's name is two
+# pieces, either side of the break offered after its slash) is on one line: a piece laid out
+# over two lines was broken inside a word. True only if there is such a table to look at.
+WHOLE_WORDS = """
+(() => {
+  const pieces = [...document.querySelectorAll('table tbody th')]
+    .flatMap((cell) => [...cell.childNodes])
+    .filter((node) => node.nodeType === Node.TEXT_NODE);
+  const lines = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size;
+  };
+  return pieces.length > 0 && pieces.every((piece) => lines(piece) === 1);
+})()
+"""
 # A timestamp as the contract writes it (design section 4): UTC, to the second.
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 STAMPED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -575,6 +591,12 @@ def check_narrow_screen() -> None:
                     browser.open(url, shown)
                     if width == PHONE_PX:
                         check_fits(browser, f"the example's {name}, {scheme}")
+                    if width == PHONE_PX and name == "overview":
+                        check(
+                            f"the example's {name}, {scheme}: no repo's name in the table of"
+                            " what is in no workstream is broken inside a word",
+                            browser.evaluate(WHOLE_WORDS) is True,
+                        )
                     browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
         check(
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",

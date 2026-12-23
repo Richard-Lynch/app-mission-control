@@ -62,6 +62,7 @@ from app_mission_control.modules.common.ports.outbound import (
 )
 from app_mission_control.modules.snapshots.ports.models import (
     LIVE_STATES,
+    MAX_SESSION_COUNT,
     SessionAccount,
     SessionRecord,
     SessionsData,
@@ -107,8 +108,9 @@ class SessionsSource:
             reason in ``errors``, when the tool answered but part of it could not be read.
 
         Raises:
-            SourceError: The tool could not be run, gave no listing, or read no account's
-                sessions: nothing is sent, so the app keeps its last snapshot, which goes stale,
+            SourceError: The tool could not be run, gave no listing, read no account's
+                sessions, or lists more sessions in its state ``unknown`` than the contract
+                counts: nothing is sent, so the app keeps its last snapshot, which goes stale,
                 instead of an empty list (D3).
         """
         settings = config.sessions
@@ -116,6 +118,14 @@ class SessionsSource:
         problems = _Problems()
         listing, returncode = await self._listing(settings.command)
         rows, state_unknown = _rows(listing, problems)
+        if state_unknown > MAX_SESSION_COUNT:
+            # The contract counts no further, and a smaller number would be a guess: nothing is
+            # sent, in the module's own words, rather than a snapshot its model refuses.
+            msg = (
+                f"ccs lists more than {MAX_SESSION_COUNT} sessions in a state it does not know: "
+                "the contract counts no further, so nothing is sent"
+            )
+            raise SourceError(msg)
         if not rows and no_listing_was_read(listing.sources):
             msg = "ccs answered, but no account's sessions could be read"
             raise SourceError(msg)
@@ -132,7 +142,9 @@ class SessionsSource:
         for row in sendable:
             try:
                 sessions.append(await _record(row, settings, git, pending))
-            except ValidationError as error:  # the contract refused it: leave it out, and say so
+            # The contract refused it (a count of approvals over its bound included): leave it
+            # out, and say so.
+            except ValidationError as error:
                 structlog.get_logger(__name__).warning(
                     "session_left_out", session_id=row.session_id, problems=error.error_count()
                 )

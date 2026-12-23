@@ -636,10 +636,12 @@ th:first-child {
   text-align: left;
 }
 
-/* The number columns keep their words whole; only the repo's name may break. */
+/* The number columns keep their words whole and are as narrow as their longest word, so the
+   repo's name has the rest of the row: it alone may break, after its slash first (a break is
+   offered there) and inside a word only when a word alone is wider than its cell. */
 th:not(:first-child),
 td {
-  width: 4.25rem;
+  width: 1%;
   overflow-wrap: normal;
 }
 

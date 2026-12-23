@@ -139,7 +139,10 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   as a session, it is not an error and does not make the snapshot partial, and how many there
   are is sent as the snapshot's `state_unknown` (0 when none; also logged on the host,
   `sessions_in_unknown_state_set_aside`), which the sessions view shows as a count (design
-  D16). Every such row is counted, whatever else it holds and however old it is. A row that
+  D16). Every such row is counted, whatever else it holds and however old it is. The contract
+  counts to 1,000,000: with more such rows than that nothing is sent and the source fails
+  (`SourceError`, in fixed words), never a smaller number; a session with more open approvals
+  than that is left out like any session the contract refuses, and the snapshot is partial. A row that
   cannot be read for any other reason is left out and counted in `errors`, and the snapshot is
   partial. It has no end time: `ended_at` is the last update
   of a session that is not live. Its remote-control dash and `?` are `none`. A name that is empty
