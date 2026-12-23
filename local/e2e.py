@@ -119,13 +119,17 @@ WHOLE_WORDS = """
   return pieces.length > 0 && pieces.every((piece) => lines(piece) === 1);
 })()
 """
-# Run in a page before its own code, for a screenshot alone (`steady`): the page's clock stands at
-# `at` (ms), and each source's age in an answer of the read API is the one given for it. Nothing
-# else of an answer is touched, and the page's own code lays all of it out.
+# Run in a page before its own code, for a screenshot alone (`steady`). The run moves the examples'
+# times to now, so that the app answers them as fresh; this moves the times in each answer of the
+# read API back by as much (`by`, ms), stands the page's clock at the moment the read examples
+# were answered (`at`, ms) and gives each source the age they say it had. Nothing else of an
+# answer is touched, and the page's own code lays all of it out.
 STEADY = """
 (() => {
   const at = %(at)d;
+  const by = %(by)d;
   const ages = %(ages)s;
+  const stamp = /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/g;
   const RealDate = Date;
   globalThis.Date = class extends RealDate {
     constructor(...given) {
@@ -140,7 +144,9 @@ STEADY = """
   globalThis.fetch = async (...given) => {
     const answer = await send(...given);
     if (!new URL(answer.url).pathname.startsWith('/api/workstreams/')) return answer;
-    const body = await answer.json();
+    const earlier = (found) =>
+      new RealDate(RealDate.parse(found) - by).toISOString().replace('.000Z', 'Z');
+    const body = JSON.parse((await answer.text()).replace(stamp, earlier));
     for (const [source, age] of Object.entries(ages)) {
       if (body.freshness?.[source]) body.freshness[source].age_s = age;
     }
@@ -451,22 +457,32 @@ def moved(text: str, by: timedelta) -> str:
     return STAMPED.sub(later, text)
 
 
-def example_ages() -> dict[str, object]:
-    """How old read-overview.json says each source's snapshot was when it was answered."""
+def examples_answered() -> tuple[datetime, dict[str, object]]:
+    """When read-overview.json says it was answered, and how old each source's snapshot was."""
     overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
-    return {
+    collected = at(overview, "freshness", "github", "collected_at")
+    ages = {
         source: at(overview, "freshness", source, "age_s")
         for source in ("github", "sessions")
     }
+    age = ages["github"]
+    if not isinstance(collected, str) or not isinstance(age, int):
+        raise TypeError("read-overview.json does not say when GitHub was collected")
+    answered = datetime.strptime(collected, STAMP).replace(tzinfo=UTC) + timedelta(
+        seconds=age
+    )
+    return answered, ages
 
 
 def steady(now: datetime) -> str:
-    """The script that holds a page at `now`, the moment the examples were moved to, with each
-    source as old as the read examples say: what the page then shows is what the examples say,
-    whenever in the run it is shot, so that two runs' screenshots are the same bytes."""
+    """The script that holds a page still for its screenshot (`STEADY`), in a run that moved the
+    examples to `now`: the page then shows the times and ages the read examples themselves hold,
+    whenever it is shot, so that two runs' screenshots are the same bytes."""
+    answered, ages = examples_answered()
     return STEADY % {
-        "at": int(now.timestamp() * 1000),
-        "ages": json.dumps(example_ages()),
+        "at": int(answered.timestamp() * 1000),
+        "by": int((now - answered).total_seconds() * 1000),
+        "ages": json.dumps(ages),
     }
 
 
@@ -475,14 +491,7 @@ def examples_as_of(now: datetime) -> dict[str, object]:
     answers at `now` what read-overview.json says it answered then: the same ages, and nothing
     stale.
     """
-    overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
-    collected = at(overview, "freshness", "github", "collected_at")
-    age = at(overview, "freshness", "github", "age_s")
-    if not isinstance(collected, str) or not isinstance(age, int):
-        raise TypeError("read-overview.json does not say when GitHub was collected")
-    answered = datetime.strptime(collected, STAMP).replace(tzinfo=UTC) + timedelta(
-        seconds=age
-    )
+    answered, _ = examples_answered()
     by = now - answered
     return {
         source: json.loads(
