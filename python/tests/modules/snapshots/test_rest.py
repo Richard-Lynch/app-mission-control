@@ -26,7 +26,7 @@ from app_mission_control.modules.snapshots.module import (
     build_module,
 )
 from app_mission_control.settings import Settings
-from app_mission_control.validation import MAX_ERRORS
+from app_mission_control.validation import FIXED_MESSAGES, MAX_ERRORS, UNKNOWN_STEP
 from tests.conftest import FixedClock, Json, changed, example
 from tests.modules.snapshots.conftest import MAX_BODY_BYTES
 from tests.modules.snapshots.fakes import RecordingUseCases
@@ -319,8 +319,7 @@ def test_a_422_does_not_echo_a_large_invalid_body(seeded: TestClient, directory:
     assert MAX_BODY_BYTES // 2 < len(sent) < MAX_BODY_BYTES
     r = seeded.put(GITHUB, content=sent, headers={"Content-Type": "application/json"})
     assert r.status_code == 422
-    assert filler not in r.text
-    assert r.text.count(MARK) <= MAX_ERRORS * 6  # a cut field name at most, never a value
+    assert MARK not in r.text  # not a value, and not a field's name either
     assert len(r.content) < 8 * 1024
     answer = r.json()
     assert set(answer) == {"detail", "error_count"}
@@ -343,14 +342,81 @@ def test_a_422_still_says_what_is_wrong_and_where(seeded: TestClient) -> None:
     assert r.json()["error_count"] == 1
 
 
-def test_a_422_does_not_echo_a_source_tag_or_a_body_that_is_not_json(seeded: TestClient) -> None:
-    tagged = seeded.put(GITHUB, json=changed(example("snapshot-github"), ("source",), MARK * 500))
-    assert (tagged.status_code, len(tagged.content) < 1024) == (422, True)
-    assert MARK * 20 not in tagged.text
+@pytest.mark.parametrize("tag", [MARK, MARK * 500, f"'{MARK}'", ""])
+def test_a_422_for_a_wrong_source_tag_carries_none_of_it(seeded: TestClient, tag: str) -> None:
+    """pydantic's own message is "Input tag '<what was sent>' found using 'source' ..."."""
+    r = seeded.put(GITHUB, json=changed(example("snapshot-github"), ("source",), tag))
+    assert r.status_code == 422
+    assert MARK not in r.text
+    assert r.json() == {
+        "detail": [
+            {
+                "type": "union_tag_invalid",
+                "loc": ["body"],
+                "msg": FIXED_MESSAGES["union_tag_invalid"],
+            }
+        ],
+        "error_count": 1,
+    }
+
+
+def test_a_422_does_not_echo_a_body_that_is_not_json(seeded: TestClient) -> None:
     broken = seeded.put(
         GITHUB, content=b"{" + MARK.encode() * 500, headers={"Content-Type": "application/json"}
     )
     assert (broken.status_code, MARK in broken.text) == (422, False)
+    assert broken.json()["detail"][0]["msg"] == FIXED_MESSAGES["json_invalid"]
+
+
+def test_a_422_names_a_field_outside_the_contract_by_where_it_is_not_by_its_name(
+    seeded: TestClient,
+) -> None:
+    body = changed(example("snapshot-github"), ("data", "issues", 0, MARK), 1)
+    r = seeded.put(GITHUB, json=body)
+    assert r.json() == {
+        "detail": [
+            {
+                "type": "extra_forbidden",
+                "loc": ["body", "github", "data", "issues", 0, UNKNOWN_STEP],
+                "msg": "Extra inputs are not permitted",
+            }
+        ],
+        "error_count": 1,
+    }
+
+
+def places(node: object, path: tuple[str | int, ...] = ()) -> Iterator[tuple[str | int, ...]]:
+    """The path of every value in a document, containers included."""
+    if path:
+        yield path
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from places(value, (*path, key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node[:1]):  # one item of a list stands for the rest
+            yield from places(value, (*path, index))
+
+
+@pytest.mark.parametrize("name", ["github", "sessions"])
+def test_a_marker_sent_anywhere_in_a_snapshot_is_in_no_422(client: TestClient, name: str) -> None:
+    """As each value in turn, as a field's name beside it, and as the only key of an object."""
+    document = example(f"snapshot-{name}")
+    url = f"{SNAPSHOTS}/{name}"
+    refusals = 0
+    for path in places(document):
+        bodies = [
+            changed(document, path, MARK),
+            changed(document, path, {MARK: MARK}),
+            changed(document, path, [MARK]),
+            changed(document, (*path[:-1], MARK), MARK) if isinstance(path[-1], str) else None,
+        ]
+        for body in bodies:
+            if body is None:
+                continue
+            r = client.put(url, json=body)
+            assert MARK not in r.text, path
+            refusals += r.status_code == 422
+    assert refusals > 100  # most of them are refused: a title or a label is free text, and stored
 
 
 def test_a_path_that_fails_validation_is_not_echoed_either(seeded: TestClient) -> None:
@@ -492,3 +558,116 @@ def test_a_parent_outside_the_snapshot_ends_a_chain(roomy: TestClient) -> None:
 def test_many_shallow_chains_are_stored(roomy: TestClient) -> None:
     """Width is not depth: every issue but the first is a child of the first."""
     assert roomy.put(GITHUB, json=issue_chain(300, flat=True)).status_code == 200
+
+
+# --- a PR's head_repo must be sent; only what the store already holds may lack it
+
+
+def without_head_repo() -> Json:
+    """The GitHub example with the key left out of its first PR."""
+    pull = {k: v for k, v in first_of("snapshot-github", "pulls").items() if k != "head_repo"}
+    return changed(example("snapshot-github"), ("data", "pulls", 0), pull)
+
+
+def test_a_pull_without_a_head_repo_key_is_a_422_and_stores_nothing(
+    seeded: TestClient, directory: Path
+) -> None:
+    """A collector that leaves it out has stopped asking GitHub for it: every PR would lose its
+    sessions without a word, so it is told."""
+    assert rejected(seeded, directory, GITHUB, without_head_repo()) == 422
+    r = seeded.put(GITHUB, json=without_head_repo())
+    assert r.json() == {"detail": "a pull has no head_repo: send it, null when GitHub names none"}
+
+
+def test_a_pull_whose_head_repo_is_null_is_stored(client: TestClient, directory: Path) -> None:
+    """Null is an answer (the fork was deleted); a missing key is not."""
+    body = changed(example("snapshot-github"), ("data", "pulls", 0, "head_repo"), None)
+    assert client.put(GITHUB, json=body).status_code == 200
+    assert json.loads((directory / "github.json").read_text())["snapshot"] == body
+
+
+def test_a_stored_snapshot_from_before_head_repo_is_still_listed_and_read(
+    client: TestClient, directory: Path
+) -> None:
+    """What ingest now refuses, the store still reads: the file was written before the field."""
+    directory.mkdir(parents=True)
+    old = {"received_at": RECEIVED, "snapshot": without_head_repo()}
+    (directory / "github.json").write_text(json.dumps(old))
+    github = client.get(SNAPSHOTS).json()["sources"][0]
+    assert (github["state"], github["counts"]["pulls"]) == ("reported", 3)
+
+
+# --- what a sessions tool prints is held to a shape, at ingest too
+
+
+SESSION = ("data", "sessions", 0)
+A_PATH = "/home/tester/work/rocket"
+A_LINE = "please rewrite the guidance loop and tell nobody " * 6
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        *(
+            (path, value)
+            for path in [
+                (*SESSION, "account"),
+                ("data", "accounts", 0, "name"),
+                (*SESSION, "session_id"),
+                (*SESSION, "parent_session_id"),
+                (*SESSION, "name"),
+                (*SESSION, "branch"),
+            ]
+            for value in [A_PATH, A_LINE, "~/rocket", "C:\\rocket", "a\nb", ""]
+        ),
+        ((*SESSION, "account"), "an account with spaces"),
+        ((*SESSION, "account"), "x" * 65),
+        ((*SESSION, "account"), ".hidden"),
+        ((*SESSION, "session_id"), "a session id"),
+        ((*SESSION, "session_id"), "x" * 65),
+        ((*SESSION, "parent_session_id"), "x" * 65),
+        ((*SESSION, "name"), "x" * 81),
+        ((*SESSION, "name"), "feat/x"),
+        ((*SESSION, "branch"), "x" * 256),
+        ((*SESSION, "branch"), "a branch"),
+        ((*SESSION, "branch"), "/feat/x"),
+    ],
+)
+def test_a_path_or_a_line_of_text_in_a_sessions_field_is_a_422(
+    client: TestClient, path: tuple[str | int, ...], value: str
+) -> None:
+    body = changed(example("snapshot-sessions"), path, value)
+    r = client.put(SESSIONS, json=body)
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "sessions", *path]
+    assert value == "" or value not in r.text
+    assert states(client)["sessions"] == "absent"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ((*SESSION, "account"), "work.2"),
+        ((*SESSION, "account"), "A_b-c"),
+        ((*SESSION, "account"), "x" * 64),
+        (("data", "accounts", 0, "name"), "default"),
+        ((*SESSION, "session_id"), "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),
+        ((*SESSION, "session_id"), "x" * 64),
+        ((*SESSION, "parent_session_id"), "0f1e2d3c-4b5a-4968-8777-0a1b2c3d4e5f"),
+        ((*SESSION, "name"), "guidance-lead.2"),
+        ((*SESSION, "name"), "fix the fuel gauge"),
+        ((*SESSION, "name"), "x" * 80),
+        ((*SESSION, "branch"), "main"),
+        ((*SESSION, "branch"), "feat/guidance-loop"),
+        ((*SESSION, "branch"), "release/v1.2.3"),
+        ((*SESSION, "branch"), "bot/npm_and_yarn/left-pad-1.3.0"),
+        ((*SESSION, "branch"), "30-fix-the-thing"),
+        ((*SESSION, "branch"), "user/@scope/pkg+build#7"),
+        ((*SESSION, "branch"), "x" * 255),
+    ],
+)
+def test_what_an_ordinary_session_has_is_stored(
+    client: TestClient, path: tuple[str | int, ...], value: str
+) -> None:
+    body = changed(example("snapshot-sessions"), path, value)
+    assert client.put(SESSIONS, json=body).status_code == 200

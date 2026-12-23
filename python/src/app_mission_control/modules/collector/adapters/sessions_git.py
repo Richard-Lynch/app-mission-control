@@ -3,16 +3,22 @@
 Two read-only git commands per directory, through the command runner. Every way this can fail (the
 directory is gone, is not a checkout, has no GitHub remote, git is missing or hangs) answers with
 nulls, never an error: most ended sessions' directories no longer exist. The path goes to git and
-nowhere else.
+nowhere else. What git prints as the branch is sent only when it is one by the contract (design
+section 4.2): anything else, a path or a line of text, is no branch.
 """
 
 import re
 from pathlib import Path
 from typing import NamedTuple
 
+from pydantic import TypeAdapter, ValidationError
+
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     CommandRunner,
+)
+from app_mission_control.modules.snapshots.ports.models import (
+    BranchName,
 )
 
 GIT_TIMEOUT_S = 10.0
@@ -34,6 +40,9 @@ _GITHUB_REMOTE = re.compile(
 )
 
 
+_BRANCH: TypeAdapter[str] = TypeAdapter(BranchName)
+
+
 class Checkout(NamedTuple):
     """What a working directory is a checkout of; both None when it is not one."""
 
@@ -48,6 +57,16 @@ def github_repo(remote_url: str) -> str | None:
     """``owner/name`` from a GitHub remote URL, or None when it is not one."""
     match = _GITHUB_REMOTE.match(remote_url.strip())
     return f"{match['owner']}/{match['name']}" if match else None
+
+
+def branch_name(printed: str | None) -> str | None:
+    """What git printed as the branch when the contract takes it as one, else None."""
+    if not printed:
+        return None
+    try:
+        return _BRANCH.validate_python(printed)
+    except ValidationError:
+        return None
 
 
 def directory_name(directory: str | None) -> str:
@@ -85,7 +104,7 @@ class GitInspector:
         if repo is None:
             return NO_CHECKOUT
         branch = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
-        return Checkout(repo=repo, branch=branch or None)
+        return Checkout(repo=repo, branch=branch_name(branch))
 
     async def _git(self, directory: str, *args: str) -> str | None:
         """One git command's output, stripped; None when it failed in any way."""

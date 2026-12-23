@@ -9,8 +9,11 @@ nothing is sent and the source fails (the app keeps its last snapshot, which goe
 answers but part could not be read, the snapshot is partial with the reason in ``errors``. A
 reason is built from fixed words only: never the tool's messages or the names it gives its
 sources, which may hold host paths (the detail is logged on the host instead), and an account is
-sent only when it is a plain short name: a row that names any other is unreadable. A session whose
-state the tool does not know is set aside without making the snapshot partial (design D16).
+sent only when it is a plain short name: a row that names any other is unreadable, and so is one
+whose session id or crew parent is not a plain short name. A name that is not a short line
+without a path separator is not sent: its session is, unnamed, and the count is logged on the
+host (design D17). A session whose state the tool does not know is set aside without making the
+snapshot partial (design D16).
 """
 
 from datetime import datetime, timedelta
@@ -133,6 +136,9 @@ class SessionsSource:
                 )
                 problems.add(_account(row), "a session the contract does not allow was left out")
         sessions.sort(key=lambda session: (session.started_at, session.session_id))
+        unnamed = sum(1 for row in sendable if row.shown_name != row.sent_name)
+        if unnamed:
+            structlog.get_logger(__name__).info("session_names_not_sent", count=unnamed)
         return _collection(accounts, sessions, problems)
 
     async def _listing(self, command: str) -> tuple[CcsListing, int]:
@@ -244,12 +250,12 @@ async def _record(
 ) -> SessionRecord:
     """The contract's session, from the allowlisted row, git and the host's attach rules."""
     checkout = await git.inspect(row.cwd)
-    name, account = row.shown_name, _account(row)
+    account = _account(row)
     live = row.contract_state in LIVE_STATES
     return SessionRecord.model_validate(
         {
             "session_id": row.session_id,
-            "name": name,
+            "name": row.sent_name,
             "account": account,
             "kind": row.kind,
             "state": row.contract_state,
@@ -259,8 +265,9 @@ async def _record(
             "branch": checkout.branch,
             "worktree": row.worktree,
             "parent_session_id": row.parent,
+            # The rules are the host's and see the name the tool gives, sent or not (D6).
             "attached_to": settings.attached_to(
-                name=name, repo=checkout.repo, account=account, branch=checkout.branch
+                name=row.shown_name, repo=checkout.repo, account=account, branch=checkout.branch
             ),
             "remote_control": row.remote_control,
             "pending_approvals": None if pending is None else pending.get(row.session_id, 0),
