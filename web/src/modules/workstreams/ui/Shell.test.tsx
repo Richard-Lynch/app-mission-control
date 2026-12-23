@@ -182,9 +182,9 @@ describe('the frame', () => {
           (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
         ),
       ).toEqual(filters.map((name) => ['SELECT', name]));
-      // Every button pressed, every in-app link clicked and every filter set to each of its
-      // options: nothing was sent, and
-      // nothing was asked of the API but its reads.
+      // Every button pressed twice, the in-app links clicked before any press and after each
+      // one (so in whichever state has them on the page), and every filter set to each of its
+      // options: nothing was sent, and nothing was asked of the API but its reads.
       const pressed = await watch.pressEverything();
       expect(pressed.buttons + pressed.filters).toBe(controls);
       // The navigation at least, and whatever the view links to inside the app.

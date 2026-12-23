@@ -139,6 +139,72 @@ test('a link that only a press brings onto the page is clicked too', async () =>
   expect(watch.expectOnlyReads).toThrow();
 });
 
+/** A fold around a link that sends something when it is clicked. */
+function FoldAroundAPostingLink({ startsOpen, name }: { startsOpen: boolean; name: string }) {
+  const [open, setOpen] = useState(startsOpen);
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        {name}
+      </button>
+      {open && (
+        <a
+          href="#/sessions"
+          onClick={() => {
+            navigator.sendBeacon('/api/workstreams/sessions', name);
+          }}
+        >
+          A session
+        </a>
+      )}
+    </>
+  );
+}
+
+test('a link inside a fold that starts open is clicked before a press shuts the fold', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<FoldAroundAPostingLink startsOpen name="Idle sessions" />);
+  // Shut by the first press and open again after the second, where the link is a new element:
+  // it is clicked in both.
+  expect(await watch.pressEverything()).toEqual({ buttons: 1, filters: 0, links: 2 });
+  expect(screen.getByRole('button', { name: 'Idle sessions' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a link is clicked in a state that only lasts between two presses', async () => {
+  function Outer() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          Outer
+        </button>
+        {open && <FoldAroundAPostingLink startsOpen name="Inner" />}
+      </>
+    );
+  }
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<Outer />);
+  // The inner fold starts open inside a shut one: its link is on the page only after the outer
+  // button's first press and before the inner button's.
+  expect(await watch.pressEverything()).toMatchObject({ buttons: 2, links: 1 });
+  expect(watch.expectOnlyReads).toThrow();
+});
+
 test('a button that posts with fetch fails it', async () => {
   const watch = watchWrites(fakeWorkstreamsApi());
   render(
