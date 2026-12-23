@@ -112,6 +112,10 @@ def test_an_unknown_source_is_a_usage_error(service: CollectorService) -> None:
     assert "--source" in result.output
 
 
+SECRET = "example-token-0123456789abcdef"  # ruff: ignore[hardcoded-password-string] invented
+"""What an exception out of a cycle may carry, in its message or a frame's locals."""
+
+
 class WatchStoppedError(Exception):
     """Ends a watch from a test's sleep, as an interrupt ends a real one."""
 
@@ -149,7 +153,8 @@ class Watched:
             await asyncio.Event().wait()
         outcome = self.outcomes[source].pop(0)
         if outcome == "raises":
-            msg = f"the {source} source broke"
+            token = SECRET  # a local variable of the frame that raises, and in its message
+            msg = f"the {source} source broke: {token}"
             raise RuntimeError(msg)
         if outcome == "no config":
             msg = "collector config not found: x.toml"
@@ -226,8 +231,18 @@ def test_a_source_that_raises_is_logged_and_tries_again_after_its_interval() -> 
     assert [line["outcome"] for line in lines if line["source"] == "sessions"] == ["sent"]
     assert sorted(watched.slept) == [60, 60, 60, 900]  # its interval, after a raise as after a send
     assert result.stderr.count("watch_cycle_raised") == 2
-    assert "RuntimeError: the sessions source broke" in result.stderr  # with its traceback
+    assert "error=RuntimeError" in result.stderr
+    assert "where='test_cli.py:" in result.stderr  # the file's name and line, in `run`
     assert "retry_in_s=60" in result.stderr
+
+
+def test_what_a_raised_exception_carries_is_not_logged() -> None:
+    """Its message and its frames' locals can hold a tool's output or the config's names."""
+    watched = Watched({"sessions": ["raises", "raises"]}, stuck=("github",), cycles=2)
+    result = watch_result(watched)
+    assert result.stderr.count("watch_cycle_raised") == 2
+    for leaked in (SECRET, "source broke", "Traceback", str(Path(__file__).parent)):
+        assert leaked not in result.output  # neither stream
 
 
 def test_a_source_that_raises_leaves_the_other_sources_clock_alone() -> None:

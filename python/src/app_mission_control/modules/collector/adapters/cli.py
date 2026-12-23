@@ -123,20 +123,38 @@ async def _watch_source(
     Nothing a cycle raises ends the clock, or the other source's: the task group that holds them
     would cancel every clock for one error. It is logged, and the source tries again after its
     interval. An interrupt is no ``Exception`` and still ends the watch.
+
+    The log names the exception's type and where it was raised, and nothing else: its message
+    and a traceback's local variables can hold what a tool printed or the config file names.
     """
     while True:
         try:
             report = await use_cases.run(config, [source])
         except ConfigError as error:  # the file broke under the watch: say so and keep going
             typer.echo(str(error), err=True)
-        except Exception:  # ruff: ignore[catch-exception-or-base-exception] whatever it is, the watch goes on: logged, retried
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] whatever it is, the watch goes on: logged, retried
             # A logger per call: a cached one would ignore later configuration (logs_to_stderr).
-            structlog.get_logger(__name__).exception(
-                "watch_cycle_raised", source=source, retry_in_s=interval_s
+            structlog.get_logger(__name__).error(
+                "watch_cycle_raised",
+                source=source,
+                error=type(error).__qualname__,
+                where=_where(error),
+                retry_in_s=interval_s,
             )
         else:
             typer.echo(report.model_dump_json())
         await sleep(interval_s)
+
+
+def _where(error: BaseException) -> str:
+    """Where ``error`` was raised, ``file.py:line in function``: the file's name, not its path."""
+    trace = error.__traceback__
+    if trace is None:
+        return "unknown"
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    code = trace.tb_frame.f_code
+    return f"{Path(code.co_filename).name}:{trace.tb_lineno} in {code.co_name}"
 
 
 def _usage(error: ConfigError) -> NoReturn:

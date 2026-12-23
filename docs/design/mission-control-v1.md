@@ -271,8 +271,8 @@ defaults. No write actions.
   on an interval of its own from its section of the config (`interval_s`): 900 s for GitHub, whose
   cycle spends rate-limit points the host's other tools share (D14) and takes minutes, and 60 s
   for sessions, which are local and cheap. The two run side by side, so a slow or failed collection
-  of one never delays the other, and an exception out of one is logged and retried after that
-  source's interval: nothing a round does ends the watch. The collector writes its JSON report to
+  of one never delays the other, and an exception out of one is logged (its type and where it was raised, never its message or a
+  traceback, which can hold a tool's output) and retried after that source's interval: nothing a round does ends the watch. The collector writes its JSON report to
   stdout and its logs to stderr. An app address already in the environment
   (`APP_MISSION_CONTROL_COLLECTOR_APP_URL`) is not replaced by the local run's. A source is stale (R1) after its own limit: 15 minutes, and 30 for
   GitHub (two of its intervals). Scheduling it permanently is a Mac configuration change and is
