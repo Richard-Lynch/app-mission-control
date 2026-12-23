@@ -146,9 +146,13 @@ export function SessionsView({
                   sources={['sessions']}
                 />
               ) : shown.length === 0 ? (
-                <p className="empty">
-                  No session matches these filters. <a href={sessionsHref()}>Show every session</a>
-                </p>
+                <Empty
+                  nothing="No session matches these filters."
+                  freshness={freshness}
+                  sources={['sessions']}
+                >
+                  <a href={sessionsHref()}>Show every session</a>
+                </Empty>
               ) : (
                 <ul className="tree" aria-label="Sessions by team">
                   {shown.map((root) => (

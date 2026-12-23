@@ -45,19 +45,32 @@ export function shownHealth(source: SourceFreshness | null, refreshed: boolean):
 }
 
 /**
+ * How old an answer may be, in seconds, and still count: two poll intervals (design W5). While
+ * the tab is shown, a request goes out every interval and is settled within the adapter's bound,
+ * which is below the interval, so the answer on screen is never this old unless the asking
+ * stopped: the tab was hidden, or the device slept. Then the rows are from before, and they are
+ * not called current until the next ask is answered: the one sent (or owed) at once when a hidden
+ * tab is shown, or the poll's next tick after a sleep, of which the browser tells the page nothing.
+ */
+export const ANSWER_BACKSTOP_S = (2 * POLL_MS) / 1000;
+
+/**
  * Whether what an answer said of `source` still counts, `elapsedS` seconds after it arrived. Not
- * once a refresh has failed. Otherwise the API says each source's stale limit (`stale_after_s`),
- * so the page works out when the snapshot it was told about passes that limit, and guesses
- * nothing: until then the source would be called current by the API itself; from then, with no
- * newer answer, the page cannot know whether a newer snapshot came, and says "not refreshed". A
- * source that was already stale, or has never reported, has no later moment to pass.
+ * once a refresh has failed, and not once the answer is older than `ANSWER_BACKSTOP_S`: the
+ * source may well still be current, but the rows under its name are old. Otherwise the API says
+ * each source's stale limit (`stale_after_s`), so the page works out when the snapshot it was told
+ * about passes that limit: until then the source would be called current by the API itself; from
+ * then, with no newer answer, the page cannot know whether a newer snapshot came, and says "not
+ * refreshed". A source that was already stale, or has never reported, has no limit left to pass:
+ * only a failed refresh and the backstop end it, and it is still shown as what it was
+ * (`shownHealth`).
  */
 export function sourceRefreshed(
   source: SourceFreshness | null,
   elapsedS: number,
   refreshFailed: boolean,
 ): boolean {
-  if (refreshFailed) {
+  if (refreshFailed || elapsedS > ANSWER_BACKSTOP_S) {
     return false;
   }
   return source === null || source.stale || source.age_s + elapsedS <= source.stale_after_s;
@@ -65,7 +78,8 @@ export function sourceRefreshed(
 
 /**
  * Whether an answer that arrived `elapsedS` seconds ago still counts as a whole: no refresh has
- * failed since, and no source it called current or partial has passed its own stale limit.
+ * failed since, it is no older than `ANSWER_BACKSTOP_S`, and no source it called current or
+ * partial has passed its own stale limit.
  */
 export function isRefreshed(
   freshness: Freshness,

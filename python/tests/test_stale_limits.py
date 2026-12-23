@@ -27,13 +27,19 @@ def test_the_github_limit_is_twice_the_collectors_github_interval() -> None:
 
 
 def test_the_worked_example_holds_for_the_defaults() -> None:
-    """Section 7: healthy snapshots are 19.5 minutes apart; one miss makes that 39, past 30."""
+    """Section 7: healthy snapshots are 19.5 minutes apart; one miss makes that 34.5 to 39."""
     limit_s = WorkstreamsSettings().github_stale_after_s
-    between_s = GithubConfig().interval_s + CYCLE_S  # stamped at a cycle's end, then the wait
+    interval_s = GithubConfig().interval_s
+    between_s = interval_s + CYCLE_S  # stamped at a cycle's end, then the wait
     assert between_s == 1170
     assert between_s <= limit_s  # a healthy source is never flagged
-    assert 2 * between_s == 2340  # 39 minutes
-    assert 2 * between_s > limit_s  # one missed cycle is not tolerated: the source goes stale
+    # One missed cycle is not tolerated: the source goes stale, however the cycle was missed.
+    # The wait for the next cycle starts where the missed one ended.
+    skipped_s = 2 * interval_s + CYCLE_S  # skipped at the rate-limit floor: it returns at once
+    failed_s = 2 * between_s  # failed at its very end
+    assert (skipped_s, failed_s) == (2070, 2340)  # 34.5 and 39 minutes
+    assert limit_s < skipped_s < failed_s
+    assert (skipped_s - limit_s, failed_s - limit_s) == (270, 540)  # stale for 4.5 to 9 minutes
 
 
 def test_the_common_limit_is_fifteen_of_the_collectors_sessions_intervals() -> None:
