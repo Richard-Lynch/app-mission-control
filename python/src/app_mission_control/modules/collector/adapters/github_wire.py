@@ -197,7 +197,10 @@ class PullNode(ItemNode):
     is_draft: bool
     url: str
     head_ref_name: str
-    head_repository: RepoName | None = None
+    head_repository: RepoName | None
+    """Null when GitHub names none (a deleted fork). No default: an answer without the key is a
+    query that stopped asking for it, and is refused, where a default would send every PR's
+    ``head_repo`` as null and no session would attach by its branch any more."""
     base_ref_name: str
     author: Login | None = None
     created_at: AwareDatetime
