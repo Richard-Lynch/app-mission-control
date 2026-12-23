@@ -82,7 +82,9 @@ export function Ago({ at, time }: { at: string; time: number }) {
 /**
  * Done out of total, as a bar and in words. `missing` is a workstream's gap (design G10): what
  * GitHub counts and the snapshot does not hold is said beside the count, so 0/0 never stands alone
- * for a tree that is only not collected.
+ * for a tree that is only not collected. The bar is measured against the held and the missing
+ * together: a child that is not collected is not known to be done, so the bar is never full while
+ * there is a gap.
  */
 export function Progress({
   done,
@@ -99,7 +101,7 @@ export function Progress({
     <div className="progress">
       <progress
         value={done}
-        max={Math.max(total, 1)}
+        max={Math.max(total + missing, 1)}
         aria-label={progressText(done, total, noun, missing)}
       />
       <span aria-hidden="true">

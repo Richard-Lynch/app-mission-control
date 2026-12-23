@@ -4,6 +4,7 @@ import pullsExample from '../../../../../contract/examples/read-pulls.json';
 import sessionsExample from '../../../../../contract/examples/read-sessions.json';
 import workstreamExample from '../../../../../contract/examples/read-workstream.json';
 import {
+  ANSWER_BACKSTOP_S,
   POLL_MS,
   SESSION_FILTERS,
   answeredAt,
@@ -60,16 +61,33 @@ describe('health', () => {
 
   test("a source counts as refreshed until its snapshot passes the source's own stale limit", () => {
     expect(POLL_MS).toBe(30_000);
-    // 60 s old when answered, against a limit of 900 s: 840 s later it is at the limit.
-    expect(sourceRefreshed(current, 0, false)).toBe(true);
-    expect(sourceRefreshed(current, 840, false)).toBe(true);
-    expect(sourceRefreshed(current, 841, false)).toBe(false);
+    // 880 s old when answered, against a limit of 900 s: 20 s later it is at the limit.
+    const old = { ...current, age_s: 880 };
+    expect(sourceRefreshed(old, 0, false)).toBe(true);
+    expect(sourceRefreshed(old, 20, false)).toBe(true);
+    expect(sourceRefreshed(old, 21, false)).toBe(false);
     // The limit is the source's, as the API says it: no number of the page's own.
-    const slow = { ...current, stale_after_s: 1800 };
-    expect(sourceRefreshed(slow, 841, false)).toBe(true);
-    expect(sourceRefreshed(slow, 1740, false)).toBe(true);
-    expect(sourceRefreshed(slow, 1741, false)).toBe(false);
-    expect(sourceRefreshed(partial, 841, false)).toBe(false);
+    const slow = { ...old, stale_after_s: 1800 };
+    expect(sourceRefreshed(slow, 21, false)).toBe(true);
+    expect(sourceRefreshed({ ...slow, age_s: 1780 }, 20, false)).toBe(true);
+    expect(sourceRefreshed({ ...slow, age_s: 1780 }, 21, false)).toBe(false);
+    expect(sourceRefreshed({ ...partial, age_s: 880 }, 21, false)).toBe(false);
+  });
+
+  test('an answer older than two poll intervals counts for no source, however far from its limit', () => {
+    expect(ANSWER_BACKSTOP_S).toBe((2 * POLL_MS) / 1000);
+    // 60 s old against 900 s: the source's own limit is 14 minutes away.
+    expect(sourceRefreshed(current, ANSWER_BACKSTOP_S, false)).toBe(true);
+    expect(sourceRefreshed(current, ANSWER_BACKSTOP_S + 1, false)).toBe(false);
+    expect(sourceRefreshed(partial, ANSWER_BACKSTOP_S + 1, false)).toBe(false);
+    expect(isRefreshed({ github: current, sessions: current }, ANSWER_BACKSTOP_S, false)).toBe(
+      true,
+    );
+    expect(isRefreshed({ github: current, sessions: current }, ANSWER_BACKSTOP_S + 1, false)).toBe(
+      false,
+    );
+    // What is shown for it is "not refreshed", never the "current" of a long time ago.
+    expect(shownHealth(current, sourceRefreshed(current, 1200, false))).toBe('unrefreshed');
   });
 
   test('a failed refresh ends it at once, whatever the limit', () => {
@@ -78,19 +96,27 @@ describe('health', () => {
     expect(isRefreshed({ github: current, sessions: current }, 0, true)).toBe(false);
   });
 
-  test('a source that was stale already, or never reported, has no later moment to pass', () => {
-    expect(sourceRefreshed(stale, 100_000, false)).toBe(true);
-    expect(sourceRefreshed(null, 100_000, false)).toBe(true);
-    expect(isRefreshed({ github: stale, sessions: null }, 100_000, false)).toBe(true);
+  test('a source that was stale already, or never reported, has no limit left to pass', () => {
+    expect(sourceRefreshed(stale, ANSWER_BACKSTOP_S, false)).toBe(true);
+    expect(sourceRefreshed(null, ANSWER_BACKSTOP_S, false)).toBe(true);
+    expect(isRefreshed({ github: stale, sessions: null }, ANSWER_BACKSTOP_S, false)).toBe(true);
+    // An old answer is an old answer for them too: the rows under it are from before. They are
+    // still shown as what they were, which is already the worse news.
+    expect(isRefreshed({ github: stale, sessions: null }, 100_000, false)).toBe(false);
+    expect(shownHealth(stale, sourceRefreshed(stale, 100_000, false))).toBe('stale');
+    expect(shownHealth(null, sourceRefreshed(null, 100_000, false))).toBe('never');
   });
 
   test('the answer as a whole is refreshed while every source is: the first limit passed ends it', () => {
-    const freshness = { github: { ...current, stale_after_s: 1800 }, sessions: current };
+    const freshness = {
+      github: { ...current, age_s: 880, stale_after_s: 1800 },
+      sessions: { ...current, age_s: 880 },
+    };
     expect(isRefreshed(freshness, 0, false)).toBe(true);
-    expect(isRefreshed(freshness, 840, false)).toBe(true);
-    expect(isRefreshed(freshness, 841, false)).toBe(false);
-    expect(isRefreshed({ ...freshness, sessions: null }, 841, false)).toBe(true);
-    expect(isRefreshed({ ...freshness, sessions: null }, 1741, false)).toBe(false);
+    expect(isRefreshed(freshness, 20, false)).toBe(true);
+    expect(isRefreshed(freshness, 21, false)).toBe(false);
+    expect(isRefreshed({ ...freshness, sessions: null }, 21, false)).toBe(true);
+    expect(isRefreshed({ ...freshness, sessions: null }, 61, false)).toBe(false);
   });
 
   test("a workstream's 404 is 'not a workstream' only over current GitHub data", () => {

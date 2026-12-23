@@ -42,8 +42,8 @@ const SEVERITIES: Record<Severity, { title: string; shape: Shape }> = {
 };
 
 /**
- * A watch-level group with at most this many items starts open: folding two rows away saves no
- * room and costs a press. A longer one starts folded, behind its count.
+ * A watch-level group that first appears with at most this many items starts open: folding two
+ * rows away saves no room and costs a press. A longer one starts folded, behind its count.
  */
 export const OPEN_UP_TO = 5;
 
@@ -112,9 +112,10 @@ function Group({
   items: readonly AttentionItem[];
   inWorkstream: boolean;
 }) {
-  // Null until the reader has pressed: then their choice holds, whatever the next poll counts.
-  const [pressed, setPressed] = useState<boolean | null>(null);
-  const open = pressed ?? items.length <= OPEN_UP_TO;
+  // Decided once, by the group's size when it first appears (under each scope: see its key).
+  // After that only a press changes it, whatever the next poll counts: a group being read never
+  // folds itself, and none springs open.
+  const [open, setOpen] = useState(() => items.length <= OPEN_UP_TO);
   const id = useId();
   return (
     <li className="group">
@@ -125,7 +126,7 @@ function Group({
           aria-expanded={open}
           aria-controls={open ? id : undefined}
           onClick={() => {
-            setPressed(!open);
+            setOpen(!open);
           }}
         >
           {RULES[rule]} <span className="count">{items.length}</span>
@@ -168,7 +169,14 @@ function Choices({
   );
 }
 
-/** What the list is scoped to, in words, and the owners and repos to scope it to, on demand. */
+function needsReader(items: readonly AttentionItem[]): number {
+  return items.filter((item) => item.severity === 'act').length;
+}
+
+/**
+ * What the list is scoped to, in words, with how many items that need the reader the scope leaves
+ * out, and the owners and repos to scope it to, on demand.
+ */
 function ScopeBar({
   items,
   shown,
@@ -187,6 +195,8 @@ function ScopeBar({
     return null;
   }
   const unplaced = shown.filter((item) => attentionRepo(item) === null).length;
+  // What needs the reader and is not shown: a scope narrows the list, never what is known of it.
+  const outside = needsReader(items) - needsReader(shown);
   return (
     <div className="scope">
       <p className="tally" role="status">
@@ -194,6 +204,17 @@ function ScopeBar({
           <>
             Showing {shown.length} of {plural(items.length, 'item')}, scoped to{' '}
             {[...scope.owners, ...scope.repos].join(', ')}.
+            {outside > 0 && (
+              <>
+                {' '}
+                <strong className="outside">
+                  <Mark shape={SEVERITIES.act.shape} />
+                  {outside === 1
+                    ? '1 that needs you is outside this scope.'
+                    : `${String(outside)} that need you are outside this scope.`}
+                </strong>
+              </>
+            )}
             {unplaced > 0 &&
               ` ${plural(unplaced, 'item names', 'items name')} no repo, so no scope hides ${unplaced === 1 ? 'it' : 'them'}.`}{' '}
             <a href={OVERVIEW_HREF}>Show everything</a>
@@ -245,6 +266,7 @@ export function Attention({
   const shown = scope === undefined ? items : items.filter((item) => inScope(item, scope));
   const act = shown.filter((item) => item.severity === 'act');
   const watch = groupByRule(shown.filter((item) => item.severity === 'watch'));
+  const scopeKey = scope === undefined ? '' : [...scope.owners, '', ...scope.repos].join(' ');
   return (
     <Section title="Attention" count={shown.length}>
       {scope !== undefined && <ScopeBar items={items} shown={shown} scope={scope} />}
@@ -278,7 +300,9 @@ export function Attention({
           <ul className="groups" aria-label={SEVERITIES.watch.title}>
             {watch.map((group) => (
               <Group
-                key={group.rule}
+                // By the scope too: under another scope it is another list, so its groups
+                // start by their size again and none is left open with what was not asked for.
+                key={`${group.rule} ${scopeKey}`}
                 rule={group.rule}
                 items={group.items}
                 inWorkstream={inWorkstream}

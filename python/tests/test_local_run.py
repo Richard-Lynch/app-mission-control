@@ -186,7 +186,13 @@ def e2e() -> ModuleType:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # its dataclass looks its own module up
-    spec.loader.exec_module(module)
+    # Run as a script, it finds the module beside it (browser.py) in its own directory.
+    beside = str(ROOT / "local")
+    sys.path.insert(0, beside)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(beside)
     return module
 
 

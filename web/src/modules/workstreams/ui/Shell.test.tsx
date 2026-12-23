@@ -1,14 +1,16 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
+import { watchWrites } from '../test/readOnly.ts';
 import { Shell } from './Shell.tsx';
 
 /** Open the app at `hash`, as a reload or a bookmark of that URL does. */
-async function open(hash: string) {
+async function open(hash: string, api: WorkstreamsApi = fakeWorkstreamsApi()) {
   window.location.hash = hash;
-  const view = render(<Shell api={fakeWorkstreamsApi()} />);
+  const view = render(<Shell api={api} />);
   await screen.findByRole('heading', { level: 1 });
   return view;
 }
@@ -157,20 +159,65 @@ describe('the frame', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Showing 1 of 4 sessions');
   });
 
-  test.each(['#/', '#/workstreams/acme/rocket/1', '#/sessions', '#/milestones', '#/pulls'])(
+  test.each([
+    ['#/', 5, [], 'Overview'],
+    // A scope is chosen by following a link, which the check never does: it is opened here.
+    ['#/?repo=initech/depot', 2, [], 'Show everything'],
+    ['#/workstreams/acme/rocket/1', 2, [], 'Overview'],
+    // The link that only filters matching nothing bring onto the page.
+    ['#/sessions', 2, ['State', 'Account'], 'Show every session'],
+    ['#/milestones', 0, [], 'Overview'],
+    ['#/pulls', 0, [], 'Overview'],
+  ])(
     '%s has no control that changes anything: links and filters only',
-    async (hash) => {
-      await open(hash);
+    async (hash, controls, filters, reached) => {
+      const watch = watchWrites(fakeWorkstreamsApi());
+      const clicked = new Set<string | null>();
+      const noted = (event: Event) => {
+        if (event.target instanceof HTMLAnchorElement) {
+          clicked.add(event.target.textContent);
+        }
+      };
+      document.addEventListener('click', noted);
+      await open(hash, watch.api);
       await screen.findByRole('region', { name: 'Data freshness' });
       // The only buttons show or hide part of a list (the attention list's folds).
       for (const button of screen.queryAllByRole('button')) {
         expect(button).toHaveAttribute('type', 'button');
         expect(button).toHaveAttribute('aria-expanded');
       }
-      expect(document.querySelector('form, input, textarea, [contenteditable]')).toBeNull();
+      // The only form controls are the session filters, which write the URL and nothing else.
+      expect(
+        [...document.querySelectorAll('form, input, select, textarea, [contenteditable]')].map(
+          (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
+        ),
+      ).toEqual(filters.map((name) => ['SELECT', name]));
+      // Every button pressed twice and every combination of the filters' options chosen, and
+      // after each of those interactions every link then on the page clicked, in-app or out: nothing
+      // was sent, and nothing was asked of the API but its reads.
+      const pressed = await watch.pressEverything();
+      document.removeEventListener('click', noted);
+      expect(clicked).toContain(reached);
+      expect(pressed.buttons + pressed.filters).toBe(controls);
+      // The navigation at least, and whatever the view links to inside the app.
+      expect(pressed.links).toBeGreaterThanOrEqual(5);
+      watch.expectOnlyReads();
       // Every link out goes to GitHub, and nowhere else.
       const out = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];
       expect(out.every((link) => link.href.startsWith('https://github.com/'))).toBe(true);
     },
   );
+
+  test('the page for an address that names no view sends nothing either', async () => {
+    const watch = watchWrites(fakeWorkstreamsApi());
+    await open('#/nowhere', watch.api);
+    const home = screen.getByRole('link', { name: 'Go to the overview' });
+    const clicked = vi.fn();
+    home.addEventListener('click', clicked);
+    expect(document.querySelector('button, form, input, select, textarea')).toBeNull();
+    // The name, the four views and the way home.
+    expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 6 });
+    expect(clicked).toHaveBeenCalledTimes(1);
+    watch.expectOnlyReads();
+  });
 });

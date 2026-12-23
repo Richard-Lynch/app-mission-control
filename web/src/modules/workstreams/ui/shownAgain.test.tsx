@@ -1,8 +1,13 @@
 // What happens when the tab is shown again: the ask that was skipped because a request was still
-// out is sent when that request settles, and the ages on screen are counted again at once.
-import { act, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+// out is sent when that request settles, the ages on screen are counted again at once, and until
+// the re-ask is answered an answer from before the tab was hidden is not called current.
+import { act, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import type { Overview, SourceFreshness } from '../domain/schemas.ts';
+import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { examples, fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
+import { OverviewView } from './OverviewView.tsx';
 import { POLL_MS, TICK_MS, useNow, usePolled } from './usePolled.ts';
 
 function Probe({ load }: { load: () => Promise<number> }) {
@@ -126,6 +131,105 @@ test('the view gone before the request settles: the owed ask is never sent', asy
   out[0]?.resolve(1);
   await pass(10 * POLL_MS);
   expect(load).toHaveBeenCalledTimes(1);
+});
+
+describe('shown again after a long time hidden (design W5)', () => {
+  // Far from its own stale limit: 60 s old against half an hour, so 20 minutes hidden do not
+  // pass it. Only the age of the answer on the page says its rows are old.
+  const source: SourceFreshness = {
+    collected_at: '2026-01-01T12:00:00Z',
+    age_s: 60,
+    stale: false,
+    stale_after_s: 1800,
+    complete: true,
+    errors: [],
+  };
+  const answer = {
+    ...examples.overview,
+    freshness: { github: source, sessions: source },
+    attention: [],
+  };
+  const HIDDEN_MS = 20 * 60_000;
+
+  function cells(): string[] {
+    return within(screen.getByRole('region', { name: 'Data freshness' }))
+      .getAllByRole('listitem')
+      .map((cell) => cell.textContent);
+  }
+
+  /** An overview whose requests are answered by hand, in order. */
+  function asked() {
+    const out: ((value: Overview) => void)[] = [];
+    const overview = vi.fn<WorkstreamsApi['overview']>(
+      () =>
+        new Promise<Overview>((resolve) => {
+          out.push(resolve);
+        }),
+    );
+    return { overview, out };
+  }
+
+  test('while the re-ask is out, old rows are not called current', async () => {
+    vi.setSystemTime(new Date('2026-01-01T12:01:00Z'));
+    const { overview, out } = asked();
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    out[0]?.(answer);
+    await pass(0);
+    expect(cells()).toEqual([
+      'GitHubCurrentCollected 1 min ago',
+      'SessionsCurrentCollected 1 min ago',
+    ]);
+    expect(screen.getByText('Nothing needs you right now.')).toBeInTheDocument();
+
+    // A hidden tab asks nothing and its timers stand still.
+    show('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_MS);
+    show('visible');
+    await pass(0);
+
+    // The re-ask is out, and what is on the page is 20 minutes old.
+    expect(overview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(cells()).toEqual([
+      'GitHubNot refreshedCollected 21 min ago',
+      'SessionsNot refreshedCollected 21 min ago',
+    ]);
+    expect(
+      screen.getByText(
+        'Nothing needs you right now. But this page is not refreshed, so this may not be all.',
+      ),
+    ).toBeInTheDocument();
+
+    // Its answer is the current state again.
+    out[1]?.(answer);
+    await pass(0);
+    expect(cells()).toEqual([
+      'GitHubCurrentCollected 1 min ago',
+      'SessionsCurrentCollected 1 min ago',
+    ]);
+    expect(screen.getByText('Nothing needs you right now.')).toBeInTheDocument();
+  });
+
+  test('while the re-ask is owed, behind a request sent before the tab was hidden: the same', async () => {
+    vi.setSystemTime(new Date('2026-01-01T12:01:00Z'));
+    const { overview, out } = asked();
+    render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
+    out[0]?.(answer);
+    await pass(POLL_MS);
+    expect(overview).toHaveBeenCalledTimes(2);
+
+    show('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_MS);
+    show('visible');
+    await pass(0);
+
+    // Nothing is sent beside the request still out; the page does not vouch for its rows.
+    expect(overview).toHaveBeenCalledTimes(2);
+    expect(cells()).toEqual([
+      'GitHubNot refreshedCollected 21 min ago',
+      'SessionsNot refreshedCollected 21 min ago',
+    ]);
+  });
 });
 
 test('ages are counted again at once when the tab is shown again', async () => {

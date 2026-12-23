@@ -4,11 +4,13 @@ It builds and starts local/compose.yaml as `make local-up` does, under a project
 its own, sends the invented example snapshots of contract/examples/, and checks what a person
 and the collector rely on: every read route answers, the web app is served from the same origin,
 the request guard (design D7) refuses a foreign Host or Origin, the port is published on loopback
-only, the container holds no credential, and the snapshots survive a restart.
+only, the container holds no credential, the snapshots survive a restart, and a browser lays the
+web app out on a 360 px screen with nothing reaching outside it (local/browser.py).
 
 It runs in the devcontainer, where the published port is the Docker host's and out of reach, so
 each request is made inside the app's container (`docker compose exec`), with the `Host` a
-browser on the host would send. Standard library only.
+browser on the host would send, and the browser runs in the app's network for the same reason
+(the `browser` service of local/compose.e2e.yaml). Standard library only.
 
 A run that is stopped leaves no container running, however it is stopped:
 - an interrupt or a termination signal removes what the run made, as its end does;
@@ -24,9 +26,13 @@ import re
 import signal
 import subprocess
 import sys
+import uuid
 import zlib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from browser import Browser, BrowserError, pull
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
@@ -79,6 +85,24 @@ READ_ROUTES = {
     "/api/workstreams/milestones": ("milestones",),
     "/api/workstreams/pulls": ("pulls",),
 }
+
+# The narrow screen every view must fit (design section 1), and where the browser's screenshots go.
+PHONE_PX = 360
+# Where the `browser` service's image (local/compose.e2e.yaml) is pulled from: named when a
+# pull fails.
+BROWSER_REGISTRY = "Docker Hub (docker.io)"
+SHOTS = ROOT / "logs" / "e2e"
+# Invented names with nowhere to break: no space, no hyphen. A row that does not wrap its name
+# pushes the page sideways with one of these in it.
+UNBROKEN = "Recalibratethetelemetrydownlinkantennaalignmentprocedure" * 3
+LONG_REPO = "acme/ground_support_equipment_inventory_and_maintenance_scheduling_service"
+LONG_ACCOUNT = "ground_support_equipment_inventory_and_maintenance_account"
+BACKLOG_ISSUES = 400
+BACKLOG_PULLS = 30
+BACKLOG_SESSIONS = 20
+# A timestamp as the contract writes it (design section 4): UTC, to the second.
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+STAMPED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 # Runs inside the app's container: one request to the app, described on stdin, answered on stdout.
 CLIENT = """
@@ -341,6 +365,268 @@ def check_snapshots_and_reads() -> None:
     check("an unknown workstream is a JSON 404, not the page", missing.status == 404)
 
 
+def at(document: object, *path: str) -> object:
+    """What is at `path` in a JSON document."""
+    for key in path:
+        if not isinstance(document, dict):
+            raise TypeError(f"no {key} in what is not a JSON object")
+        document = document[key]
+    return document
+
+
+def listed(document: object, *path: str) -> list[dict[str, object]]:
+    """The list of JSON objects at `path` in a JSON document: the list itself, to add to."""
+    found = at(document, *path)
+    if not isinstance(found, list):
+        raise TypeError(f"{'.'.join(path)} is not a list")
+    return found
+
+
+def moved(text: str, by: timedelta) -> str:
+    """`text` with every timestamp of the contract's form in it moved by `by`."""
+
+    def later(found: re.Match[str]) -> str:
+        return (datetime.strptime(found[0], STAMP).replace(tzinfo=UTC) + by).strftime(
+            STAMP
+        )
+
+    return STAMPED.sub(later, text)
+
+
+def examples_as_of_now() -> dict[str, object]:
+    """The example snapshots by source, every time in them moved by one amount, so that the app
+    answers now what read-overview.json says it answered then: the same ages, and nothing stale.
+    """
+    overview = json.loads((EXAMPLES / "read-overview.json").read_text(encoding="utf-8"))
+    collected = at(overview, "freshness", "github", "collected_at")
+    age = at(overview, "freshness", "github", "age_s")
+    if not isinstance(collected, str) or not isinstance(age, int):
+        raise TypeError("read-overview.json does not say when GitHub was collected")
+    answered = datetime.strptime(collected, STAMP).replace(tzinfo=UTC) + timedelta(
+        seconds=age
+    )
+    by = datetime.now(UTC).replace(microsecond=0) - answered
+    return {
+        source: json.loads(
+            moved(
+                (EXAMPLES / f"snapshot-{source}.json").read_text(encoding="utf-8"), by
+            )
+        )
+        for source in ("github", "sessions")
+    }
+
+
+def add_backlog(snapshots: dict[str, object]) -> None:
+    """Add an invented backlog to the example snapshots: a long attention list, with names that
+    have nowhere to break. Each item is one of the example's own with other names, so it keeps
+    whatever shape the contract has.
+    """
+    repos = listed(snapshots, "github", "data", "repos")
+    issues = listed(snapshots, "github", "data", "issues")
+    pulls = listed(snapshots, "github", "data", "pulls")
+    milestones = listed(snapshots, "github", "data", "milestones")
+    accounts = listed(snapshots, "sessions", "data", "accounts")
+    sessions = listed(snapshots, "sessions", "data", "sessions")
+    loose = next(
+        issue
+        for issue in issues
+        if issue["state"] == "open"
+        and issue["parent"] is None
+        and issue["sub_issues_total"] == 0
+    )
+    failing = next(pull for pull in pulls if at(pull, "checks", "state") == "failing")
+    live = next(session for session in sessions if session["ended_at"] is None)
+    home = f"https://github.com/{LONG_REPO}"
+
+    def issue(number: int, **change: object) -> dict[str, object]:
+        return {
+            **loose,
+            "ref": f"{LONG_REPO}#{number}",
+            "url": f"{home}/issues/{number}",
+            "milestone": None,
+            "labels": [UNBROKEN[:48]],
+            **change,
+        }
+
+    repos.append({**repos[0], "repo": LONG_REPO, "url": home})
+    # A milestone whose title cannot break, for the milestones view.
+    milestones.append(
+        {
+            **milestones[0],
+            "repo": LONG_REPO,
+            "number": 1,
+            "title": UNBROKEN,
+            "url": f"{home}/milestone/1",
+        }
+    )
+    # A workstream whose title cannot break, with two issues ready to start.
+    epic = f"{LONG_REPO}#1"
+    issues += [
+        issue(1, title=UNBROKEN, sub_issues_total=2),
+        issue(2, title=f"{UNBROKEN} ground run", parent=epic),
+        issue(3, title="Cable inventory", parent=epic),
+    ]
+    # Open issues in no workstream: worth a look, one group of hundreds.
+    issues += [
+        issue(
+            number,
+            title=UNBROKEN if number % 10 == 0 else f"Inventory check {number}",
+        )
+        for number in range(100, 100 + BACKLOG_ISSUES)
+    ]
+    # Pull requests with failing checks: each needs the reader, so each is always listed.
+    pulls += [
+        {
+            **failing,
+            "ref": f"{LONG_REPO}#{number}",
+            "url": f"{home}/pull/{number}",
+            "title": f"{UNBROKEN} {number}",
+            "head_ref": f"feat/{UNBROKEN[:80]}",
+            "head_repo": LONG_REPO,
+            "closes": [],
+            "checks": {"state": "failing", "failing": [UNBROKEN[:64]]},
+        }
+        for number in range(1000, 1000 + BACKLOG_PULLS)
+    ]
+    # Sessions waiting on the reader, in no workstream.
+    accounts.append({"name": LONG_ACCOUNT})
+    sessions += [
+        {
+            **live,
+            "session_id": str(uuid.UUID(int=number)),
+            # As long as a session's name may be (80 characters), and still with nowhere to break.
+            "name": f"{UNBROKEN[:76]}-{number}",
+            "account": LONG_ACCOUNT,
+            "repo": LONG_REPO,
+            "repo_dir": UNBROKEN[:48],
+            "branch": f"feat/{UNBROKEN[:80]}",
+            "parent_session_id": None,
+            "attached_to": None,
+            "waiting": True,
+        }
+        for number in range(1, 1 + BACKLOG_SESSIONS)
+    ]
+
+
+def send(snapshots: dict[str, object], what: str) -> None:
+    """Replace both sources' snapshots."""
+    for source, snapshot in snapshots.items():
+        stored = request("PUT", f"/api/snapshots/{source}", body=json.dumps(snapshot))
+        check(f"PUT /api/snapshots/{source} stores {what}", stored.status == 200)
+
+
+def check_fits(browser: Browser, what: str) -> None:
+    """Nothing on the page the browser shows reaches outside a 360 px screen."""
+    found = browser.overflow()
+    fits = (
+        found["width"] == PHONE_PX
+        and found["scroll"] == PHONE_PX
+        and found["outside"] == 0
+    )
+    if not fits:
+        print(f"  the page measured: {json.dumps(found, indent=2)}", flush=True)
+    check(
+        f"{what}: laid out {PHONE_PX} px wide, none of its {found['elements']} elements"
+        " reaches outside the screen and the page does not scroll sideways",
+        fits,
+    )
+
+
+def check_narrow_screen() -> None:
+    """The built web app, laid out by a real browser engine on a 360 px screen (design section 1).
+
+    Two sets of invented data. The examples, as the views' screenshots (written to logs/e2e/, at
+    360 and 1280 px, light and dark: docs/screenshots/ is a copy of them). Then the examples with
+    a backlog added: an attention list of hundreds of rows with names that have no place to
+    break, which is where a row that does not wrap would push the page sideways. The overview
+    is measured with it, folded and open, and then every other view.
+    """
+    overview = f"http://{ORIGIN}/#/"
+    attention = "document.querySelector('.attention .row')"
+    views = {
+        "overview": (overview, attention),
+        "workstream": (
+            f"http://{ORIGIN}/#/workstreams/acme/rocket/1",
+            "document.querySelector('.tree .row')",
+        ),
+    }
+    snapshots = examples_as_of_now()
+    send(snapshots, "the example, as of now")
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    try:
+        pull([*COMPOSE, "pull", "--quiet", "browser"], ENVIRONMENT, BROWSER_REGISTRY)
+    except BrowserError as error:
+        raise SystemExit(f"e2e: {error}") from error
+    # --no-deps: the app is running, and nothing may write to stdout but the browser.
+    command = [*COMPOSE, "run", "--rm", "--no-TTY", "--no-deps", "browser"]
+    with Browser(command, ENVIRONMENT) as browser:
+        for width, height in ((PHONE_PX, 800), (1280, 900)):
+            for scheme in ("light", "dark"):
+                browser.screen(width, height, dark=scheme == "dark")
+                for name, (url, shown) in views.items():
+                    browser.open(url, shown)
+                    if width == PHONE_PX:
+                        check_fits(browser, f"the example's {name}, {scheme}")
+                    browser.screenshot(SHOTS / f"{name}-{width}-{scheme}.png")
+        check(
+            f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
+            len(list(SHOTS.glob("*.png"))) >= 2 * 2 * len(views),
+        )
+
+        add_backlog(snapshots)
+        send(snapshots, "the example with a backlog")
+        browser.screen(PHONE_PX, 800)
+        browser.open(overview, attention)
+        check_fits(browser, "the overview with a backlog, its long groups folded")
+        browser.evaluate(
+            "document.querySelectorAll('button.fold[aria-expanded=\"false\"]')"
+            ".forEach((fold) => fold.click())"
+        )
+        browser.wait("!document.querySelector('button.fold[aria-expanded=\"false\"]')")
+        rows = browser.evaluate("document.querySelectorAll('.attention .row').length")
+        check(
+            f"with every group open the attention list has {rows} rows",
+            isinstance(rows, int)
+            and rows >= BACKLOG_ISSUES + BACKLOG_PULLS + BACKLOG_SESSIONS,
+        )
+        check(
+            "names with nowhere to break are among them",
+            browser.evaluate(
+                f"document.body.innerText.includes({json.dumps(UNBROKEN)})"
+            ),
+        )
+        check_fits(
+            browser, "the overview with a backlog, every group and the scope open"
+        )
+
+        # Every other view with the same backlog (design section 1: every view works at 360 px).
+        # Each is asked for something only the backlog puts there, so that none passes for being
+        # empty: a name with nowhere to break (the long account's on the sessions view), and on
+        # the overview scoped to the long repo, whose rows carry those names, the line that says
+        # what the scope leaves out.
+        owner, name = LONG_REPO.split("/")
+        row = "document.querySelector('.rows .row')"
+        tree = "document.querySelector('.tree .row')"
+        others = {
+            "the sessions view": ("sessions", tree, LONG_ACCOUNT),
+            "the pull requests view": ("pulls", row, UNBROKEN),
+            "the milestones view": ("milestones", row, UNBROKEN),
+            "a workstream": (f"workstreams/{owner}/{name}/1", tree, UNBROKEN),
+            "the overview scoped to a repo": (
+                f"?repo={owner}%2F{name}",
+                attention,
+                "outside this scope",
+            ),
+        }
+        for what, (path, shown, said) in others.items():
+            browser.open(f"http://{ORIGIN}/#/{path}", shown)
+            check(
+                f"{what} with a backlog shows {said[:40]!r}",
+                browser.evaluate(f"document.body.textContent.includes({json.dumps(said)})"),
+            )
+            check_fits(browser, f"{what} with a backlog")
+
+
 def main() -> None:
     """Build, start, check, restart, check, and always remove what was made."""
     down = (
@@ -367,6 +653,7 @@ def main() -> None:
         check_web_app()
         check_guard()
         check_snapshots_and_reads()
+        check_narrow_screen()
         print("e2e: restarting it: the volume keeps the snapshots", flush=True)
         compose("down")
         start()

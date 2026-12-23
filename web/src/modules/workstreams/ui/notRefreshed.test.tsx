@@ -4,12 +4,12 @@ import { act, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { NetworkError } from '../../../common/errors.ts';
-import { POLL_MS } from '../domain/rules.ts';
+import { ANSWER_BACKSTOP_S, POLL_MS } from '../domain/rules.ts';
 import type { SourceFreshness } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { examples, fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
 import { Empty } from './Frame.tsx';
-import { MilestonesView } from './ListViews.tsx';
+import { MilestonesView, SessionsView } from './ListViews.tsx';
 import { OverviewView } from './OverviewView.tsx';
 
 const current: SourceFreshness = {
@@ -65,17 +65,35 @@ test('a refresh fails: the empty lists stop saying there is nothing outright', a
   expect(screen.queryByText('No workstreams: no open issue has sub-issues.')).toBeNull();
 });
 
-test('no answer until the sources pass their stale limit, with no failure yet: the same', async () => {
+test('no answer until a source passes its stale limit, with no failure yet: the same', async () => {
+  // 880 s old when answered, against the limit the answer names (900 s).
+  const old = { ...current, age_s: 880 };
   const milestones = vi
     .fn<WorkstreamsApi['milestones']>()
-    .mockResolvedValueOnce({ freshness: healthy, milestones: [] })
+    .mockResolvedValueOnce({ freshness: { github: old, sessions: current }, milestones: [] })
     .mockReturnValue(new Promise(() => null));
   render(<MilestonesView api={fakeWorkstreamsApi({ milestones })} />);
   await pass(0);
   expect(screen.getByText('No milestones.')).toBeInTheDocument();
 
-  // 60 s old when answered, against the limit the answer names (900 s): at the limit, still said.
-  await pass((current.stale_after_s - current.age_s) * 1000);
+  // At the limit, still said.
+  await pass((old.stale_after_s - old.age_s) * 1000);
+  expect(sources()).toEqual(['source source--current', 'source source--current']);
+  expect(screen.getByText('No milestones.')).toBeInTheDocument();
+
+  await pass(5000);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sources()).toEqual(['source source--unrefreshed', 'source source--current']);
+  expect(screen.getByText(`No milestones. ${DOUBT}`)).toBeInTheDocument();
+});
+
+test('no answer for two poll intervals, every source far from its limit: the same', async () => {
+  const milestones = vi
+    .fn<WorkstreamsApi['milestones']>()
+    .mockResolvedValueOnce({ freshness: healthy, milestones: [] })
+    .mockReturnValue(new Promise(() => null));
+  render(<MilestonesView api={fakeWorkstreamsApi({ milestones })} />);
+  await pass(ANSWER_BACKSTOP_S * 1000);
   expect(sources()).toEqual(['source source--current', 'source source--current']);
   expect(screen.getByText('No milestones.')).toBeInTheDocument();
 
@@ -83,6 +101,22 @@ test('no answer until the sources pass their stale limit, with no failure yet: t
   expect(screen.queryByRole('alert')).toBeNull();
   expect(sources()).toEqual(['source source--unrefreshed', 'source source--unrefreshed']);
   expect(screen.getByText(`No milestones. ${DOUBT}`)).toBeInTheDocument();
+});
+
+test('filters that match no session: the sentence carries the same doubt', async () => {
+  const sessions = vi
+    .fn<WorkstreamsApi['sessions']>()
+    .mockResolvedValueOnce({ freshness: healthy, teams: examples.sessions.teams })
+    .mockRejectedValue(new NetworkError('/api/workstreams/sessions', null));
+  render(<SessionsView api={fakeWorkstreamsApi({ sessions })} state="busy" account="a2" />);
+  await pass(0);
+  // Refreshed, and the sessions current: no session matches, and that is all there is to say.
+  expect(screen.getByText('No session matches these filters.')).toBeInTheDocument();
+
+  await pass(POLL_MS);
+  expect(screen.queryByText('No session matches these filters.')).toBeNull();
+  const said = screen.getByText(`No session matches these filters. ${DOUBT}`);
+  expect(within(said).getByRole('link', { name: 'Show every session' })).toBeInTheDocument();
 });
 
 test('the next good answer says nothing outright again', async () => {
