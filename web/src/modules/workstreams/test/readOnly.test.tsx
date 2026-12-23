@@ -63,7 +63,7 @@ test('a select is counted, and every option of it is chosen', async () => {
   watch.expectOnlyReads();
 });
 
-test('an in-app link is clicked but not followed, and the address is put back', async () => {
+test('a link, in-app or out, is clicked but not followed, and the address is put back', async () => {
   window.location.hash = '#/sessions';
   const clicked = vi.fn();
   const watch = watchWrites(fakeWorkstreamsApi());
@@ -83,8 +83,12 @@ test('an in-app link is clicked but not followed, and the address is put back', 
       <a href="https://github.com/acme/rocket">Out</a>
     </>,
   );
-  // The link out is not an in-app link: it is left alone.
-  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 2 });
+  const opened = vi.spyOn(window, 'open');
+  const page = window.location.href;
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 3 });
+  // The link out was clicked too, and nothing left the page or opened a window.
+  expect(window.location.href).toBe(page);
+  expect(opened).not.toHaveBeenCalled();
   expect(clicked).toHaveBeenCalledTimes(1);
   expect(window.location.hash).toBe('#/sessions');
   watch.expectOnlyReads();
@@ -104,6 +108,24 @@ test('a link that posts when it is clicked fails it', async () => {
     </a>,
   );
   await watch.pressEverything();
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a link out that posts when it is clicked fails it', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <a
+      className="out"
+      href="https://github.com/acme/rocket/issues/1"
+      rel="noreferrer"
+      onClick={() => {
+        void fetch('/api/workstreams/items/acme/rocket/1', { method: 'PUT' }).catch(() => null);
+      }}
+    >
+      First flight
+    </a>,
+  );
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 1 });
   expect(watch.expectOnlyReads).toThrow();
 });
 

@@ -1,9 +1,9 @@
 // For the tests (never the app): the proof that v1 is read-only (design section 1, W3). A test
-// does everything a view offers (its buttons, its filters and, after each of those, every in-app
-// link then on the page) and asks what was called: of the port, the reads and nothing else; of
-// the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a form), none at all.
-// A view reaches the API through the port alone, so a control that posts shows up as one or the
-// other.
+// presses a view's buttons, chooses its filters' options and, after each of those, clicks every
+// link then on the page (in-app and out), and asks what was called: of the port, the reads and
+// nothing else; of the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a
+// form), none at all. A view reaches the API through the port alone, so a control that posts
+// when it is clicked or chosen shows up as one or the other.
 import { act, fireEvent } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 
@@ -28,27 +28,31 @@ export interface ReadOnlyWatch<Api> {
   /** The port to give the view: the one given, with every call to it noted by name. */
   api: Api;
   /**
-   * One rule: after each interaction, every in-app link on the page. An interaction is a press of
-   * a button or a choice of one option of a `select`; before the first one, and after each, the
+   * One rule: after each interaction, every link on the page. An interaction is a click on a
+   * button or a choice of one option of a `select`; before the first one, and after each, the
    * view is let follow the address (a `hashchange`, which jsdom does not deliver by itself in
-   * time) and every in-app link (`a[href^="#"]`) not yet clicked is clicked, each link element
-   * once. A link's handlers run but the link is not followed, so the view under test stays, and
-   * the address is put back.
+   * time) and every link (`a[href]`, in-app or out) not yet clicked is clicked, each link
+   * element once. A link's click handlers run but the link is not followed (nothing navigates
+   * and no window opens), so the view under test stays, and the address is put back.
    *
-   * The interactions: every button, and every one an interaction brings onto the page, twice
-   * (so a fold is seen open and shut, whichever way it started); then every combination of the
-   * options of every `select`, the choices left to change the address as they do in the app.
-   * At the end the address is put back to where it started. How many of each that was (links:
-   * elements clicked).
+   * The interactions: every button on the page, and every one an interaction brings onto it, is
+   * clicked, and clicked a second time if it is still on the page once each has been clicked
+   * once (so a fold is seen open and shut, whichever way it started); then every combination of
+   * the options of every `select` is chosen, the choices left to change the address as they do
+   * in the app. At the end the address is put back to where it started. How many of each that
+   * was (links: elements clicked).
    *
-   * What it knowingly does not reach:
+   * What it knowingly does not do or reach:
    * - what following a link would show (another view, a chosen scope, the page for an address
    *   that is no view): it never follows one, so a test opens each such address itself;
    * - what only other data or time brings onto the page (an error, an empty or not refreshed
    *   list, a later poll): a test renders that state and calls this there;
-   * - combinations of the buttons (it presses one at a time, so not every set of folds open at
-   *   once) and anything that is not a button, a `select` or an in-app link: the tests that use
-   *   this assert the page has no other control.
+   * - combinations of the buttons: it clicks one at a time, so not every set of folds is open at
+   *   once, and a button that leaves the page after its first click is clicked once only;
+   * - any event but a click on a button or a link and a change of a `select`: a handler for a
+   *   key, a pointer, a focus or a hover is not run;
+   * - any other control (an `input`, a `textarea`, a form, an editable element): the tests that
+   *   use this assert the page has none.
    */
   pressEverything: () => Promise<Pressed>;
   /** Fails unless every call so far was a read of the port, and nothing was sent any other way. */
@@ -111,7 +115,7 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
       const clickLinks = async () => {
         const address = window.location.hash;
         document.addEventListener('click', stay);
-        for (const link of document.querySelectorAll('a[href^="#"]')) {
+        for (const link of document.querySelectorAll('a[href]')) {
           if (!clicked.has(link)) {
             clicked.add(link);
             fireEvent.click(link);
@@ -121,7 +125,7 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         document.removeEventListener('click', stay);
         window.location.hash = address;
       };
-      /** The rule: after each interaction, every in-app link on the page. */
+      /** The rule: after each interaction, every link on the page. */
       const after = async () => {
         await settle();
         await follow();
@@ -133,7 +137,7 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         fireEvent.click(button);
         await after();
       };
-      /** Every button on the page is pressed until each has been pressed twice. */
+      /** Every button is pressed, then again for as long as one on the page has been pressed once. */
       const pressButtons = async () => {
         const due = () =>
           [...document.querySelectorAll('button, [role="button"]')].find(

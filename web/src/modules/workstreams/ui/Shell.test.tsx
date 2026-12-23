@@ -193,7 +193,7 @@ describe('the frame', () => {
         ),
       ).toEqual(filters.map((name) => ['SELECT', name]));
       // Every button pressed twice and every combination of the filters' options chosen, and
-      // after each of those interactions every in-app link then on the page clicked: nothing
+      // after each of those interactions every link then on the page clicked, in-app or out: nothing
       // was sent, and nothing was asked of the API but its reads.
       const pressed = await watch.pressEverything();
       document.removeEventListener('click', noted);
