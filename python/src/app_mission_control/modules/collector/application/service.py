@@ -35,6 +35,17 @@ from app_mission_control.modules.snapshots.ports.models import (
 )
 
 
+def where_raised(error: BaseException) -> str:
+    """Where ``error`` was raised, ``file.py:line in function``: the file's name, not its path."""
+    trace = error.__traceback__
+    if trace is None:
+        return "unknown"
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    code = trace.tb_frame.f_code
+    return f"{Path(code.co_filename).name}:{trace.tb_lineno} in {code.co_name}"
+
+
 class CollectorService(CollectorUseCases):
     """Implements the module's use-case port (subclassed, so the type checker holds it to it)."""
 
@@ -85,11 +96,14 @@ class CollectorService(CollectorUseCases):
         except (SourceError, SendError) as error:
             log.error("collection_failed", detail=str(error))  # ruff: ignore[logging-error-instead-of-exception]  (no traceback: told)
             return SourceResult(source=source.name, outcome="failed", detail=str(error))
-        except Exception as error:
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] whatever it is, the next source still runs: logged, reported
             # Not one of the module's own errors: a command runner or a source that raised what
-            # it should not. The traceback is logged here, on the host; the report carries the
-            # error's type alone, since its text can hold anything (a host path, say).
-            log.exception("collection_crashed")
+            # it should not. Its text can hold anything (a host path, what a tool printed), so
+            # the log names its type and where it was raised, with no message and no traceback,
+            # and the report carries its type alone.
+            log.error(  # ruff: ignore[logging-error-instead-of-exception] no traceback: see above
+                "collection_crashed", error=type(error).__qualname__, where=where_raised(error)
+            )
             detail = f"unexpected error: {type(error).__name__}"
             return SourceResult(source=source.name, outcome="failed", detail=detail)
         log.info("snapshot_sent", complete=collection.complete)

@@ -1,0 +1,6 @@
+# Laid over compose.yaml by the end-to-end test alone (local/e2e.py), never by `make local-up`.
+# The test's container has no restart policy: what a killed test left must stay stopped once its
+# timer has stopped it.
+services:
+  app:
+    restart: "no"

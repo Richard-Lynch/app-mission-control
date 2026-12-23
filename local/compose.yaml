@@ -2,7 +2,7 @@
 # web app from one origin. This project's own Compose project, not the devcontainer's (the root
 # compose.yaml, the template's): start it with `make local-up`, stop it with `make local-down`
 # (project.mk), which hand over LOCAL_PORT. `make e2e` runs the same file under another name and
-# port (local/e2e.py).
+# port, with compose.e2e.yaml laid over it (local/e2e.py).
 #
 # It holds no credential and needs none: the collector on the host sends it snapshots (D1).
 name: ${LOCAL_PROJECT:-app-mission-control-local}
@@ -41,9 +41,10 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
-    # Back after a Docker or host restart, until `make local-down`. The end-to-end test asks for
-    # no restart (local/e2e.py): what a killed test left must stay stopped once it stops.
-    restart: ${LOCAL_RESTART:-unless-stopped}
+    # Back after a Docker or host restart, until `make local-down`. Written out, not read from
+    # the environment: nothing exported in a shell changes it. The end-to-end test alone runs
+    # without it, through a file of its own laid over this one (compose.e2e.yaml).
+    restart: unless-stopped
     # The app writes its volume and nothing else.
     read_only: true
     tmpfs:

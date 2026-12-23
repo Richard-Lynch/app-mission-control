@@ -10,7 +10,16 @@
 # there, on loopback only, and `make collect` sends to it, so the two always agree. Another port:
 # LOCAL_PORT=9000 in the environment, or on the command line of both (`make local-up
 # LOCAL_PORT=9000`, `make collect LOCAL_PORT=9000`).
+# It goes into recipes and into a URL, so it is held to digits alone before anything else reads
+# it: `$(value ...)` is the text as given, which make has not expanded, and a value that is
+# anything else (empty, a space, a quote, a `$`) stops make here, whatever the target.
 LOCAL_PORT ?= 8642
+LOCAL_PORT_GIVEN := $(value LOCAL_PORT)
+LOCAL_PORT_REST := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(LOCAL_PORT_GIVEN)))))))))))
+ifneq ($(words x$(LOCAL_PORT_GIVEN)x)$(if $(LOCAL_PORT_GIVEN),,empty)$(LOCAL_PORT_REST),1)
+$(error LOCAL_PORT must be a port number: digits and nothing else)
+endif
+override LOCAL_PORT := $(LOCAL_PORT_GIVEN)
 LOCAL_URL := http://127.0.0.1:$(LOCAL_PORT)
 LOCAL_COMPOSE := LOCAL_PORT="$(LOCAL_PORT)" docker compose --file local/compose.yaml
 
@@ -34,11 +43,13 @@ local-down: ## host: stop the local run; its volume, and so the last snapshots, 
 # The environment is this checkout's alone (its name ends in a checksum of the checkout's path):
 # the package is installed editable, so two checkouts sharing one would each run the other's code.
 # A config file that names no `app_url` sends to the local run above, unless the environment
-# already names an app (APP_MISSION_CONTROL_COLLECTOR_APP_URL, exported or on the command line):
-# that address is handed on as it is, never replaced by the local run's.
-COLLECTOR_APP_URL := $(or $(APP_MISSION_CONTROL_COLLECTOR_APP_URL),$(LOCAL_URL))
+# already names an app (APP_MISSION_CONTROL_COLLECTOR_APP_URL, exported): that address is handed
+# on as it is, never replaced by the local run's. The recipe's shell reads it, not make, which
+# would expand a `$` in it and let a `"` end the quoting: an exported value arrives unchanged,
+# whatever it holds. (Given on make's command line instead, it is make's to read first, as every
+# such variable is: write `$$` for a `$` there.)
 COLLECTOR_VENV ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/app-mission-control/collector-venv-$(shell printf %s "$(CURDIR)" | cksum | cut -d " " -f 1)
-COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$(COLLECTOR_APP_URL)" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
+COLLECTOR := APP_MISSION_CONTROL_COLLECTOR_APP_URL="$${APP_MISSION_CONTROL_COLLECTOR_APP_URL:-$(LOCAL_URL)}" UV_PROJECT_ENVIRONMENT="$(COLLECTOR_VENV)" uv run --project python --locked --no-dev app-mission-control collector
 
 HOST_TARGETS += collect collect-watch
 .PHONY: collect collect-watch
