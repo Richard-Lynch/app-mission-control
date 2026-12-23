@@ -806,6 +806,171 @@ async def test_a_row_with_no_account_is_the_default_accounts(account: str | None
     assert collection.complete is True
 
 
+A_PATH = "/home/tester/work/rocket"
+A_LINE = "please rewrite the guidance loop and tell nobody " * 6
+NOT_PLAIN = [A_PATH, A_LINE, "../s1", "~/s1", "C:\\s1", "a session", "x" * 65, "s1\n", ".s1"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("session_id", [*NOT_PLAIN, "", 7])
+async def test_a_session_id_that_is_not_a_plain_name_makes_its_row_unreadable(
+    session_id: object,
+) -> None:
+    """The app would refuse it, so it is not sent: the row is left out and counted."""
+    rows = [row(), {**row(), "session_id": session_id}]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a1", "message": "1 session(s) could not be read and were left out"}
+    ]
+    if isinstance(session_id, str) and session_id:
+        assert session_id.strip() not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("parent", NOT_PLAIN)
+async def test_a_crew_parent_that_is_not_a_plain_name_makes_its_row_unreadable(
+    parent: str,
+) -> None:
+    """Its lineage is not known, and a session is never shown as a root by guess."""
+    rows = [row(), row(CHILD, crew={"parent": parent, "depth": 1})]
+    collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [session.session_id for session in sent(collection)] == [LEAD]
+    assert collection.complete is False
+    assert [error.model_dump() for error in collection.errors] == [
+        {"target": "a1", "message": "1 session(s) could not be read and were left out"}
+    ]
+    assert parent.strip() not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("crew", [None, {}, {"parent": None}, {"parent": ""}])
+async def test_a_row_with_no_crew_parent_is_a_root(crew: object) -> None:
+    collection = await collect(HostRunner(answer(listing(row(crew=crew)))))
+    assert [session.parent_session_id for session in sent(collection)] == [None]
+    assert collection.complete is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name",
+    [A_PATH, A_LINE, "work/rocket", "~/rocket", "C:\\rocket", "x" * 81, "two\nlines", "a\x00b"],
+)
+async def test_a_name_that_is_a_path_or_a_long_line_is_not_sent_and_its_session_is(
+    name: str,
+) -> None:
+    """D17: the session is sent unnamed, the snapshot stays complete, and the host's log counts."""
+    rows = [row(), row(CHILD, name=name)]
+    with structlog.testing.capture_logs() as logs:
+        collection = await collect(HostRunner(answer(listing(*rows))))
+    assert [(session.session_id, session.name) for session in sent(collection)] == [
+        (LEAD, "guidance-lead"),
+        (CHILD, None),
+    ]
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [log["count"] for log in logs if log["event"] == "session_names_not_sent"] == [1]
+    assert name not in collection.model_dump_json()
+    assert json.dumps(name)[1:-1] not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["guidance-lead.2", "s30", "fix the fuel gauge", "x" * 80])
+async def test_an_ordinary_name_is_sent_and_nothing_is_logged(name: str) -> None:
+    with structlog.testing.capture_logs() as logs:
+        collection = await collect(HostRunner(answer(listing(row(name=name)))))
+    assert [session.name for session in sent(collection)] == [name]
+    assert [log for log in logs if log["event"] == "session_names_not_sent"] == []
+
+
+@pytest.mark.anyio
+async def test_an_attach_rule_still_sees_the_name_that_is_not_sent() -> None:
+    """The rules are the host's (D6): only their result travels."""
+    config = with_sessions(attach=[{"epic": "acme/rocket#1", "name": "work/*"}])
+    collection = await collect(HostRunner(answer(listing(row(name="work/rocket")))), config)
+    assert [(session.name, session.attached_to) for session in sent(collection)] == [
+        (None, "acme/rocket#1")
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "printed",
+    [A_PATH, A_LINE, "~/work/rocket", "C:\\work", "x" * 256, "two\nlines", "a branch", ""],
+)
+async def test_what_git_prints_that_is_no_branch_is_not_sent(tmp_path: Path, printed: str) -> None:
+    """Whatever stands in for git: a path or a line of text is never sent as the branch."""
+
+    class OddGit(HostRunner):
+        async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+            if argv[0] == "git" and "symbolic-ref" in argv:
+                return answer(f"{printed}\n")
+            return await super().run(argv, timeout_s=timeout_s)
+
+    work = await checkout(tmp_path / "rocket", remote="git@github.com:acme/rocket.git")
+    collection = await collect(OddGit(answer(listing(row(cwd=str(work))))))
+    (session,) = sent(collection)
+    assert (session.repo, session.branch, collection.complete) == ("acme/rocket", None, True)
+    assert printed == "" or printed not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("printed", ["x" * 256, "feat/a\u0085b", "feat/a\u2028b", A_PATH])
+async def test_sessions_whose_branch_is_not_sent_are_counted_in_the_hosts_log(
+    tmp_path: Path, printed: str
+) -> None:
+    """D17: git accepts the first three (the cap and these characters are the contract's own)."""
+
+    class OddGit(HostRunner):
+        async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+            if argv[0] == "git" and "symbolic-ref" in argv and str(odd) in argv:
+                return answer(f"{printed}\n")
+            return await super().run(argv, timeout_s=timeout_s)
+
+    remote = "git@github.com:acme/rocket.git"
+    odd = await checkout(tmp_path / "odd", remote=remote)
+    fine = await checkout(tmp_path / "fine", remote=remote, branch="feat/x")
+    detached = await checkout(tmp_path / "detached", remote=remote)
+    await detach(detached)
+    rows = [
+        row(cwd=str(odd)),
+        row(CHILD, cwd=str(odd)),
+        row("cccccccc-0000-4000-8000-000000000003", cwd=str(fine)),
+        row("cccccccc-0000-4000-8000-000000000004", cwd=str(detached)),
+        row("cccccccc-0000-4000-8000-000000000005"),
+    ]
+    with structlog.testing.capture_logs() as logs:
+        collection = await collect(OddGit(answer(listing(*rows))))
+    assert sorted(str(session.branch) for session in sent(collection)) == [
+        *["None"] * 4,
+        "feat/x",
+    ]
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [log["count"] for log in logs if log["event"] == "session_branches_not_sent"] == [2]
+    assert printed not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_no_branch_refused_logs_nothing(tmp_path: Path) -> None:
+    """A detached head and a directory that is gone have no branch: that is not a refusal."""
+    work = await checkout(tmp_path / "rocket", remote="git@github.com:acme/rocket.git")
+    await detach(work)
+    with structlog.testing.capture_logs() as logs:
+        await collect(HostRunner(answer(listing(row(cwd=str(work)), row(CHILD)))))
+    assert [log for log in logs if log["event"] == "session_branches_not_sent"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "branch", ["feat/guidance-loop", "release/v1.2.3", "30-fix-the-thing", "bot/a_b/c-1.3.0"]
+)
+async def test_an_ordinary_branch_is_sent(tmp_path: Path, branch: str) -> None:
+    work = await checkout(
+        tmp_path / "rocket", remote="git@github.com:acme/rocket.git", branch=branch
+    )
+    (session,) = sent(await collect(HostRunner(answer(listing(row(cwd=str(work)))))))
+    assert session.branch == branch
+
+
 @pytest.mark.anyio
 async def test_a_session_in_an_unknown_state_is_set_aside_and_the_snapshot_stays_complete() -> None:
     """D16: it is not sent, not guessed at, and does not keep the snapshot partial."""

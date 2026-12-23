@@ -5,6 +5,11 @@ tool adds, or one that carries prompt or reply text (its ``last`` and ``escalati
 crew approval's ``request``), is never held, let alone sent. The keys of the tool's ``sources``
 map are its text too: a message repeats one only from a fixed vocabulary, and an account named
 only there is used only when it is a plain short name. Checked against ccs 0.40.0.
+
+The fields that are sent as the tool gives them are read as the contract's own types (design
+section 4.2), so what the app would refuse is never sent: a session id, an account or a crew
+parent that is not a plain short name makes its row unreadable, and a name that is not one short
+line without a path separator is not sent (the session is, unnamed).
 """
 
 import re
@@ -24,6 +29,9 @@ from pydantic import (
 )
 
 from app_mission_control.modules.snapshots.ports.models import (
+    SAFE_NAME_PATTERN,
+    SafeName,
+    SessionName,
     SessionState,
 )
 
@@ -67,10 +75,10 @@ SOURCE_LABELS = frozenset(
     }
 )
 """The tool's own names for its sources (ccs 0.40.0): the only ones a message may repeat."""
-SAFE_ACCOUNT_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
-_SAFE_ACCOUNT = re.compile(SAFE_ACCOUNT_PATTERN)
-"""An account name that cannot be a path or a sentence: the only kind that is ever sent, whether a
-session row or a source key gives it."""
+_SAFE_ACCOUNT = re.compile(SAFE_NAME_PATTERN)
+"""An account name that cannot be a path or a sentence (the contract's pattern): the only kind
+that is ever sent, whether a session row or a source key gives it."""
+_SESSION_NAME: TypeAdapter[str] = TypeAdapter(SessionName)
 
 
 def _utc_second(moment: datetime) -> datetime:
@@ -97,16 +105,27 @@ class _Tool(BaseModel):
 
 
 class CcsCrew(_Tool):
-    parent: str | None = None
+    parent: SafeName | None = Field(
+        default=None,
+        description=(
+            "The session that started this one; absent, null or empty for a root. Anything but "
+            "a plain short name makes the row unreadable: its lineage is then not known."
+        ),
+    )
+
+    @field_validator("parent", mode="before")
+    @classmethod
+    def _no_parent_when_empty(cls, value: object) -> object:
+        return None if value == "" else value
 
 
 class CcsSession(_Tool):
     """One row of ``ccs list --json``: the allowlist a snapshot's session is built from."""
 
-    session_id: Annotated[str, Field(min_length=1)]
+    session_id: SafeName
     id: str | None = None
-    name: str | None = None
-    account: Annotated[str, Field(pattern=rf"^{SAFE_ACCOUNT_PATTERN}$")] | None = Field(
+    name: str | None = Field(default=None, description="Read; sent only as ``sent_name``.")
+    account: SafeName | None = Field(
         default=None,
         description=(
             "Absent, null or empty when the host has one account. Anything but a plain short "
@@ -154,8 +173,19 @@ class CcsSession(_Tool):
         return name
 
     @property
+    def sent_name(self) -> str | None:
+        """``shown_name`` when the contract takes it, else None: no path, no long line."""
+        name = self.shown_name
+        if name is None:
+            return None
+        try:
+            return _SESSION_NAME.validate_python(name)
+        except ValidationError:
+            return None
+
+    @property
     def parent(self) -> str | None:
-        return (self.crew.parent if self.crew is not None else None) or None
+        return self.crew.parent if self.crew is not None else None
 
 
 class CcsListing(_Tool):

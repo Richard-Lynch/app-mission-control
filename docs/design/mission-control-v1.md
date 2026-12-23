@@ -67,6 +67,8 @@ so every view is designed mobile-first and works at 360 px wide.
 | D14 | The GitHub collector lists repos with their open counts first, then details only repos with open items or activity inside the 14-day window, sequentially; it records the remaining rate limit and skips a cycle (sending nothing) below 1,000 points | The token's budget is shared with every agent's `gh`; an owner-wide nested query exceeds GitHub's node limit |
 | D15 | The GitHub collector reads an item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) one page each with the item, and asks again, for that list of that item alone, only when it is longer than the page; it reads the list again from its start. A failed `gh` command is named in fixed words, never by its stderr, and one that fails on an HTTP 5xx is run once more, at once. A GraphQL error is named by its type, in fixed words, never by its message; a type not known to the collector is repeated only when it matches `[A-Z_]{1,40}`. A list is read for at most 100 pages, and one that goes on is an entry in `errors`. A PR whose check contexts could not be read whole is sent as `failing` when a failure is among those read and as `pending` otherwise, never as `passing` or `none` | A PR with more than 100 checks would otherwise make every cycle partial, or show a wrong `checks.state`; a normal cycle, where nothing overflows, costs no more points. Reading from the start keeps one list against one count. stderr can hold a host path, and GitHub writes a GraphQL error's message (it can name a repo outside the scan), and the app stores and shows `errors`. An answer stream that never ends must not hold a cycle for ever. `pending` rather than a fifth state for checks read in part: the contract and every view keep their four states, nothing reads `pending` as ready to merge, and the snapshot is already partial with an entry that names the PR; leaving the PR out would take its sessions and its closed issues' link with it |
 | D16 | A session the sessions tool lists in its state `unknown` is not sent and does not make the snapshot partial: the collector sets it aside and counts it in its own log on the host. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is the tool saying it has no evidence, not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is |
+| D17 | What the sessions tool and git print is held to a shape before it is sent, and again at ingest (section 4.2): a session's id, its crew parent and an account are plain short names (a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`), a session's name is one line of at most 80 characters with no path separator or control character, and a branch is at most 255 characters, none of them a space, a control character or one of `~ ^ : ? * [ \`, and does not start with `/`. A row whose id, parent or account is anything else is unreadable: left out, counted in `errors`, and the snapshot is partial. A name that is anything else is not sent, and its session is, unnamed; a branch that is anything else is sent as null. Neither makes the snapshot partial, and the collector counts each in its own log on the host (`session_names_not_sent`, `session_branches_not_sent`). The host's attach rules still see the name the tool gives | The app stores and shows these, and a tool's output can hold a host path or a line of a prompt (D8). The shapes are what the tools emit: ccs 0.40.0 gives every session a UUID (36 characters) as its id and its parent, its accounts are short names, and the names it lists are short labels of letters, digits, `-` and `.`; git refuses a space, an ASCII control character and `~ ^ : ? * [ \` in a branch. The 255-character cap, and refusing the other control characters and line separators (U+0080 to U+009F, U+2028, U+2029), are the contract's own and not git's: a branch git accepts can be longer or hold one of those, and it is then sent as null and counted. So an id or a name with dots and dashes, and a branch with slashes too, that the collector sends today is still accepted. Without its id or its lineage a session cannot be placed, so the row is unreadable, as for an account; a name is only a label, and the session is still shown by its id, so losing the name must not hide the session or keep the snapshot partial for as long as the session lives (D16). A stored sessions snapshot that holds a value outside these shapes is unreadable (section 4) until the next one replaces it, a minute later at the default interval |
+| D18 | The store tells a write in progress from one that never finished by a lock, never by a file's age: a write holds an advisory lock (`flock`) on the snapshots directory, shared, from before it makes its temporary file until it has renamed it, and a start removes temporary files only while it holds that lock alone. A start that finds the lock held, or cannot take it, removes nothing; a write that cannot take it fails | The kernel releases the lock when its holder ends, however it ends, so no clock is read: the container's clock and the file system's can disagree by any amount, where an age rule would remove a write in progress whose file looked old. The lock is on the directory, so it adds no file. A write on a file system with no `flock` fails loudly rather than run unprotected |
 
 ## 4. Snapshot contract (schema 1)
 
@@ -86,11 +88,17 @@ so every view is designed mobile-first and works at 360 px wide.
 
 The app rejects an unknown `schema`, a `source` that differs from the path, and a body that fails
 validation (422, nothing stored), a content type that is not JSON (415) and a body over 20 MB (413).
-A 422 says what is wrong and where, never what was sent: `{ "detail": [{ "type", "loc", "msg" }],
-"error_count" }` with the first 20 errors, each message and each step of a location cut to a fixed
-length, and no value from the request.
+A 422 says what is wrong and where, and carries no text taken from the request: `{ "detail":
+[{ "type", "loc", "msg" }], "error_count" }` with the first 20 errors and no value from the
+request. Each `msg` is the validator's own only for the kinds of error whose message cannot quote
+what was sent (a missing field, a wrong type, a pattern, a length, a list of allowed values, the
+app's own rules); every other is fixed words, among them the one for a `source` that is not a
+source, whose usual message repeats the tag sent. Each step of a `loc` is a list index or a name
+from the app's own API document (a field, a parameter, a source); a field that is not in the
+contract is named by where it is, with `(not in the contract)` in place of the name its sender
+gave it. Messages and steps are also cut to a fixed length.
 A stored snapshot is answered with `{ "source", "received_at", "counts" }`. Every field is required
-(but a PR's `head_repo`, section 4.1) and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
+and an unknown field is a validation failure, so nothing outside this contract is ever stored (D8).
 Timestamps are RFC 3339 in UTC to the second (`2026-01-01T12:00:00Z`); the collector converts
 whatever its tools emit. Each entry in `errors` is `{ "target": "…", "message": "…" }`: what failed
 (the repo or the account) and why. References are strings: a repo is `owner/name`, an issue or PR
@@ -113,7 +121,9 @@ issue or a session has at most 100 ancestors in its snapshot, following `parent`
 `parent_session_id`; a chain that loops is refused the same way, and a parent outside the snapshot
 ends a chain. These are ingest's (`domain/limits.py`), not the models': a file already in the store
 is still read, and the read model keeps its own defences for it (section 5 nests a tree 100 deep at
-most).
+most). The same holds for a PR's `head_repo` key (section 4.1): ingest refuses a snapshot in which a
+PR leaves it out (422, `a pull has no head_repo: send it, null when GitHub names none`), and the
+store still reads one written before the field existed.
 
 ### 4.1 `github` data
 
@@ -148,9 +158,12 @@ GitHub's merge state, lower-cased: `clean`, `blocked`, `behind`, `dirty`, `unsta
 and never empty: when GitHub reports no author (the account was deleted), the collector sends the
 placeholder `ghost`, the name GitHub itself shows for it. A PR's `head_repo` is the repo its head
 branch is in: the PR's own repo, or a fork (`someone/r`). It is null when GitHub names none (the
-fork was deleted), and it is the one field a snapshot may leave out, which reads as null, so that a
-snapshot stored before the field existed is still readable; a PR with a null `head_repo` takes no
-session by its branch (G5). The models hold a snapshot to what one
+fork was deleted), and a PR with a null `head_repo` takes no session by its branch (G5). The key
+itself must be sent: a PUT in which a PR has none is refused, because a collector that leaves it
+out has stopped asking GitHub for it, and every PR would lose its sessions without a word. For
+the same reason the collector's model of GitHub's answer has no default for it: an answer without
+`headRepository` is not the data asked for, and that query fails (`errors`, a partial snapshot).
+Only a snapshot stored before the field existed has no key; the store still reads it, as null. The models hold a snapshot to what one
 field says of another, and reject it otherwise: `closed_at` is set exactly when an issue is `closed`,
 `merged_at` exactly when a PR is `merged`, and `checks.failing` is non-empty exactly when
 `checks.state` is `failing`. A value that is absent is null, never an empty string: a label, an
@@ -175,12 +188,13 @@ PRs: every open one, and those merged or closed in the last 14 days.
 | Field               | Values and rules                                                                                   |
 | ------------------- | -------------------------------------------------------------------------------------------------- |
 | `state`             | `busy`, `idle`, `stopped`, `failed`, `dead`. Live means `busy` or `idle`. A session whose state the tool does not know is not sent (D16) |
-| `account`           | a plain short name: a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`. The collector treats a row whose account is anything else (a path, a sentence, a token) as unreadable and sends neither the row nor the name; a host with one unnamed account sends `default` |
+| `session_id`        | a plain short name, as `account` (the tool's are UUIDs). A row whose id is anything else is unreadable (D17) |
+| `account`           | a plain short name: a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`. So is an account's `name` in `accounts`. Ingest refuses any other, and the collector treats a row whose account is anything else (a path, a sentence, a token) as unreadable and sends neither the row nor the name; a host with one unnamed account sends `default` |
 | `kind`              | `background`, `interactive`, `transcript`, `record`; all are sent                                  |
 | `backend`           | `bg`, `tmux`, `ext` or null                                                                        |
-| `name`              | may be null (unnamed sessions)                                                                     |
-| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `repo_dir` is the directory's name, never a path: a value with a path separator, a control character or a line break (a trailing newline included), or `.` or `..`, is rejected |
-| `parent_session_id` | crew lineage; null for a root                                                                      |
+| `name`              | one line of 1 to 80 characters with no `/`, `\`, control character or line break; null for an unnamed session, and for one whose name is anything else (a path, a long line): the collector does not send such a name (D17) |
+| `repo`, `branch`    | from git in the session's working directory; null when it is gone, not a checkout, has no GitHub remote, or the head is detached. `branch` is 1 to 255 characters with no space, control character or line break, none of `~ ^ : ? * [ \`, and no leading `/`; what git prints that is anything else is sent as null (D17). `repo_dir` is the directory's name, never a path: a value with a path separator, a control character or a line break (a trailing newline included), or `.` or `..`, is rejected |
+| `parent_session_id` | crew lineage; null for a root. A plain short name, as `session_id`; a row whose parent is anything else is unreadable (D17) |
 | `attached_to`       | an epic ref set by the host's attach rules (D6), else null                                         |
 | `remote_control`    | `ok`, `down` or `none`                                                                             |
 | `pending_approvals` | open crew approvals for the session; null when they cannot be read                                 |
@@ -382,7 +396,8 @@ How the views hold up with a real backlog and in the edge cases:
   `make serve`, and `/data/snapshots` in the image, where the local run mounts its volume. A
   snapshot is written to a temporary file, synced, renamed over the previous one, and the
   directory synced after the rename; a start removes the temporary files that unfinished writes
-  left behind (those over a minute old, so a write in progress in another process is not touched).
+  left behind, and never one of a write in progress, in this process or another, which it tells
+  by a lock on the directory and not by the file's age (D18).
 
 ## 8. Delivery plan
 
