@@ -129,6 +129,21 @@ test('unattached sessions with no repo are a row whose repo is null (G8)', () =>
   expect(Overview.parse({ ...overview, unattached: [row] }).unattached).toEqual([row]);
 });
 
+test('the sessions answer counts the sessions the tool cannot classify, or says it cannot (D16)', () => {
+  expect(Sessions.parse(sessions).state_unknown).toBe(2);
+  expect(Sessions.parse({ ...sessions, state_unknown: 0 }).state_unknown).toBe(0);
+  // Null is "not known" (no snapshot, or one stored before the count): an answer, unlike no key.
+  expect(Sessions.parse({ ...sessions, state_unknown: null }).state_unknown).toBeNull();
+  const without = { freshness: sessions.freshness, teams: sessions.teams };
+  for (const body of [
+    without,
+    { ...sessions, state_unknown: -1 },
+    { ...sessions, state_unknown: 1.5 },
+  ]) {
+    expect(Sessions.safeParse(body).success).toBe(false);
+  }
+});
+
 test('the trees are parsed all the way down', () => {
   const [, lead] = sessions.teams;
   const deep = {

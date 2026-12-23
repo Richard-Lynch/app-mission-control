@@ -47,7 +47,7 @@ def build_cli(use_cases: WorkstreamsUseCases) -> typer.Typer:
 
     @cli.command()
     def sessions() -> None:
-        """Print every session, as a forest by crew lineage (JSON)."""
+        """Print every session, as a forest by crew lineage, and `state_unknown` (JSON)."""
         _print(use_cases.sessions())
 
     @cli.command()

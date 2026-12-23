@@ -158,7 +158,10 @@ is in section 7 of the design).
   leaves the host: no prompt or reply text and no path (a directory is sent as its name). The
   `[sessions]` attach rules of the config pick a session's epic by its name, repo, account or
   branch. When an account, some sessions or the approvals cannot be read, what was read is still
-  sent, marked partial, with the reason in its `errors`. When `ccs` is missing or gives no
+  sent, marked partial, with the reason in its `errors`. A session `ccs` lists in its state
+  `unknown` (it may be live, but its status word is one `ccs` does not recognise) is not sent as
+  a session and does not make the snapshot partial: the snapshot says how many there are, and the
+  sessions view shows that count. When `ccs` is missing or gives no
   listing at all, nothing is sent and the source is reported as failed: the app keeps the last
   snapshot, which goes stale.
 

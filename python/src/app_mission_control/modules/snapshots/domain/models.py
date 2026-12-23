@@ -352,6 +352,15 @@ class SessionsData(Contract):
 
     accounts: list[SessionAccount]
     sessions: list[SessionRecord]
+    state_unknown: NonNegativeInt | None = Field(
+        default=None,
+        description=(
+            "How many sessions the tool lists in its state `unknown`: each may be live, and "
+            "none of them is in `sessions` (D16). Ingest refuses a snapshot that leaves the key "
+            "out or sends null (domain/limits.py); only a snapshot stored before the field "
+            "existed has none, and it reads as null: not known."
+        ),
+    )
 
 
 # --- the envelope, one per source

@@ -208,9 +208,45 @@
       "rateLimit": { "cost": 1, "remaining": 4746 },
       "repository": {
         "pullRequests": {
-          "totalCount": 0,
-          "pageInfo": { "hasNextPage": false, "endCursor": null },
-          "nodes": []
+          "totalCount": 1,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cursor-pulls-2" },
+          "nodes": [
+            {
+              "number": 10,
+              "title": "Pad-side notes for the guidance design",
+              "state": "MERGED",
+              "isDraft": false,
+              "url": "https://github.com/acme/launchpad/pull/10",
+              "headRefName": "main",
+              "headRepository": { "nameWithOwner": "grace-example/launchpad" },
+              "baseRefName": "main",
+              "createdAt": "2025-12-18T09:00:00Z",
+              "updatedAt": "2025-12-19T10:00:00Z",
+              "mergedAt": "2025-12-19T10:00:00Z",
+              "closedAt": "2025-12-19T10:00:00Z",
+              "repository": { "nameWithOwner": "acme/launchpad" },
+              "author": { "login": "grace-example" },
+              "reviewDecision": "APPROVED",
+              "mergeStateStatus": "UNKNOWN",
+              "closingIssuesReferences": {
+                "totalCount": 1,
+                "nodes": [{ "number": 2, "repository": { "nameWithOwner": "acme/rocket" } }]
+              },
+              "statusCheckRollup": {
+                "contexts": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "__typename": "CheckRun",
+                      "name": "lint",
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
         }
       }
     }

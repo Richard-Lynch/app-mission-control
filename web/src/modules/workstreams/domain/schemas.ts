@@ -279,7 +279,16 @@ export const Workstream = z.strictObject({
 export type Workstream = z.infer<typeof Workstream>;
 
 /** A3, GET /api/workstreams/sessions: `SessionsResponse`, a forest by lineage. */
-export const Sessions = z.strictObject({ freshness: Freshness, teams: z.array(SessionNode) });
+export const Sessions = z.strictObject({
+  freshness: Freshness,
+  teams: z.array(SessionNode),
+  /**
+   * Sessions the tool lists in its state `unknown` (D16): each may be live, none is in `teams`.
+   * Null when it is not known (no sessions snapshot, or one stored before the count existed):
+   * never zero.
+   */
+  state_unknown: count.nullable(),
+});
 export type Sessions = z.infer<typeof Sessions>;
 
 /** A4, GET /api/workstreams/milestones: `MilestonesResponse`. */

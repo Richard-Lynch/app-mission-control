@@ -261,7 +261,12 @@ async def test_with_no_source_every_query_answers_and_says_neither_reported(
         "workstreams": [],
         "unattached": [],
     }
-    assert answered(await service.sessions()) == {"freshness": NEVER, "teams": []}
+    # Null, never 0: with no sessions snapshot, how many the tool cannot classify is not known.
+    assert answered(await service.sessions()) == {
+        "freshness": NEVER,
+        "teams": [],
+        "state_unknown": None,
+    }
     assert answered(await service.milestones()) == {"freshness": NEVER, "milestones": []}
     assert answered(await service.pulls()) == {"freshness": NEVER, "pulls": []}
     with pytest.raises(WorkstreamNotFoundError):
@@ -291,7 +296,7 @@ async def test_with_only_github_the_work_is_joined_and_sessions_are_flagged_miss
     ):
         assert response.freshness == overview.freshness
     assert (await service.sessions()).teams == []
-    assert [pull.sessions for pull in (await service.pulls()).pulls] == [[], [], []]
+    assert [pull.sessions for pull in (await service.pulls()).pulls] == [[], [], [], []]
     assert (await service.get(EPIC)).sessions == []
 
 
@@ -322,6 +327,42 @@ async def test_with_only_sessions_they_are_listed_unattached_and_github_is_flagg
     assert (await service.pulls()).pulls == []
     with pytest.raises(WorkstreamNotFoundError):
         await service.get(EPIC)
+
+
+@pytest.mark.anyio
+async def test_sessions_the_tool_cannot_classify_are_a_count_beside_the_teams(
+    service: WorkstreamsService, snapshots: FakeSnapshots
+) -> None:
+    """D16: counted on A3 and nowhere else, whatever the snapshot's sessions are."""
+    for count in (0, 2, 7):
+        body = changed(example("snapshot-sessions"), ("data", "state_unknown"), count)
+        snapshots.stored = {
+            "github": stored("snapshot-github"),
+            "sessions": StoredSnapshot.model_validate({"received_at": RECEIVED, "snapshot": body}),
+        }
+        answer = await service.sessions()
+        assert answer.state_unknown == count
+        assert answered(answer)["teams"] == example("read-sessions")["teams"]
+        # Not a session of any state: the overview's counts and cards are what they were.
+        assert answered(await service.overview()) == example("read-overview")
+
+
+@pytest.mark.anyio
+async def test_a_sessions_snapshot_stored_before_the_count_answers_null_not_zero(
+    service: WorkstreamsService, snapshots: FakeSnapshots
+) -> None:
+    """Ingest now refuses such a snapshot; one the store already holds is read, as "not known"."""
+    body = example("snapshot-sessions")
+    data = body["data"]
+    assert isinstance(data, dict)
+    old = changed(body, ("data",), {k: v for k, v in data.items() if k != "state_unknown"})
+    snapshots.stored = {
+        "sessions": StoredSnapshot.model_validate({"received_at": RECEIVED, "snapshot": old})
+    }
+    answer = await service.sessions()
+    assert answer.freshness.sessions is not None
+    assert answer.state_unknown is None
+    assert len(answer.teams) == 3
 
 
 @pytest.mark.anyio

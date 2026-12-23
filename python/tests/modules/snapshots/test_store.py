@@ -230,7 +230,7 @@ async def test_a_snapshot_stored_before_head_repo_existed_still_loads(
     loaded = await store.load("github")
     assert loaded is not None
     assert isinstance(loaded.snapshot, GithubSnapshot)
-    assert [pull.head_repo for pull in loaded.snapshot.data.pulls] == [None, None, None]
+    assert [pull.head_repo for pull in loaded.snapshot.data.pulls] == [None, None, None, None]
 
 
 # --- a start removes what unfinished writes left, and never a write in progress

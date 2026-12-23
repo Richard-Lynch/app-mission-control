@@ -13,8 +13,9 @@ sent only when it is a plain short name: a row that names any other is unreadabl
 whose session id or crew parent is not a plain short name. A name that is not a short line
 without a path separator is not sent: its session is, unnamed, and the count is logged on the
 host; so is the count of sessions whose branch the contract does not take, sent with no branch
-(design D17). A session whose state the tool does not know is set aside without making the
-snapshot partial (design D16).
+(design D17). A session the tool lists in its state ``unknown`` is set aside without making the
+snapshot partial: it is not sent as a session, and how many there are is sent as the snapshot's
+``state_unknown`` (design D16).
 """
 
 from datetime import datetime, timedelta
@@ -114,7 +115,7 @@ class SessionsSource:
         now = self._clock.now().replace(microsecond=0)
         problems = _Problems()
         listing, returncode = await self._listing(settings.command)
-        rows = _rows(listing, problems)
+        rows, state_unknown = _rows(listing, problems)
         if not rows and no_listing_was_read(listing.sources):
             msg = "ccs answered, but no account's sessions could be read"
             raise SourceError(msg)
@@ -143,7 +144,7 @@ class SessionsSource:
         no_branch = sum(1 for row in sendable if git.branch_refused(row.cwd))
         if no_branch:
             structlog.get_logger(__name__).info("session_branches_not_sent", count=no_branch)
-        return _collection(accounts, sessions, problems)
+        return _collection(accounts, sessions, state_unknown, problems)
 
     async def _listing(self, command: str) -> tuple[CcsListing, int]:
         """The tool's listing, and the exit code it came with.
@@ -187,22 +188,27 @@ class SessionsSource:
 
 
 def _collection(
-    accounts: list[str], sessions: list[SessionRecord], problems: _Problems
+    accounts: list[str], sessions: list[SessionRecord], state_unknown: int, problems: _Problems
 ) -> Collection:
     return Collection(
         data=SessionsData(
-            accounts=[SessionAccount(name=name) for name in accounts], sessions=sessions
+            accounts=[SessionAccount(name=name) for name in accounts],
+            sessions=sessions,
+            state_unknown=state_unknown,
         ),
         complete=not problems.errors,
         errors=tuple(problems.errors),
     )
 
 
-def _rows(listing: CcsListing, problems: _Problems) -> list[CcsSession]:
+def _rows(listing: CcsListing, problems: _Problems) -> tuple[list[CcsSession], int]:
     """Every row that reads as a session; the others are counted in ``problems`` per account.
 
-    A row whose state the tool does not know is neither: it is set aside, counted in the host's
-    log, and does not make the snapshot partial (design D16).
+    A row in the tool's state ``unknown`` is neither: it is set aside and counted, whatever
+    else it holds and however old it is, and does not make the snapshot partial (design D16).
+
+    Returns:
+        The rows, and how many rows were set aside (the snapshot's ``state_unknown``).
     """
     rows: list[CcsSession] = []
     unread_accounts: list[str | None] = []
@@ -226,7 +232,7 @@ def _rows(listing: CcsListing, problems: _Problems) -> list[CcsSession]:
         unread[target] = unread.get(target, 0) + 1
     for target, count in unread.items():
         problems.add(target, f"{count} session(s) could not be read and were left out")
-    return rows
+    return rows, unknown
 
 
 def _account(row: CcsSession) -> str:

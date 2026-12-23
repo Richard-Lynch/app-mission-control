@@ -49,9 +49,11 @@ async def test_exposes_exactly_the_contract_tools_read_only(mcp: McpClient) -> N
 @pytest.mark.anyio
 async def test_each_tool_answers_a_valid_empty_response(mcp: McpClient) -> None:
     never = {"github": None, "sessions": None}
-    for name, key in (("sessions", "teams"), ("milestones", "milestones"), ("pulls", "pulls")):
+    for name, key in (("milestones", "milestones"), ("pulls", "pulls")):
         result = await mcp.call_tool(name, {})
         assert result.structured_content == {"freshness": never, key: []}
+    sessions = await mcp.call_tool("sessions", {})
+    assert sessions.structured_content == {"freshness": never, "teams": [], "state_unknown": None}
     overview = (await mcp.call_tool("overview", {})).structured_content
     assert overview is not None
     assert overview["workstreams"] == []

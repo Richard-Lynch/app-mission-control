@@ -66,7 +66,7 @@ so every view is designed mobile-first and works at 360 px wide.
 | D13 | The local run is its own Compose project with a stable, configurable loopback port; the template's "never hardcode a host port" rule is about the devcontainer's dev servers and still holds there | The collector and a bookmark need one address |
 | D14 | The GitHub collector lists repos with their open counts first, then details only repos with open items or activity inside the 14-day window, sequentially; it records the remaining rate limit and skips a cycle (sending nothing) below 1,000 points | The token's budget is shared with every agent's `gh`; an owner-wide nested query exceeds GitHub's node limit |
 | D15 | The GitHub collector reads an item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) one page each with the item, and asks again, for that list of that item alone, only when it is longer than the page; it reads the list again from its start. A failed `gh` command is named in fixed words, never by its stderr, and one that fails on an HTTP 5xx is run once more, at once | A PR with more than 100 checks would otherwise make every cycle partial, or show a wrong `checks.state`; a normal cycle, where nothing overflows, costs no more points. Reading from the start keeps one list against one count. stderr can hold a host path, and the app stores and shows `errors` |
-| D16 | A session the sessions tool lists in its state `unknown` is not sent and does not make the snapshot partial: the collector sets it aside and counts it in its own log on the host. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is the tool saying it has no evidence, not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is |
+| D16 | A session the sessions tool lists in its state `unknown` is not sent as a session and does not make the snapshot partial: the collector sets it aside and sends how many there are (`state_unknown`, section 4.2; it logs the count on the host too). The read API answers that number beside the sessions (A3) and the sessions view shows it above its list, under the tally, as a count and never as rows; it is in no other count, card or attention rule. Every such row is counted, whatever else it holds and however old it is: the 7-day window of section 4.2 is for ended sessions, and nothing says this one ended. A row that cannot be read for any other reason (a new state or kind, a bad timestamp, an account that is not a plain short name) is still left out and still makes the snapshot partial | `unknown` is a session that may be live but whose status word the tool does not recognise. It is not a failed read, and it can last for as long as the session exists: a snapshot that is partial for days hides the partial ones that matter (R2). The contract's states are never guessed (D6), and a sixth state would be neither live nor ended, which every count and rule in section 5 assumes a session is. A session that may be live must not vanish without a word either, so it is counted where the reader looks for sessions; the owner chose a count over rows of their own (https://github.com/Richard-Lynch/app-mission-control/issues/31): nothing but their number is sent, so there is nothing a row could truthfully show. The count is required at ingest and tolerated in the store, as a PR's `head_repo` is (section 4): a collector that leaves it out has stopped counting and is told (422), while a snapshot stored before the count existed is still read, and its count is answered as null, not known, never as 0 |
 | D17 | What the sessions tool and git print is held to a shape before it is sent, and again at ingest (section 4.2): a session's id, its crew parent and an account are plain short names (a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`), a session's name is one line of at most 80 characters with no path separator or control character, and a branch is at most 255 characters, none of them a space, a control character or one of `~ ^ : ? * [ \`, and does not start with `/`. A row whose id, parent or account is anything else is unreadable: left out, counted in `errors`, and the snapshot is partial. A name that is anything else is not sent, and its session is, unnamed; a branch that is anything else is sent as null. Neither makes the snapshot partial, and the collector counts each in its own log on the host (`session_names_not_sent`, `session_branches_not_sent`). The host's attach rules still see the name the tool gives | The app stores and shows these, and a tool's output can hold a host path or a line of a prompt (D8). The shapes are what the tools emit: ccs 0.40.0 gives every session a UUID (36 characters) as its id and its parent, its accounts are short names, and the names it lists are short labels of letters, digits, `-` and `.`; git refuses a space, an ASCII control character and `~ ^ : ? * [ \` in a branch. The 255-character cap, and refusing the other control characters and line separators (U+0080 to U+009F, U+2028, U+2029), are the contract's own and not git's: a branch git accepts can be longer or hold one of those, and it is then sent as null and counted. So an id or a name with dots and dashes, and a branch with slashes too, that the collector sends today is still accepted. Without its id or its lineage a session cannot be placed, so the row is unreadable, as for an account; a name is only a label, and the session is still shown by its id, so losing the name must not hide the session or keep the snapshot partial for as long as the session lives (D16). A stored sessions snapshot that holds a value outside these shapes is unreadable (section 4) until the next one replaces it, a minute later at the default interval |
 | D18 | The store tells a write in progress from one that never finished by a lock, never by a file's age: a write holds an advisory lock (`flock`) on the snapshots directory, shared, from before it makes its temporary file until it has renamed it, and a start removes temporary files only while it holds that lock alone. A start that finds the lock held, or cannot take it, removes nothing; a write that cannot take it fails | The kernel releases the lock when its holder ends, however it ends, so no clock is read: the container's clock and the file system's can disagree by any amount, where an age rule would remove a write in progress whose file looked old. The lock is on the directory, so it adds no file. A write on a file system with no `flock` fails loudly rather than run unprotected |
 
@@ -108,8 +108,8 @@ is `owner/name#number`.
 `{ "source", "state", "detail", "collected_at", "received_at", "collector", "complete", "errors",
 "counts" }`. `state` is `reported`, `absent` (the source never reported) or `unreadable` (what the
 store holds is corrupt or of another schema; `detail` says what, and it is never shown as absent).
-`counts` is the number of items per list of `data`; unless `reported` it is empty, `errors` is
-empty and the other fields are null.
+`counts` is the number of items per list of `data` (so not a sessions snapshot's `state_unknown`,
+which is no list); unless `reported` it is empty, `errors` is empty and the other fields are null.
 
 The models are `python/src/app_mission_control/modules/snapshots/domain/models.py`; an invented
 example of each source's snapshot is in `contract/examples/`.
@@ -123,7 +123,12 @@ ends a chain. These are ingest's (`domain/limits.py`), not the models': a file a
 is still read, and the read model keeps its own defences for it (section 5 nests a tree 100 deep at
 most). The same holds for a PR's `head_repo` key (section 4.1): ingest refuses a snapshot in which a
 PR leaves it out (422, `a pull has no head_repo: send it, null when GitHub names none`), and the
-store still reads one written before the field existed.
+store still reads one written before the field existed. And for a sessions snapshot's
+`state_unknown` (section 4.2, D16): ingest refuses one that leaves it out or sends null (422,
+`sessions has no state_unknown: send how many sessions the tool lists in a state it does not
+know, 0 when none`), and the store still reads one written before the count existed, as null.
+So a collector older than the count is refused until it is updated (its source goes stale, R1),
+which is the same checkout's `make collect` as the app's.
 
 ### 4.1 `github` data
 
@@ -179,13 +184,17 @@ PRs: every open one, and those merged or closed in the last 14 days.
                  "state": "busy", "backend": "bg", "repo": "o/r", "repo_dir": "r", "branch": "feat/x",
                  "worktree": true, "parent_session_id": null, "attached_to": null,
                  "remote_control": "ok", "pending_approvals": 0, "waiting": false,
-                 "started_at": "…", "last_agent_at": "…", "last_user_at": null, "ended_at": null }]
+                 "started_at": "…", "last_agent_at": "…", "last_user_at": null, "ended_at": null }],
+  "state_unknown": 0
 }
 ```
 
+`state_unknown` is how many sessions the tool lists in its state `unknown` (D16): a whole number
+from 0, always sent. None of them is in `sessions`.
+
 | Field               | Values and rules                                                                                   |
 | ------------------- | -------------------------------------------------------------------------------------------------- |
-| `state`             | `busy`, `idle`, `stopped`, `failed`, `dead`. Live means `busy` or `idle`. A session whose state the tool does not know is not sent (D16) |
+| `state`             | `busy`, `idle`, `stopped`, `failed`, `dead`. Live means `busy` or `idle`. A session the tool lists in its state `unknown` is not in `sessions`: it is counted in `state_unknown` (D16) |
 | `session_id`        | a plain short name, as `account` (the tool's are UUIDs). A row whose id is anything else is unreadable (D17) |
 | `account`           | a plain short name: a letter or digit, then up to 63 letters, digits, `_`, `.` or `-`. So is an account's `name` in `accounts`. Ingest refuses any other, and the collector treats a row whose account is anything else (a path, a sentence, a token) as unreadable and sends neither the row nor the name; a host with one unnamed account sends `default` |
 | `kind`              | `background`, `interactive`, `transcript`, `record`; all are sent                                  |
@@ -217,7 +226,7 @@ its own (W4).
 | --- | -------------------------------- | ------------------------------------------------------------------------- |
 | A1  | `/overview`                      | `counts`, `attention[]`, `workstreams[]` (Card), `unattached[]`           |
 | A2  | `/items/{owner}/{repo}/{number}` | `workstream` (Card), `tree` (IssueNode, the epic), `pulls[]` (Pull), `sessions[]` (Session), `milestones[]` (Milestone), `attention[]`; 404 when it is not a workstream, with `detail` and `freshness` (G11) |
-| A3  | `/sessions`                      | `teams[]` (SessionNode): a forest by lineage; a root is a session whose parent is null or not in the snapshot |
+| A3  | `/sessions`                      | `teams[]` (SessionNode): a forest by lineage; a root is a session whose parent is null or not in the snapshot. `state_unknown`: the sessions snapshot's count of sessions in the tool's state `unknown` (D16), which are in no list or count but this; null when it is not known (the source never reported, or its snapshot was stored before the count existed) |
 | A4  | `/milestones`                    | `milestones[]` (Milestone)                                                |
 | A5  | `/pulls`                         | `pulls[]` (Pull)                                                          |
 
@@ -248,7 +257,7 @@ Where the rules above allow two readings, this is the one that holds:
 | G2  | The blocked set      | `blocked` counts every open issue anywhere in the tree below the epic with at least one open blocker, whether or not it has children. A blocker is open when it is an open issue in the snapshot, or is not in the snapshot at all (section 4.1); a closed one in the snapshot is not. No issue is both ready and blocked |
 | G3  | An open PR           | An issue "has an open PR" when a PR whose `state` is `open`, draft or not, lists it in `closes`. `open_pulls` counts open PRs, drafts included; `failing_pulls` counts open PRs, drafts included, whose `checks.state` is `failing`. Only the attention rules R3 and R4 leave drafts out |
 | G4  | Ordering ties        | Every ordering ends in a unique key, so the same data always answers in the same order: attention by severity, `title`, then `ref`; workstreams by `last_activity_at` then `id`; pulls and milestones by repo then number; sessions, `teams` roots and a SessionNode's `children` by `started_at` then `session_id`. Strings compare by code point, with no locale and no case folding; a number in a ref compares as a number |
-| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the `head_repo` and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. The repo compared is the one the head branch is in, not the PR's own: a session in a repo on `main` is not on the head branch of a fork's PR from the fork's `main`, and a session in the fork is. A PR whose `head_repo` is null matches no session. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its `head_repo` and `head_ref`, attached to it or not |
+| G5  | Attaching by branch  | A session attaches by branch when its `repo` and `branch` are both set and equal the `head_repo` and `head_ref` of a PR in the snapshot that belongs to a workstream; it takes that PR's workstream. The repo compared is the one the head branch is in, not the PR's own: a session in a repo on `main` is not on the head branch of a fork's PR from the fork's `main`, and a session in the fork is. A PR whose `head_repo` is null matches no session. The rule knows no default branch: a PR in its own repo whose head is that repo's default branch (a PR from `main` into a release branch) takes every session on that branch there, as any head branch does; such a PR is rare and its owner's own, and telling it apart would need the repo's `default_branch`, which a partial snapshot may not hold. Of several such PRs an open one wins over a merged or closed one, then the latest `updated_at`, then the lowest number. A PR's `sessions[]` are the sessions whose `repo` and `branch` equal its `head_repo` and `head_ref`, attached to it or not |
 | G6  | Which PRs are listed | A5 lists every PR in the GitHub snapshot, whatever its state (the snapshot already holds only the open ones and those merged or closed in the last 14 days). A2's `pulls[]` are those of them that belong to the workstream, whatever their state |
 | G7  | The orphan rule      | R8 fires for an open issue that is in no workstream: it is not a workstream's epic and not in any workstream's tree. That includes an open issue under a closed root, and one whose parent is not in the snapshot |
 | G8  | Unattached, no repo  | A live session in no workstream whose `repo` is null is counted in one `unattached` row whose `repo` is null, with `open_issues` and `open_pulls` 0. That row comes last, after the rows by `repo` |
@@ -281,7 +290,9 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 The same queries are MCP tools (`workstreams_overview`, `workstreams_get`, `workstreams_sessions`,
 `workstreams_milestones`, `workstreams_pulls`) so an agent can ask what a person sees;
 `workstreams_get` takes the workstream's id as `ref`. They answer the same documents, so each
-carries `freshness` with every source's `stale_after_s`, and a card's `progress.missing`; what is
+carries `freshness` with every source's `stale_after_s`, a card's `progress.missing` and, for
+`workstreams_sessions`, `state_unknown`; the command line (`<app> workstreams sessions`) prints
+the same document. What is
 not a workstream is a tool error whose text is the 404's document (G11).
 
 ## 6. Web
@@ -293,7 +304,7 @@ zod schemas for section 5, a port, an HTTP adapter and a fake for tests.
 | --- | ----------------- | --------------------------------------------------------------------------------------------- |
 | V1  | Overview          | Freshness banner; attention list; workstream cards (progress bar, PR and session chips)       |
 | V2  | Workstream        | Epic header; issue tree with state, blockers, linked PR and session; PRs; sessions            |
-| V3  | Sessions & teams  | Lineage tree, filter by state and account, age since last activity                            |
+| V3  | Sessions & teams  | Lineage tree, filter by state and account, age since last activity; under the tally, how many sessions are not shown because the tool lists them in a state it does not know (W8) |
 | V4  | Milestones        | Per repo, progress bars, due dates                                                            |
 | V5  | Pull requests     | Grouped by state of checks and review                                                         |
 
@@ -311,6 +322,7 @@ How the views hold up with a real backlog and in the edge cases:
 | W5  | The tab shown again       | The page asks at once. If a request sent before the tab was hidden is still out, a second is not sent beside it: the ask is owed, and sent as soon as that request settles, unless the tab is hidden again first. The ages on screen are counted again at once, since a browser slows or stops a hidden tab's timers |
 | W6  | A request's bounds        | A request is aborted after 20 s (below the poll interval) and when its caller's own abort signal fires, whichever comes first |
 | W7  | Favicon                   | `web/public/favicon.svg`, linked from `index.html` and served with the built app from `/`                |
+| W8  | Sessions not classified   | The sessions view says, in one line under its tally, how many sessions the tool lists in a state it does not know and that each may be live (D16): "Not shown: 2 sessions that the sessions tool lists in a state it does not know. Each may be live." They are not rows, not in the tally, and no filter applies to them: nothing but their number is known. With none, the line is absent. With a count that is not known (`state_unknown` null while a sessions snapshot is held: one stored before the count existed), the line says so instead of saying nothing; with no sessions snapshot at all the banner already says it. When there are such sessions and no others, the empty list says "No sessions to show: none is known to be live", not "none is live" |
 
 ## 7. Running locally
 

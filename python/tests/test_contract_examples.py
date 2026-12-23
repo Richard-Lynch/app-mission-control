@@ -33,6 +33,8 @@ MODELS: dict[str, type[BaseModel]] = {
 }
 NOW = "2026-01-01T12:01:00Z"  # when the read examples were answered (contract/PURPOSE.md)
 EPIC = "acme/rocket#1"
+FORK_PULL = "acme/launchpad#10"  # merged from a fork's `main`, closing an issue of the epic
+ON_MAIN = "33333333-3333-4333-8333-333333333333"  # a session on `main` of acme/launchpad
 
 GITHUB = GithubSnapshot.model_validate(example("snapshot-github"))
 SESSIONS = SessionsSnapshot.model_validate(example("snapshot-sessions"))
@@ -98,16 +100,52 @@ def test_the_pulls_are_the_snapshots_placed() -> None:
     assert answered == sent
     assert [pull.ref for pull in PULLS.pulls] == [
         "acme/launchpad#9",
+        FORK_PULL,
         "acme/rocket#5",
         "acme/rocket#6",
     ]
     assert {pull.ref: pull.workstream for pull in PULLS.pulls} == {
         "acme/launchpad#9": None,
+        FORK_PULL: EPIC,
         "acme/rocket#5": EPIC,
         "acme/rocket#6": EPIC,
     }
     in_workstream = [pull for pull in PULLS.pulls if pull.workstream == EPIC]
     assert WORKSTREAM.pulls == in_workstream
+
+
+def test_a_session_on_the_branch_name_of_a_forks_pull_is_unattached() -> None:
+    """G5, in the examples: a fork's PR from its ``main`` is in the workstream, and the session
+    on ``main`` of the PR's own repo is not on its head branch, so it stays unattached."""
+    fork = next(pull for pull in PULLS.pulls if pull.ref == FORK_PULL)
+    repo = fork.ref.partition("#")[0]
+    assert fork.workstream == EPIC  # so its branch would be evidence, were it this repo's
+    assert fork.head_repo not in {None, repo}
+    on_the_name = [
+        session
+        for session in SESSIONS.data.sessions
+        if (session.repo, session.branch) == (repo, fork.head_ref)
+    ]
+    assert [session.session_id for session in on_the_name] == [ON_MAIN]
+    assert on_the_name[0].attached_to is None  # nothing else would place it
+    assert on_the_name[0].parent_session_id is None
+    assert fork.sessions == []
+    by_id = {node.session_id: node for node in flat(TEAMS.teams)}
+    assert (by_id[ON_MAIN].workstream, by_id[ON_MAIN].attach_reason) == (None, None)
+    assert ON_MAIN not in {session.session_id for session in WORKSTREAM.sessions}
+    # And the rule that does attach, beside it: a same-repo PR's head branch takes its session.
+    same_repo = next(pull for pull in PULLS.pulls if pull.sessions)
+    assert same_repo.head_repo == same_repo.ref.partition("#")[0]
+    attached = by_id[same_repo.sessions[0]]
+    assert (attached.repo, attached.branch) == (same_repo.head_repo, same_repo.head_ref)
+    assert (attached.workstream, attached.attach_reason) == (EPIC, "branch")
+
+
+def test_the_sessions_the_tool_cannot_classify_are_counted_not_listed() -> None:
+    """D16: the read example carries the snapshot's count, and no session stands for them."""
+    assert SESSIONS.data.state_unknown == 2
+    assert TEAMS.state_unknown == SESSIONS.data.state_unknown
+    assert len(flat(TEAMS.teams)) == len(SESSIONS.data.sessions)
 
 
 def test_the_sessions_are_the_snapshots_placed() -> None:
@@ -160,7 +198,11 @@ def test_the_tree_is_the_epic_and_every_descendant() -> None:
     assert WORKSTREAM.tree.ref == EPIC
     descendants = {ref for ref, issue in issues.items() if issue.parent == EPIC}
     assert {node.ref for node in nodes} == {EPIC, *descendants}
-    closing = {issue: pull.ref for pull in GITHUB.data.pulls for issue in pull.closes}
+    closing: dict[str, list[str]] = {}
+    for pull in GITHUB.data.pulls:  # in the snapshot's order: by repo, then number
+        for closed in pull.closes:
+            closing.setdefault(closed, []).append(pull.ref)
+    assert closing["acme/rocket#2"] == [FORK_PULL, "acme/rocket#6"]
     for node in nodes:
         issue = issues[node.ref]
         assert (node.title, node.state, node.state_reason, node.url, node.labels) == (
@@ -172,7 +214,7 @@ def test_the_tree_is_the_epic_and_every_descendant() -> None:
         )
         assert (node.milestone.number if node.milestone else None) == issue.milestone
         assert [blocker.ref for blocker in node.blocked_by] == issue.blocked_by
-        assert node.pulls == ([closing[node.ref]] if node.ref in closing else [])
+        assert node.pulls == closing.get(node.ref, [])
         numbers = [int(child.ref.rsplit("#", 1)[1]) for child in node.children]
         assert numbers == sorted(numbers)
     card = WORKSTREAM.workstream

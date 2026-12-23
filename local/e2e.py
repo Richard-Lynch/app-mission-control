@@ -63,7 +63,7 @@ CREDENTIAL = re.compile(
 READ_ROUTES = {
     "/api/workstreams/overview": ("counts", "attention", "workstreams", "unattached"),
     "/api/workstreams/items/acme/rocket/1": ("workstream", "tree", "pulls", "sessions"),
-    "/api/workstreams/sessions": ("teams",),
+    "/api/workstreams/sessions": ("teams", "state_unknown"),
     "/api/workstreams/milestones": ("milestones",),
     "/api/workstreams/pulls": ("pulls",),
 }

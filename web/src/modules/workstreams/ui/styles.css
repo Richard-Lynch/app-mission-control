@@ -671,6 +671,13 @@ tbody th {
   margin-bottom: var(--gap);
 }
 
+/* Sessions that are counted, not listed (D16): under the tally, and quieter than it. */
+.set-aside {
+  margin-bottom: var(--gap);
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
 /* The states of a request: each its own shape, none of them looks like data. */
 
 .empty {

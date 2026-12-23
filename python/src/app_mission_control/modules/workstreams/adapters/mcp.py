@@ -54,7 +54,11 @@ def build_mcp_server(use_cases: WorkstreamsUseCases) -> FastMCP:
 
     @server.tool(annotations=_READ_ONLY)
     async def sessions() -> SessionsResponse:
-        """Every session, as a forest by crew lineage."""
+        """Every session, as a forest by crew lineage.
+
+        `state_unknown` is how many more the sessions tool lists in a state it does not know:
+        each may be live, and none is in `teams`. Null when that is not known.
+        """
         return await use_cases.sessions()
 
     @server.tool(annotations=_READ_ONLY)

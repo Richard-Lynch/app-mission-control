@@ -8,6 +8,11 @@ One of them is a field, not a size: a PR's ``head_repo`` must be sent, null when
 none. The model lets a snapshot leave it out only so that one stored before the field existed is
 still read; a collector that leaves it out has stopped asking for it, and every PR would then
 lose its sessions without a word (G5).
+
+Another is a count: a sessions snapshot must say how many sessions the tool lists in its state
+``unknown`` (``state_unknown``, a number, D16). The model lets it be absent for the same reason:
+a snapshot stored before the count existed is still read, as null. A collector that leaves it
+out has stopped counting, and those sessions would then go unaccounted for without a word.
 """
 
 from collections.abc import Iterable, Mapping
@@ -51,6 +56,8 @@ def _github_limit_broken(data: GithubData) -> str | None:
 
 
 def _sessions_limit_broken(data: SessionsData) -> str | None:
+    if data.state_unknown is None:  # left out, or sent as null: either way, not a count
+        return STATE_UNKNOWN_MISSING
     attached = (s.attached_to for s in data.sessions if s.attached_to is not None)
     if _number_too_long(attached):
         return _NUMBER_TOO_LONG
@@ -60,6 +67,10 @@ def _sessions_limit_broken(data: SessionsData) -> str | None:
 
 
 HEAD_REPO_MISSING = "a pull has no head_repo: send it, null when GitHub names none"
+STATE_UNKNOWN_MISSING = (
+    "sessions has no state_unknown: send how many sessions the tool lists in a state it does not "
+    "know, 0 when none"
+)
 _NUMBER_TOO_LONG = f"a ref's number is longer than {MAX_REF_NUMBER_DIGITS} digits"
 
 

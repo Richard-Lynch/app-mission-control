@@ -277,6 +277,14 @@ class SessionsResponse(Response):
             "A forest by lineage: a root is a session whose parent is null or not in the snapshot."
         )
     )
+    state_unknown: NonNegativeInt | None = Field(
+        description=(
+            "How many more sessions the sessions tool lists in its state `unknown`: each may be "
+            "live, and none of them is in `teams` or in any other count (D16). Null when it is "
+            "not known: the source never reported, or its snapshot was stored before the count "
+            "existed."
+        )
+    )
 
 
 class MilestonesResponse(Response):

@@ -45,6 +45,31 @@ function SessionItem({ shown, time }: { shown: ShownSession; time: number }) {
   );
 }
 
+/**
+ * D16: the sessions the tool lists in a state it does not know are counted here, never shown as
+ * rows. No filter applies to them: nothing but their number is known. A count that is not known
+ * (a snapshot stored before it existed) is said, not shown as none.
+ */
+function SetAside({ count, reported }: { count: number | null; reported: boolean }) {
+  if (count === null) {
+    return reported ? (
+      <p className="set-aside">
+        Not known: how many sessions the sessions tool lists in a state it does not know. The next
+        sessions snapshot counts them.
+      </p>
+    ) : null;
+  }
+  if (count === 0) {
+    return null;
+  }
+  return (
+    <p className="set-aside">
+      Not shown: {plural(count, 'session')} that the sessions tool lists in a state it does not
+      know. {count === 1 ? 'It' : 'Each'} may be live.
+    </p>
+  );
+}
+
 /** V3. The filters live in the URL, so a filtered view can be reloaded or bookmarked. */
 export function SessionsView({
   api,
@@ -60,7 +85,7 @@ export function SessionsView({
     <>
       <h1>Sessions and teams</h1>
       <Frame polled={polled} what="sessions">
-        {({ freshness, teams }, time) => {
+        {({ freshness, teams, state_unknown }, time) => {
           const all = flattenTeams(teams);
           const accounts = [...new Set(all.map((session) => session.account))].sort();
           const shown = filterTeams(teams, state, account);
@@ -107,9 +132,14 @@ export function SessionsView({
               <p className="tally" role="status">
                 Showing {countMatches(shown)} of {plural(all.length, 'session')}
               </p>
+              <SetAside count={state_unknown} reported={freshness.sessions !== null} />
               {all.length === 0 ? (
                 <Empty
-                  nothing="No sessions: none is live, and none ended in the last 7 days."
+                  nothing={
+                    state_unknown === null || state_unknown === 0
+                      ? 'No sessions: none is live, and none ended in the last 7 days.'
+                      : 'No sessions to show: none is known to be live, and none ended in the last 7 days.'
+                  }
                   freshness={freshness}
                   sources={['sessions']}
                 />

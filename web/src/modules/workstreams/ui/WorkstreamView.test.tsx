@@ -142,7 +142,10 @@ describe('loaded with the example', () => {
       'href',
       'https://github.com/acme/rocket/pull/6',
     );
-    expect(pulls.getByText('Merged')).toBeInTheDocument();
+    expect(
+      pulls.getByRole('link', { name: 'Pad-side notes for the guidance design' }),
+    ).toHaveAttribute('href', 'https://github.com/acme/launchpad/pull/10');
+    expect(pulls.getAllByText('Merged')).toHaveLength(2);
     expect(pulls.queryByRole('link', { name: ID })).toBeNull();
 
     const sessions = region('Sessions');

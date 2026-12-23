@@ -38,8 +38,14 @@ example, the design text decides, and the example changes in a reviewed PR.
 What the dataset shows: one workstream (`acme/rocket#1`) whose tree spans two repos, with a closed
 child, a child with an open PR that is ready to merge, a blocked child and a ready one; an orphan
 issue with a failing PR that comes from a fork (its `head_repo` is not its own repo); a session
-attached by its branch, one by lineage, one explicitly and one unattached; a failed session; and a
-sessions snapshot that is partial.
+attached by its branch, one by lineage, one explicitly and one unattached; a failed session; a
+sessions snapshot that is partial; and two sessions the tool lists in its state `unknown`, which
+are a count (`state_unknown`) and no rows (design D16).
+
+The fork rule (design G5) is in it too: `acme/launchpad#10` is a merged PR from a fork's `main`
+that closes an issue of the workstream, and the unattached session sits on `main` of
+`acme/launchpad` itself. The branch name is the same and the repo is not, so the read examples
+show the session unattached and the PR with no session.
 
 ## Changing a shape
 
