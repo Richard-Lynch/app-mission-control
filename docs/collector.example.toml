@@ -7,7 +7,9 @@
 
 # Where the app is: snapshots go to <app_url>/api/snapshots/... Leave it out to send to the local
 # run: `make collect` hands over its address (http://127.0.0.1:<LOCAL_PORT of project.mk>), so the
-# collector and `make local-up` always agree. Name it only to send somewhere else.
+# collector and `make local-up` always agree. Name it only to send somewhere else; an address
+# exported as APP_MISSION_CONTROL_COLLECTOR_APP_URL does the same for one shell, and `make collect`
+# leaves it as it is.
 # app_url = "http://127.0.0.1:8642"
 
 # One block per source below: each source's options are its own, and all of them are optional.

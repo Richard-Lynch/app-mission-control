@@ -41,8 +41,9 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
-    # Back after a Docker or host restart, until `make local-down`.
-    restart: unless-stopped
+    # Back after a Docker or host restart, until `make local-down`. The end-to-end test asks for
+    # no restart (local/e2e.py): what a killed test left must stay stopped once it stops.
+    restart: ${LOCAL_RESTART:-unless-stopped}
     # The app writes its volume and nothing else.
     read_only: true
     tmpfs:

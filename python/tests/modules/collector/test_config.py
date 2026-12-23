@@ -26,6 +26,12 @@ from app_mission_control.modules.snapshots.ports.models import (
 from tests.modules.collector.conftest import EXAMPLE_CONFIG, LOCAL_RUN
 from tests.modules.collector.conftest import MINIMAL_CONFIG as MINIMAL
 
+MOVED_INTERVAL = (
+    "no longer a top-level key: each source has its own, so set `interval_s` under [github] and "
+    "under [sessions]"
+)
+"""What the error for the removed top-level ``interval_s`` says: where it went."""
+
 
 @pytest.fixture
 def file(tmp_path: Path) -> Path:
@@ -111,8 +117,8 @@ def test_a_missing_file_is_a_clear_error_naming_it(file: Path) -> None:
         ("", "is invalid: app_url: Field required"),
         ('app_url = "not a url"', "is invalid: app_url: "),
         ('app_url = "ftp://127.0.0.1"', "is invalid: app_url: "),
-        # No interval for every source: each section has its own (`[github] interval_s`).
-        (MINIMAL + "interval_s = 300", "is invalid: interval_s: Extra inputs are not permitted"),
+        # No interval for every source: each section has its own, and the error says so.
+        (MINIMAL + "interval_s = 300", f"is invalid: interval_s: {MOVED_INTERVAL}"),
         (MINIMAL + "interval = 60", "is invalid: interval: Extra inputs are not permitted"),
         (MINIMAL + "[gitlab]\nowners = []", "is invalid: gitlab: Extra inputs are not permitted"),
     ],
@@ -123,6 +129,15 @@ def test_an_invalid_file_is_a_clear_error_naming_it(file: Path, content: str, pr
         TomlConfigLoader(file).load()
     assert str(raised.value).startswith(f"collector config {file} ")
     assert problem in str(raised.value)
+
+
+def test_only_the_top_level_interval_is_said_to_have_moved(file: Path) -> None:
+    """A source's own unknown key is an unknown key: nothing moved there."""
+    file.write_text(MINIMAL + "interval_s = 300\n[sessions]\ninterval = 5\n")
+    with pytest.raises(ConfigError) as raised:
+        TomlConfigLoader(file).load()
+    assert str(raised.value).count("no longer a top-level key") == 1
+    assert "sessions.interval: Extra inputs are not permitted" in str(raised.value)
 
 
 def test_every_problem_of_an_invalid_file_is_named(file: Path) -> None:

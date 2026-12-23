@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -146,6 +148,9 @@ class Watched:
         if source in self.stuck:
             await asyncio.Event().wait()
         outcome = self.outcomes[source].pop(0)
+        if outcome == "raises":
+            msg = f"the {source} source broke"
+            raise RuntimeError(msg)
         if outcome == "no config":
             msg = "collector config not found: x.toml"
             raise ConfigError(msg)
@@ -160,13 +165,19 @@ class Watched:
         await asyncio.sleep(0)
 
 
-def watch(watched: Watched, *args: str) -> list[tuple[str, str]]:
-    """Run ``run --watch`` until ``watched`` stops it; each line's source and outcome."""
+def watch_result(watched: Watched, *args: str) -> Result:
+    """Run ``run --watch`` until ``watched`` stops it, and nothing else does."""
     app = typer.Typer()
     app.add_typer(build_cli(watched, watched.sleep), name="collector", callback=logs_to_stderr)
     result = CliRunner().invoke(app, ["collector", "run", "--watch", *args])
     assert isinstance(result.exception, ExceptionGroup)
     assert [type(error) for error in result.exception.exceptions] == [WatchStoppedError]
+    return result
+
+
+def watch(watched: Watched, *args: str) -> list[tuple[str, str]]:
+    """Run ``run --watch`` until ``watched`` stops it; each line's source and outcome."""
+    result = watch_result(watched, *args)
     lines = [json.loads(line)["results"] for line in result.stdout.splitlines()]
     assert all(len(results) == 1 for results in lines)  # a line is one source's cycle
     return [(results[0]["source"], results[0]["outcome"]) for results in lines]
@@ -205,6 +216,100 @@ def test_watch_takes_the_sources_chosen() -> None:
 def test_watch_reports_a_config_that_broke_and_keeps_going() -> None:
     watched = Watched({"sessions": ["no config", "sent"]}, stuck=("github",), cycles=2)
     assert watch(watched) == [("sessions", "sent")]
+
+
+def test_a_source_that_raises_is_logged_and_tries_again_after_its_interval() -> None:
+    """Not a failure the service reports: an exception nothing expected, out of ``run`` itself."""
+    watched = Watched({"github": ["sent"], "sessions": ["raises", "sent", "raises"]})
+    result = watch_result(watched)
+    lines = [json.loads(line)["results"][0] for line in result.stdout.splitlines()]
+    assert [line["outcome"] for line in lines if line["source"] == "sessions"] == ["sent"]
+    assert sorted(watched.slept) == [60, 60, 60, 900]  # its interval, after a raise as after a send
+    assert result.stderr.count("watch_cycle_raised") == 2
+    assert "RuntimeError: the sessions source broke" in result.stderr  # with its traceback
+    assert "retry_in_s=60" in result.stderr
+
+
+def test_a_source_that_raises_leaves_the_other_sources_clock_alone() -> None:
+    watched = Watched({"github": ["raises"], "sessions": ["sent", "sent", "sent"]})
+    assert watch(watched) == [("sessions", "sent")] * 3
+    assert sorted(watched.slept) == [60, 60, 60, 900]  # GitHub's waits its own 900 s to retry
+
+
+def test_the_real_service_keeps_watching_a_source_whose_adapter_raises(
+    loader: StaticLoader, github: FakeSource, sender: RecordingSender
+) -> None:
+    """The service turns a source's own errors into a report; anything else comes out of it."""
+    broken = FakeSource("sessions", RuntimeError("the sessions source broke"))
+    service = CollectorService(
+        loader=loader,
+        sources=(github, broken),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    watched = Watched({}, cycles=2)
+    app = typer.Typer()
+    app.add_typer(build_cli(service, watched.sleep), name="collector", callback=logs_to_stderr)
+    result = CliRunner().invoke(app, ["collector", "run", "--watch"])
+    assert isinstance(result.exception, ExceptionGroup)
+    assert [type(error) for error in result.exception.exceptions] == [WatchStoppedError]
+    assert len(broken.configs) == 2  # it raised, waited its interval, and was asked again
+    assert sorted(watched.slept) == [60, 60, 900]
+    (line,) = result.stdout.splitlines()  # GitHub's cycle, sent all the same
+    assert json.loads(line)["results"] == [{"source": "github", "outcome": "sent", "detail": None}]
+    assert result.stderr.count("watch_cycle_raised") == 2
+
+
+def test_a_repeated_source_is_watched_once() -> None:
+    watched = Watched({"sessions": ["sent"]}, cycles=1)
+    assert watch(watched, "--source", "sessions", "--source", "sessions") == [("sessions", "sent")]
+    assert watched.slept == [60]  # one clock, not two
+
+
+def test_a_repeated_source_is_collected_once(
+    service: CollectorService, github: FakeSource, sessions: FakeSource
+) -> None:
+    use_cases = RecordingUseCases([SENT])
+    args = ("--source", "sessions", "--source", "github", "--source", "sessions")
+    assert invoke(use_cases, "run", *args).exit_code == 0
+    assert use_cases.runs == [(None, ["sessions", "github"])]
+    result = invoke(service, "run", "--source", "github", "--source", "github")
+    assert [line["source"] for line in json.loads(result.stdout)["results"]] == ["github"]
+    assert (len(github.configs), len(sessions.configs)) == (1, 0)
+
+
+def test_the_report_alone_goes_to_stdout_and_the_logs_to_stderr(tmp_path: Path) -> None:
+    """The command as the host runs it, in a process of its own: ``make collect | jq`` works."""
+    file = tmp_path / "collector.toml"
+    file.write_text(
+        'app_url = "http://127.0.0.1:9"\n[sessions]\ncommand = "no-such-sessions-tool"\n'
+    )
+    command = "from app_mission_control.cli import app; app()"
+    args = ("collector", "run", "--source", "sessions", "--config", str(file))
+    done = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] this interpreter, fixed arguments
+        [sys.executable, "-c", command, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 1, done.stderr
+    (line,) = done.stdout.splitlines()  # the report and nothing else
+    assert [result["outcome"] for result in json.loads(line)["results"]] == ["failed"]
+    for event in ("sessions_command_failed", "collection_failed"):
+        assert event in done.stderr
+        assert event not in done.stdout
+
+
+def test_a_watch_prints_reports_alone_to_stdout_and_the_logs_to_stderr() -> None:
+    watched = Watched({"sessions": ["no config", "raises", "sent"]}, stuck=("github",))
+    result = watch_result(watched)
+    assert [json.loads(line)["results"][0]["outcome"] for line in result.stdout.splitlines()] == [
+        "sent"
+    ]
+    for logged in ("collector config not found: x.toml", "watch_cycle_raised"):
+        assert logged in result.stderr
 
 
 def test_watch_does_not_start_without_a_config(tmp_path: Path) -> None:

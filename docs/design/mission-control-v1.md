@@ -271,14 +271,24 @@ defaults. No write actions.
   on an interval of its own from its section of the config (`interval_s`): 900 s for GitHub, whose
   cycle spends rate-limit points the host's other tools share (D14) and takes minutes, and 60 s
   for sessions, which are local and cheap. The two run side by side, so a slow or failed collection
-  of one never delays the other. A source is stale (R1) after its own limit: 15 minutes, and 30 for
+  of one never delays the other, and an exception out of one is logged and retried after that
+  source's interval: nothing a round does ends the watch. The collector writes its JSON report to
+  stdout and its logs to stderr. An app address already in the environment
+  (`APP_MISSION_CONTROL_COLLECTOR_APP_URL`) is not replaced by the local run's. A source is stale (R1) after its own limit: 15 minutes, and 30 for
   GitHub (two of its intervals). Scheduling it permanently is a Mac configuration change and is
   tracked separately.
 - The app serves the built web app itself, from the directory `APP_MISSION_CONTROL_WEB_DIR` names
   (the local run's image sets it), behind the same request guard as the API: one origin, no CORS.
+  It serves the directory's own files only: a symbolic link in it, to a file or to a directory, is
+  not followed.
 - `make e2e` starts the local run's image under another name and port, sends the invented example
   snapshots and checks every view's route, the web app, the request guard, the loopback-only port
   and that the snapshots survive a restart. It runs with `make smoke`, which CI requires.
+  The name and the port are the checkout's own (the port is derived from the name, 18000 to
+  18999), so two checkouts never want the same one. A stopped run leaves no container running:
+  an interrupt or a termination signal removes what the run made; a run killed outright cannot,
+  so the test's container has no restart policy (the local run keeps `unless-stopped`) and ends
+  itself ten minutes after it started, and the checkout's next run removes it.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented
