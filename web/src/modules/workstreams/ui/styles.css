@@ -419,6 +419,108 @@ h3 {
   font-weight: 600;
 }
 
+/* A fold: one line that shows or hides the rows behind its count. The chevron turns when open. */
+
+h4 {
+  margin: 0;
+  font-size: inherit;
+}
+
+.groups,
+.scope,
+.scope-picks {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.group > .rows {
+  margin-top: 0.375rem;
+}
+
+.fold {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.625rem;
+  background: var(--strip);
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold::before {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  margin: 0 0.125rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+
+.fold[aria-expanded='true']::before {
+  transform: rotate(45deg);
+}
+
+/* A count keeps its digits together: only the name beside it may break. */
+.fold .count,
+.pick .count {
+  flex: none;
+  overflow-wrap: normal;
+}
+
+.fold .count {
+  margin-left: auto;
+}
+
+/* The scope: what the list is narrowed to, in words, and the owners and repos to choose from. */
+
+.scope {
+  margin-bottom: 0.75rem;
+}
+
+.scope .tally {
+  margin-top: 0;
+}
+
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.picks > li {
+  max-width: 100%;
+}
+
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.625rem;
+  background: var(--strip);
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  color: var(--ink);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+
+/* Chosen: a heavier frame, a check and bold, never a colour alone. */
+.pick[aria-current='true'] {
+  border: 2px solid var(--ink);
+  font-weight: 700;
+}
+
 .tags {
   display: flex;
   flex-wrap: wrap;

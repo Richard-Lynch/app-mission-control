@@ -3,11 +3,11 @@
 // view asks the server only for `/`, whatever serves it and with no history-fallback rule.
 import { useSyncExternalStore } from 'react';
 
-import type { SessionFilter } from '../domain/rules.ts';
-import { isSessionFilter, refFromPath, refPath } from '../domain/rules.ts';
+import type { Scope, SessionFilter } from '../domain/rules.ts';
+import { EVERYTHING, isSessionFilter, refFromPath, refPath, scopeOf } from '../domain/rules.ts';
 
 export type Route =
-  | { view: 'overview' }
+  | { view: 'overview'; scope: Scope }
   | { view: 'workstream'; id: string }
   | { view: 'sessions'; state: SessionFilter; account: string | null }
   | { view: 'milestones' }
@@ -19,7 +19,8 @@ const WORKSTREAM = '/workstreams/';
 export function parseRoute(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#/, '').split('?');
   if (path === '' || path === '/') {
-    return { view: 'overview' };
+    const params = new URLSearchParams(query);
+    return { view: 'overview', scope: scopeOf(params.getAll('owner'), params.getAll('repo')) };
   }
   if (path === '/milestones' || path === '/pulls') {
     return { view: path === '/pulls' ? 'pulls' : 'milestones' };
@@ -40,6 +41,19 @@ export function parseRoute(hash: string): Route {
 export const OVERVIEW_HREF = '#/';
 export const MILESTONES_HREF = '#/milestones';
 export const PULLS_HREF = '#/pulls';
+
+/**
+ * The overview with its attention scoped to owners or repos (`#/?owner=acme&repo=acme%2Frocket`);
+ * no scope leaves the URL bare.
+ */
+export function overviewHref(scope: Scope = EVERYTHING): string {
+  const params = new URLSearchParams([
+    ...scope.owners.map((owner) => ['owner', owner]),
+    ...scope.repos.map((repo) => ['repo', repo]),
+  ]);
+  const query = params.toString();
+  return query === '' ? OVERVIEW_HREF : `${OVERVIEW_HREF}?${query}`;
+}
 
 export function workstreamHref(id: string): string {
   return `#${WORKSTREAM}${refPath(id)}`;
