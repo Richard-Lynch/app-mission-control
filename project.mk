@@ -63,10 +63,12 @@ ifeq ($(IN_DEVCONTAINER),1)
 e2e: web-build ## end-to-end: build and start the local run's image under a name and port of this checkout's own, send the example snapshots, check the views' API, the web app and the request guard; a killed run's container stops by itself
 	python3 local/e2e.py
 
-# docs/screenshots/ is the committed copy of the screenshots that run writes to logs/e2e/. This
-# is the one way it is brought in step: the run first, so the copy is of a run that passed.
+# docs/screenshots/ is the committed copy of the screenshots that run writes to logs/e2e/, and
+# the run fails when the two differ. This is the one way the copy is brought in step: the same
+# run first, told not to hold the committed ones to itself, so the copy is of a run that passed.
 .PHONY: screenshots
-screenshots: e2e ## run the end-to-end test, then copy its screenshots (logs/e2e/) over docs/screenshots/, naming each file that changed: commit them
+screenshots: web-build ## run the end-to-end test, then copy its screenshots (logs/e2e/) over docs/screenshots/, naming each file that changed: look at them, then commit them
+	E2E_SCREENSHOTS=refresh python3 local/e2e.py
 	python3 local/screenshots.py
 
 # CI's required `make smoke` check (the python workflow, the template's) builds the production

@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from browser import Browser, BrowserError, pull
+from screenshots import COMMITTED, compare
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "contract" / "examples"
@@ -624,6 +625,33 @@ def check_fits(browser: Browser, what: str) -> None:
     )
 
 
+def check_committed_screenshots() -> None:
+    """docs/screenshots/ is this run's screenshots, byte for byte: a page is held still for its
+    shot (`steady`), so a difference is a change in what the page shows, never the time of day.
+
+    `make screenshots` is the run that is allowed to differ (E2E_SCREENSHOTS=refresh): it copies
+    the run's screenshots over the committed ones afterwards.
+    """
+    if os.environ.get("E2E_SCREENSHOTS") == "refresh":
+        return
+    differ = sorted(
+        f"{name} ({became})"
+        for name, became in compare(SHOTS, COMMITTED).items()
+        if became != "unchanged"
+    )
+    where = COMMITTED.relative_to(ROOT)
+    check(
+        f"{where}/ holds this run's screenshots, byte for byte"
+        + (
+            f": not {', '.join(differ)}. `make screenshots` refreshes them: look at what"
+            " changed, then commit them"
+            if differ
+            else ""
+        ),
+        not differ,
+    )
+
+
 def check_narrow_screen() -> None:
     """The built web app, laid out by a real browser engine on a 360 px screen (design section 1).
 
@@ -675,6 +703,7 @@ def check_narrow_screen() -> None:
             f"the views' screenshots are in {SHOTS.relative_to(ROOT)}/",
             len(list(SHOTS.glob("*.png"))) == 2 * 2 * len(views),
         )
+        check_committed_screenshots()
 
         add_backlog(snapshots)
         send(snapshots, "the example with a backlog")

@@ -20,14 +20,15 @@ WRITTEN = ROOT / "logs" / "e2e"
 COMMITTED = ROOT / "docs" / "screenshots"
 
 
-def refresh(written: Path, committed: Path) -> dict[str, str]:
-    """Make `committed` hold exactly the screenshots in `written`; say what became of each name."""
+def compare(written: Path, committed: Path) -> dict[str, str]:
+    """What a refresh would do with each screenshot's name, and nothing done: `added` (the run
+    wrote it and it is not committed), `updated` (its bytes differ), `removed` (committed, and
+    the run does not write it) or `unchanged`."""
     fresh = {shot.name: shot for shot in sorted(written.glob("*.png"))}
     if not fresh:
         raise FileNotFoundError(
             f"no screenshot in {written}: the end-to-end test writes them (`make e2e`)"
         )
-    committed.mkdir(parents=True, exist_ok=True)
     outcome: dict[str, str] = {}
     for name, shot in fresh.items():
         copy = committed / name
@@ -37,12 +38,21 @@ def refresh(written: Path, committed: Path) -> dict[str, str]:
             outcome[name] = "updated"
         else:
             outcome[name] = "unchanged"
-            continue
-        shutil.copyfile(shot, copy)
     for copy in sorted(committed.glob("*.png")):
         if copy.name not in fresh:
-            copy.unlink()
             outcome[copy.name] = "removed"
+    return outcome
+
+
+def refresh(written: Path, committed: Path) -> dict[str, str]:
+    """Make `committed` hold exactly the screenshots in `written`; say what became of each name."""
+    outcome = compare(written, committed)
+    committed.mkdir(parents=True, exist_ok=True)
+    for name, became in outcome.items():
+        if became == "removed":
+            (committed / name).unlink()
+        elif became != "unchanged":
+            shutil.copyfile(written / name, committed / name)
     return outcome
 
 
