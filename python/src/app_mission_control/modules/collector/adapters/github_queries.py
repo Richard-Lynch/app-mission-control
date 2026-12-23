@@ -8,10 +8,20 @@ field names were confirmed against the live API: an issue's ``parent``, ``subIss
 
 Page sizes keep one request far below GitHub's node limit: the widest, a page of PRs with their
 checks, asks for at most 50 x (100 + 20) nodes.
+
+An item's nested lists (labels, assignees, blocked-by, closing issues, check contexts) come with
+the item, one page of each. That page holds them all for nearly every item; for the one whose
+list is longer, the list alone is asked for again, by the item's number, and paged to its end
+(the ``ISSUE_*`` and ``PULL_*`` documents). A cycle in which no list overflows sends none of them.
 """
 
 _RATE_LIMIT = "rateLimit { cost remaining }"
 _PAGE = "totalCount pageInfo { hasNextPage endCursor }"
+
+_CHECK_CONTEXT = """__typename
+        ... on CheckRun { name status conclusion }
+        ... on StatusContext { context state }"""
+_ITEM_REF = "number repository { nameWithOwner }"
 
 _REPO_FIELDS = """
 fragment RepoFields on Repository {
@@ -42,24 +52,22 @@ fragment IssueFields on Issue {
 }
 """
 
-_PULL_FIELDS = """
-fragment PullFields on PullRequest {
+_PULL_FIELDS = f"""
+fragment PullFields on PullRequest {{
   number title state isDraft url headRefName baseRefName createdAt updatedAt mergedAt closedAt
-  repository { nameWithOwner }
-  author { login }
+  repository {{ nameWithOwner }}
+  author {{ login }}
   reviewDecision mergeStateStatus
-  closingIssuesReferences(first: 20) { totalCount nodes { number repository { nameWithOwner } } }
-  statusCheckRollup {
-    contexts(first: 100) {
+  closingIssuesReferences(first: 20) {{ totalCount nodes {{ {_ITEM_REF} }} }}
+  statusCheckRollup {{
+    contexts(first: 100) {{
       totalCount
-      nodes {
-        __typename
-        ... on CheckRun { name status conclusion }
-        ... on StatusContext { context state }
-      }
-    }
-  }
-}
+      nodes {{
+        {_CHECK_CONTEXT}
+      }}
+    }}
+  }}
+}}
 """
 
 OWNER_REPOS = f"""
@@ -172,3 +180,51 @@ query RecentPulls($owner: String!, $name: String!, $after: String) {{
 {_PULL_FIELDS}"""
 """Merged and closed PRs, latest update first: the source stops at the first one last updated
 before the window (GitHub has no ``since`` filter for PRs)."""
+
+
+def _nested(name: str, item: str, selection: str) -> str:
+    """The document that pages one nested list of one item, by the item's number."""
+    return f"""
+query {name}($owner: String!, $name: String!, $number: Int!, $after: String) {{
+  {_RATE_LIMIT}
+  repository(owner: $owner, name: $name) {{
+    {item}(number: $number) {{
+      {selection}
+    }}
+  }}
+}}
+"""
+
+
+ISSUE_LABELS = _nested(
+    "IssueLabels", "issue", f"labels(first: 100, after: $after) {{ {_PAGE} nodes {{ name }} }}"
+)
+ISSUE_ASSIGNEES = _nested(
+    "IssueAssignees",
+    "issue",
+    f"assignees(first: 100, after: $after) {{ {_PAGE} nodes {{ login }} }}",
+)
+ISSUE_BLOCKED_BY = _nested(
+    "IssueBlockedBy",
+    "issue",
+    f"blockedBy(first: 100, after: $after) {{ {_PAGE} nodes {{ {_ITEM_REF} }} }}",
+)
+PULL_CLOSING_ISSUES = _nested(
+    "PullClosingIssues",
+    "pullRequest",
+    f"closingIssuesReferences(first: 100, after: $after) {{ {_PAGE} nodes {{ {_ITEM_REF} }} }}",
+)
+PULL_CHECKS = _nested(
+    "PullChecks",
+    "pullRequest",
+    f"""statusCheckRollup {{
+        contexts(first: 100, after: $after) {{
+          {_PAGE}
+          nodes {{
+            {_CHECK_CONTEXT}
+          }}
+        }}
+      }}""",
+)
+"""The check contexts of a PR's head commit: a PR with more than 100 is rare, and its
+``checks.state`` is only right once every one of them is read."""
