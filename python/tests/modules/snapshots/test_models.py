@@ -402,7 +402,7 @@ def test_a_pull_without_a_head_repo_reads_as_null() -> None:
     for pull in (without, {**without, "head_repo": None}):
         snapshot = SNAPSHOT.validate_python(changed(document, PULL, pull))
         assert isinstance(snapshot, GithubSnapshot)
-        read = {pull.ref: pull for pull in snapshot.data.pulls}[from_a_fork["ref"]]
+        (read,) = [sent for sent in snapshot.data.pulls if sent.ref == from_a_fork["ref"]]
         assert read.head_repo is None
         assert value_at(json.loads(snapshot.model_dump_json()), (*PULL, "head_repo")) is None
 
