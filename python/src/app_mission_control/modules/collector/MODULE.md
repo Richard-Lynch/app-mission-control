@@ -104,7 +104,9 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   short names too: a row with any other is unreadable. A name that is not one short line without
   a path separator is not sent (the session is, unnamed; `session_names_not_sent` counts them in
   the host's log, and the attach rules still see the tool's name), and what git prints as the
-  branch is sent only when it is one by the contract, else null (design D17). Git runs with config that cannot execute a program from
+  branch is sent only when it is one by the contract, else null, which can be a branch git itself
+  accepts (over 255 characters, or holding a control character git allows);
+  `session_branches_not_sent` counts those sessions in the host's log (design D17). Git runs with config that cannot execute a program from
   the directory, and only subcommands that read refs and config.
 - What the tool has and the contract does not: its states `waiting` (sent as `idle` with `waiting`
   true), `shell` (`idle`) and `starting` (`busy`); a row whose state is `unknown`, or that cannot

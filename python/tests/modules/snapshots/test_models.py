@@ -478,3 +478,21 @@ def test_pydantic_and_python_read_a_pattern_alike(
             accepted = False
         by_python = compiled.fullmatch(probe) is not None and 0 < len(probe) <= longest
         assert accepted == by_python, (pattern, probe)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "adapter", "value"),
+    [
+        (SAFE_NAME_PATTERN, SAFE_NAME, "a1\n"),
+        (SESSION_NAME_PATTERN, SESSION_NAME, "guidance-lead\n"),
+        (BRANCH_PATTERN, BRANCH_NAME, "feat/x\n"),
+    ],
+)
+def test_a_search_in_python_takes_a_final_line_break_that_a_full_match_does_not(
+    pattern: str, adapter: TypeAdapter[str], value: str
+) -> None:
+    """Why "alike" is said of a full match only: a reader that searches is more lenient."""
+    assert re.search(pattern, value) is not None
+    assert re.fullmatch(pattern, value) is None
+    with pytest.raises(ValidationError):
+        adapter.validate_python(value)

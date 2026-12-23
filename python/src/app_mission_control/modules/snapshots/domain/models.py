@@ -46,17 +46,21 @@ DIRECTORY_NAME_PATTERN = (
 REPO_PATTERN = rf"^{_NAME}/{_NAME}$"
 # What a sessions tool prints is its text, and the app stores and shows it: each field below takes
 # only the shape its real values have (design section 4.2), so a path or a line of free text in
-# its place is refused here and never sent by the collector. Each pattern is written to read the
-# same in pydantic's regex engine, Python's ``re`` and a JSON Schema reader's, since the API's and
-# the tools' schemas publish it.
+# its place is refused here and never sent by the collector. The API's and the tools' schemas
+# publish each pattern, so each is written to read the same in pydantic's regex engine and in
+# Python's ``re`` under a full match (``re.fullmatch``). Not under a search: Python's ``$`` also
+# matches before a final line break, so ``re.search``, which is how a JSON Schema validator in
+# Python applies a pattern, takes a value that ends in one where pydantic and a full match do not.
 SAFE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 """A plain short name (an account, a session's id): never a path or a sentence."""
 SESSION_NAME_PATTERN = rf"^{_IN_NAME}+$"
 """A session's name: one line with no path separator, so not a path."""
 MAX_SESSION_NAME_CHARS = 80
-# A branch as git allows one, near enough: no space, no control character and none of the
-# characters git refuses in a ref (~ ^ : ? * [ and the backslash), and no leading slash. So an
-# absolute path, a home or a drive path, and a sentence are not branches; "feat/x" is.
+# A branch: no space, none of the characters git refuses in a ref (~ ^ : ? * [ and the
+# backslash) and no leading slash, as in git; and, the contract's own and tighter than git's, at
+# most MAX_BRANCH_CHARS characters and none of the control characters above (git refuses only the
+# ASCII ones). So an absolute path, a home or a drive path, and a sentence are not branches;
+# "feat/x" is.
 _NOT_IN_BRANCH = rf" ~^:?*\[\\{_CONTROL}"
 BRANCH_PATTERN = rf"^[^/{_NOT_IN_BRANCH}][^{_NOT_IN_BRANCH}]*$"
 MAX_BRANCH_CHARS = 255

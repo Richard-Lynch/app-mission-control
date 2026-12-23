@@ -914,6 +914,52 @@ async def test_what_git_prints_that_is_no_branch_is_not_sent(tmp_path: Path, pri
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("printed", ["x" * 256, "feat/a\u0085b", "feat/a\u2028b", A_PATH])
+async def test_sessions_whose_branch_is_not_sent_are_counted_in_the_hosts_log(
+    tmp_path: Path, printed: str
+) -> None:
+    """D17: git accepts the first three (the cap and these characters are the contract's own)."""
+
+    class OddGit(HostRunner):
+        async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
+            if argv[0] == "git" and "symbolic-ref" in argv and str(odd) in argv:
+                return answer(f"{printed}\n")
+            return await super().run(argv, timeout_s=timeout_s)
+
+    remote = "git@github.com:acme/rocket.git"
+    odd = await checkout(tmp_path / "odd", remote=remote)
+    fine = await checkout(tmp_path / "fine", remote=remote, branch="feat/x")
+    detached = await checkout(tmp_path / "detached", remote=remote)
+    await detach(detached)
+    rows = [
+        row(cwd=str(odd)),
+        row(CHILD, cwd=str(odd)),
+        row("cccccccc-0000-4000-8000-000000000003", cwd=str(fine)),
+        row("cccccccc-0000-4000-8000-000000000004", cwd=str(detached)),
+        row("cccccccc-0000-4000-8000-000000000005"),
+    ]
+    with structlog.testing.capture_logs() as logs:
+        collection = await collect(OddGit(answer(listing(*rows))))
+    assert sorted(str(session.branch) for session in sent(collection)) == [
+        *["None"] * 4,
+        "feat/x",
+    ]
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [log["count"] for log in logs if log["event"] == "session_branches_not_sent"] == [2]
+    assert printed not in collection.model_dump_json()
+
+
+@pytest.mark.anyio
+async def test_no_branch_refused_logs_nothing(tmp_path: Path) -> None:
+    """A detached head and a directory that is gone have no branch: that is not a refusal."""
+    work = await checkout(tmp_path / "rocket", remote="git@github.com:acme/rocket.git")
+    await detach(work)
+    with structlog.testing.capture_logs() as logs:
+        await collect(HostRunner(answer(listing(row(cwd=str(work)), row(CHILD)))))
+    assert [log for log in logs if log["event"] == "session_branches_not_sent"] == []
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "branch", ["feat/guidance-loop", "release/v1.2.3", "30-fix-the-thing", "bot/a_b/c-1.3.0"]
 )

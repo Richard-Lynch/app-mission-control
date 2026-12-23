@@ -12,7 +12,8 @@ sources, which may hold host paths (the detail is logged on the host instead), a
 sent only when it is a plain short name: a row that names any other is unreadable, and so is one
 whose session id or crew parent is not a plain short name. A name that is not a short line
 without a path separator is not sent: its session is, unnamed, and the count is logged on the
-host (design D17). A session whose state the tool does not know is set aside without making the
+host; so is the count of sessions whose branch the contract does not take, sent with no branch
+(design D17). A session whose state the tool does not know is set aside without making the
 snapshot partial (design D16).
 """
 
@@ -139,6 +140,9 @@ class SessionsSource:
         unnamed = sum(1 for row in sendable if row.shown_name != row.sent_name)
         if unnamed:
             structlog.get_logger(__name__).info("session_names_not_sent", count=unnamed)
+        no_branch = sum(1 for row in sendable if git.branch_refused(row.cwd))
+        if no_branch:
+            structlog.get_logger(__name__).info("session_branches_not_sent", count=no_branch)
         return _collection(accounts, sessions, problems)
 
     async def _listing(self, command: str) -> tuple[CcsListing, int]:

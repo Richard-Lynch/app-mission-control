@@ -4,7 +4,9 @@ Two read-only git commands per directory, through the command runner. Every way 
 directory is gone, is not a checkout, has no GitHub remote, git is missing or hangs) answers with
 nulls, never an error: most ended sessions' directories no longer exist. The path goes to git and
 nowhere else. What git prints as the branch is sent only when it is one by the contract (design
-section 4.2): anything else, a path or a line of text, is no branch.
+section 4.2): anything else, a path or a line of text, is sent as no branch. The contract's
+length cap and its control-character rule are its own, tighter than git's, so a branch git
+accepts can be refused too: the inspector remembers which directories' were (``branch_refused``).
 """
 
 import re
@@ -82,6 +84,11 @@ class GitInspector:
     def __init__(self, runner: CommandRunner) -> None:
         self._runner = runner
         self._seen: dict[str, Checkout] = {}
+        self._refused: set[str] = set()
+
+    def branch_refused(self, directory: str | None) -> bool:
+        """Whether git printed a branch for ``directory`` that the contract does not take."""
+        return directory in self._refused
 
     async def inspect(self, directory: str | None) -> Checkout:
         """The checkout at ``directory``.
@@ -103,8 +110,11 @@ class GitInspector:
         repo = github_repo(remote) if remote else None
         if repo is None:
             return NO_CHECKOUT
-        branch = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
-        return Checkout(repo=repo, branch=branch_name(branch))
+        printed = await self._git(directory, "symbolic-ref", "--short", "-q", "HEAD")
+        branch = branch_name(printed)
+        if printed and branch is None:
+            self._refused.add(directory)
+        return Checkout(repo=repo, branch=branch)
 
     async def _git(self, directory: str, *args: str) -> str | None:
         """One git command's output, stripped; None when it failed in any way."""

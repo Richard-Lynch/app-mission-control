@@ -27,8 +27,12 @@ Validate, store and list the latest snapshot each collector source sent (design 
   already holds is still read: a snapshot stored before `head_repo` existed loads, as null.
 - The models hold what a sessions tool prints to a shape (design D17): an account, a session's
   id and its parent are plain short names, a name is one short line that is not a path, a branch
-  is one git allows. The patterns are in `domain/models.py`, published in the API's and the
-  tools' schemas, and written to read alike in pydantic's engine and Python's `re`.
+  has no character git refuses and is capped (the cap and the control-character rule are the
+  contract's own, tighter than git's). The patterns are in `domain/models.py`, published in the
+  API's and the tools' schemas, and written to read alike in pydantic's engine and in Python's
+  `re` under a full match; under a search (`re.search`, as a JSON Schema validator in Python
+  uses) Python's `$` also matches before a final line break, so a value ending in one passes
+  there and not here.
 - `GET /api/snapshots` (and `<app> snapshots list`) lists each source as `reported`, `absent` or
   `unreadable`, with `collected_at`, `received_at`, `complete`, `errors` and item counts.
 - No MCP tools: ingest is not an agent's tool, and what an agent reads is `workstreams`'.
