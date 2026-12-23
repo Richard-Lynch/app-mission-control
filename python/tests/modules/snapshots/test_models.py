@@ -28,6 +28,8 @@ MILESTONE: Path = ("data", "milestones", 0)
 REPO: Path = ("data", "repos", 0)
 LIVE: Path = ("data", "sessions", 0)  # a busy session
 ENDED: Path = ("data", "sessions", 3)  # a failed one
+OPTIONAL: dict[str, set[str]] = {"pulls": {"head_repo"}}
+"""Per list of ``data``, the fields a snapshot may leave out: those added after schema 1 shipped."""
 
 
 @pytest.mark.parametrize(
@@ -120,6 +122,9 @@ GITHUB_VIOLATIONS: list[tuple[Path, object]] = [
     ((*PULL, "draft"), None),
     ((*PULL, "url"), "https://example.com/pull/9"),
     ((*PULL, "head_ref"), None),
+    ((*PULL, "head_repo"), "launchpad"),
+    ((*PULL, "head_repo"), "/home/tester/launchpad"),
+    ((*PULL, "head_repo"), ""),
     ((*PULL, "base_ref"), ""),
     ((*PULL, "author"), None),
     ((*PULL, "closes"), ["#7"]),
@@ -237,7 +242,11 @@ def test_the_nullable_session_fields_accept_null(field: str) -> None:
 
 @pytest.mark.parametrize("name", ["snapshot-github", "snapshot-sessions"])
 def test_every_field_is_required(name: str) -> None:
-    """No field has a default: a collector that leaves one out is told, not guessed for."""
+    """No field has a default: a collector that leaves one out is told, not guessed for.
+
+    But for the fields added to schema 1 after it shipped (``OPTIONAL``), which a snapshot stored
+    before them does not have: ``test_a_pull_without_a_head_repo_reads_as_null``.
+    """
     document = example(name)
     for key in document:
         without: Json = {k: v for k, v in document.items() if k != key}
@@ -249,10 +258,28 @@ def test_every_field_is_required(name: str) -> None:
         assert isinstance(items, list)
         first = items[0]
         assert isinstance(first, dict)
-        for key in first:
+        for key in first.keys() - OPTIONAL.get(collection, set()):
             without_field = {k: v for k, v in first.items() if k != key}
             with pytest.raises(ValidationError):
                 SNAPSHOT.validate_python(changed(document, ("data", collection, 0), without_field))
+
+
+def test_a_pull_without_a_head_repo_reads_as_null() -> None:
+    """Section 4.1: a snapshot from before the field is still readable, and says "not known"."""
+    document = example("snapshot-github")
+    data = document["data"]
+    assert isinstance(data, dict)
+    pulls = data["pulls"]
+    assert isinstance(pulls, list)
+    first = pulls[0]
+    assert isinstance(first, dict)
+    assert first["head_repo"] == "grace-example/launchpad"
+    without = {k: v for k, v in first.items() if k != "head_repo"}
+    for pull in (without, {**without, "head_repo": None}):
+        snapshot = SNAPSHOT.validate_python(changed(document, PULL, pull))
+        assert isinstance(snapshot, GithubSnapshot)
+        assert snapshot.data.pulls[0].head_repo is None
+        assert json.loads(snapshot.model_dump_json())["data"]["pulls"][0]["head_repo"] is None
 
 
 def test_timestamps_parse_to_utc_and_print_to_the_second() -> None:

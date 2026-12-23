@@ -186,6 +186,14 @@ class GithubPull(Contract):
     draft: bool
     url: GithubUrl
     head_ref: Text
+    head_repo: RepoRef | None = Field(
+        default=None,
+        description=(
+            "The repo the head branch is in: the PR's own repo, or a fork. Null when it is not "
+            "known (the fork was deleted, or the collector predates the field): no session then "
+            "attaches to the PR by its branch (G5)."
+        ),
+    )
     base_ref: Text
     author: Text
     closes: list[ItemRef]

@@ -9,7 +9,8 @@ nothing is sent and the source fails (the app keeps its last snapshot, which goe
 answers but part could not be read, the snapshot is partial with the reason in ``errors``. A
 reason is built from fixed words only: never the tool's messages or the names it gives its
 sources, which may hold host paths (the detail is logged on the host instead), and an account is
-named only when a session row names it or it is a plain short name.
+sent only when it is a plain short name: a row that names any other is unreadable. A session whose
+state the tool does not know is set aside without making the snapshot partial (design D16).
 """
 
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ from app_mission_control.modules.collector.adapters.sessions_ccs import (
     row_account,
     safe_account,
     source_accounts,
+    state_is_unknown,
     unread_sources,
 )
 from app_mission_control.modules.collector.adapters.sessions_git import (
@@ -187,15 +189,25 @@ def _collection(
 
 
 def _rows(listing: CcsListing, problems: _Problems) -> list[CcsSession]:
-    """Every row that reads as a session; the others are counted in ``problems`` per account."""
+    """Every row that reads as a session; the others are counted in ``problems`` per account.
+
+    A row whose state the tool does not know is neither: it is set aside, counted in the host's
+    log, and does not make the snapshot partial (design D16).
+    """
     rows: list[CcsSession] = []
     unread_accounts: list[str | None] = []
+    unknown = 0
     for raw in listing.sessions:
+        if state_is_unknown(raw):
+            unknown += 1
+            continue
         row = parse_session(raw)
         if row is None:
             unread_accounts.append(row_account(raw))
         else:
             rows.append(row)
+    if unknown:
+        structlog.get_logger(__name__).info("sessions_in_unknown_state_set_aside", count=unknown)
     # An unreadable row's account is named only when a readable row or a plain name vouches for it.
     known = frozenset(_account(row) for row in rows)
     unread: dict[str | None, int] = {}

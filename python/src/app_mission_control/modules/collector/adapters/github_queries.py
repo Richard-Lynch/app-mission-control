@@ -56,6 +56,7 @@ _PULL_FIELDS = f"""
 fragment PullFields on PullRequest {{
   number title state isDraft url headRefName baseRefName createdAt updatedAt mergedAt closedAt
   repository {{ nameWithOwner }}
+  headRepository {{ nameWithOwner }}
   author {{ login }}
   reviewDecision mergeStateStatus
   closingIssuesReferences(first: 20) {{ totalCount nodes {{ {_ITEM_REF} }} }}

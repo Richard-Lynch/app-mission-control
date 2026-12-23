@@ -36,8 +36,9 @@ example, the design text decides, and the example changes in a reviewed PR.
 
 What the dataset shows: one workstream (`acme/rocket#1`) whose tree spans two repos, with a closed
 child, a child with an open PR that is ready to merge, a blocked child and a ready one; an orphan
-issue with a failing PR; a session attached by its branch, one by lineage, one explicitly and one
-unattached; a failed session; and a sessions snapshot that is partial.
+issue with a failing PR that comes from a fork (its `head_repo` is not its own repo); a session
+attached by its branch, one by lineage, one explicitly and one unattached; a failed session; and a
+sessions snapshot that is partial.
 
 ## Changing a shape
 

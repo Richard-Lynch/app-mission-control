@@ -151,6 +151,7 @@
       "draft": false,
       "url": "https://github.com/acme/rocket/pull/5",
       "head_ref": "feat/guidance-loop",
+      "head_repo": "acme/rocket",
       "base_ref": "main",
       "author": "ada-example",
       "closes": [
@@ -177,6 +178,7 @@
       "draft": false,
       "url": "https://github.com/acme/rocket/pull/6",
       "head_ref": "docs/guidance-design",
+      "head_repo": "acme/rocket",
       "base_ref": "main",
       "author": "ada-example",
       "closes": [
