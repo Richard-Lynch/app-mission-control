@@ -106,7 +106,7 @@ test('no answer for two poll intervals, every source far from its limit: the sam
 test('filters that match no session: the sentence carries the same doubt', async () => {
   const sessions = vi
     .fn<WorkstreamsApi['sessions']>()
-    .mockResolvedValueOnce({ freshness: healthy, teams: examples.sessions.teams })
+    .mockResolvedValueOnce({ ...examples.sessions, freshness: healthy })
     .mockRejectedValue(new NetworkError('/api/workstreams/sessions', null));
   render(<SessionsView api={fakeWorkstreamsApi({ sessions })} state="busy" account="a2" />);
   await pass(0);

@@ -434,7 +434,8 @@ How the views hold up with a real backlog and in the edge cases:
   examples, then the overview with an invented backlog added to them (hundreds of attention
   rows, with names that have nowhere to break), its groups folded and then all open, and with
   that backlog the sessions, pull requests and milestones views, a workstream and a scoped
-  overview, each with one of those names on it, and fails if a page is not 360 px wide, scrolls
+  overview, each with one of those names on it (the sessions view also with its line about the
+  sessions that are counted and not listed, W8, at the largest count the contract takes), and fails if a page is not 360 px wide, scrolls
   sideways, or any element reaches outside the screen. The image is pulled within a bound (180 s
   a try, two tries), and a pull that fails says it is the registry's, by name. The examples'
   pages are also written as screenshots to `logs/e2e/` (360 and 1280 px, light and dark);
