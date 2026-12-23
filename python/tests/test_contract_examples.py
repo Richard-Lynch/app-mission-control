@@ -260,7 +260,7 @@ def test_an_unattached_row_may_have_no_repo() -> None:
     assert isinstance(rows, list)
     overview = OverviewResponse.model_validate({**document, "unattached": [*rows, row]})
     assert [u.repo for u in overview.unattached] == ["acme/launchpad", None]
-    assert overview.model_dump(mode="json")["unattached"][-1] == row
+    assert row in overview.model_dump(mode="json")["unattached"]
     with pytest.raises(ValidationError):
         OverviewResponse.model_validate({**document, "unattached": [{**row, "repo": ""}]})
 
