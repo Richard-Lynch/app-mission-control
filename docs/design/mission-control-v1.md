@@ -447,7 +447,7 @@ How the views hold up with a real backlog and in the edge cases:
   refreshes it: it runs the end-to-end test, copies that run's screenshots over the committed
   ones and names each file that changed. It is run, and its result committed, when an example
   or the look of those pages changes. No check compares the two: the pages show ages by the
-  clock of the app under test ("Collected 1 min ago"), so no two runs write the same bytes.
+  clock of the app under test ("Collected 1 min ago"), so two runs do not always write the same bytes.
 - The collector reads its config (owners or repos to scan, the app's URL, attach rules) from a TOML
   file on the host outside git, `~/.config/app-mission-control/collector.toml` unless
   `APP_MISSION_CONTROL_COLLECTOR_CONFIG` or `--config` names another; the repo ships an invented

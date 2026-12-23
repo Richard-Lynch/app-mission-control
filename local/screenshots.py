@@ -7,8 +7,8 @@ this, so the copy is of a run that passed, on this checkout as it is now.
 Afterwards docs/screenshots/ holds exactly the run's screenshots: one whose bytes differ is
 replaced, one the run no longer makes is removed, and each is named in what this prints. Nothing
 compares the two in `make check`: a page says how long ago its data was collected, by the clock
-of the app under test, so two runs of the same code do not write the same bytes (design
-section 7). Standard library only.
+of the app under test, so two runs of the same code do not always write the same bytes
+(design section 7). Standard library only.
 """
 
 import shutil

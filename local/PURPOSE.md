@@ -48,8 +48,9 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   file that changed. Run it and commit the result whenever an example (`contract/examples/`) or
   the look of the overview or of a workstream changes. Nothing fails when it is forgotten: a
   page says how long ago its data was collected ("Collected 1 min ago"), by the clock of the
-  app under test, so two runs of the same code write different bytes and a comparison in
-  `make check` or in CI would fail at random. The copy is therefore as old as its last commit.
+  app under test, so two runs of the same code do not always write the same bytes (one
+  file in eight differed between two runs a few minutes apart) and a comparison in `make check`
+  or in CI would fail at random. The copy is therefore as old as its last commit.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the
