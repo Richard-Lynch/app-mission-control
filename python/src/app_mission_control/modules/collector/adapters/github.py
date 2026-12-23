@@ -19,9 +19,12 @@ Every list is paged to its end and held against GitHub's own count, an item's ne
 (labels, assignees, blocked-by, closing issues, check contexts) included: one longer than the page
 that came with its item is asked for again on its own. A query that fails (after one more try
 when GitHub answered a server error), a count that does not match, paging that does not advance,
-an item the contract refuses and a budget that reaches the floor mid-cycle each become an entry in
-``errors``: the snapshot is then sent as partial (D3), never as a short list presented as whole.
-What ``gh`` writes to stderr never goes into an entry (``github_gh.py``).
+a list still not at its end after ``MAX_PAGES`` pages, an item the contract refuses and a budget
+that reaches the floor mid-cycle each become an entry in ``errors``: the snapshot is then sent as
+partial (D3), never as a short list presented as whole. A PR whose checks could not be read whole
+is not sent as ``passing`` (``github_wire.to_checks``). Neither what ``gh`` writes to stderr nor
+the message of a GraphQL error goes into an entry: both are named in fixed words
+(``github_gh.py``).
 """
 
 import dataclasses
@@ -37,7 +40,10 @@ from app_mission_control.modules.collector.adapters import (
     github_queries as queries,
 )
 from app_mission_control.modules.collector.adapters.github_gh import (
+    RATE_LIMITED,
     failure,
+    graphql_failure,
+    rate_limited,
     server_error,
 )
 from app_mission_control.modules.collector.adapters.github_wire import (
@@ -91,6 +97,9 @@ GH_API = ("gh", "api", "--hostname", "github.com")
 """Every command starts so: github.com whatever the host's default is (D12 allows no other)."""
 REST_GET = (*GH_API, "--method", "GET")
 MESSAGE_LIMIT = 300
+MAX_PAGES = 100
+"""The most pages read of one list: at 100 items a page, more than any list here should hold. A
+list that goes on after them is an error, so answers that never end cannot hold a cycle for ever."""
 REPO_NAME = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 """What a repo's ``owner/name`` looks like: a name that is not so is not repeated in an error."""
 
@@ -479,7 +488,8 @@ class GithubSource:
 
         The list is read again from its start, so what is kept is one answer held against one
         count. When that fails the error is recorded, and the page that came with the item
-        stays: the snapshot is partial.
+        stays, still counted as longer than it is (``short``): the snapshot is partial, and
+        checks read from such a page are never ``passing`` (``to_checks``).
         """
         if not sent.short:
             return sent
@@ -509,9 +519,10 @@ class GithubSource:
     ) -> list[T]:
         """Every node of one list, page after page to its end.
 
-        A page that fails, a list that is not there, a total that differs from GitHub's count
-        and paging that does not advance (``_onward``) each become an error against the list's
-        target; what was read before it is still handed back. ``go_on`` ends an ordered list
+        A page that fails, a list that is not there, a total that differs from GitHub's count,
+        paging that does not advance (``_onward``) and a list that goes on after ``MAX_PAGES``
+        pages each become an error against the list's target; what was read before it is still
+        handed back. ``go_on`` ends an ordered list
         early, at the first node it refuses: a node GitHub would not show before that one (it
         arrives as null) is an error too, as no count is there to catch it.
         """
@@ -521,7 +532,7 @@ class GithubSource:
         withheld = 0
         asked: set[str] = set()
         after: str | None = None
-        while True:
+        for _ in range(MAX_PAGES):
             try:
                 data = await self._graphql(
                     cycle, ask.query, variables if after is None else {**variables, "after": after}
@@ -546,6 +557,8 @@ class GithubSource:
                 cycle.error(target, f"{what}: {problem}")
             if after is None:
                 break
+        else:
+            cycle.error(target, f"{what}: stopped after {MAX_PAGES} pages, with more to read")
         return found
 
     async def _graphql(self, cycle: _Cycle, query: str, variables: Variables) -> QueryData:
@@ -553,7 +566,8 @@ class GithubSource:
 
         Raises:
             GhQueryError: The budget is at the floor, ``gh`` failed, or the answer carries
-                ``errors`` or is not the data asked for.
+                ``errors`` or is not the data asked for. Its text never repeats ``gh``'s
+                stderr or the message of a GraphQL error.
         """
         if cycle.halted is not None:
             raise GhQueryError(cycle.halted)
@@ -575,13 +589,16 @@ class GithubSource:
             cycle.charge(data.rate_limit.cost, data.rate_limit.remaining)
         if result.returncode == 0 and data is not None and not response.errors:
             return data
-        # GitHub's own account of it, from the answer; else fixed words, never gh's stderr.
-        reason = "; ".join(error.message for error in response.errors) or failure(result)
-        if "rate limit" in reason.lower() or any(
-            error.type == "RATE_LIMITED" for error in response.errors
-        ):
+        # Fixed words either way (github_gh.py): never GitHub's message, never gh's stderr.
+        if response.errors:
+            reason = graphql_failure(response.errors)
+            limited = any(rate_limited(error) for error in response.errors)
+        else:
+            reason = failure(result)
+            limited = reason == RATE_LIMITED
+        if limited:
             cycle.halt("GitHub refused a query")
-        raise GhQueryError(_brief(reason))
+        raise GhQueryError(reason)
 
     async def _run(self, argv: Sequence[str]) -> CommandResult:
         """Run one ``gh`` command, once more when GitHub answers a server error (HTTP 5xx).
@@ -724,12 +741,6 @@ def _order(ref: str) -> tuple[str, int]:
     """Sort key of an item ref: by repo, then by number as a number."""
     repo, _, number = ref.partition("#")
     return repo, int(number)
-
-
-def _brief(text: str) -> str:
-    """The first line of what a command said, cut to a length fit for an error entry."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return lines[0][:MESSAGE_LIMIT] if lines else ""
 
 
 def _problems(error: ValidationError) -> str:

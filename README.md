@@ -34,14 +34,15 @@ make local-down      # stop it; the last snapshots are kept
 | `make local-up` | Builds the web app, builds the production image with it inside, and starts one container that serves the API and the web app from one address: <http://127.0.0.1:8642>. The first run also builds this checkout's devcontainer, which takes a few minutes. |
 | Configure | Copy [docs/collector.example.toml](docs/collector.example.toml) to `~/.config/app-mission-control/collector.toml` and name the GitHub owners or repos to scan. That file names real repos, so it lives on the host, outside git. See [Collector](#collector-on-the-host). |
 | `make collect` | Runs both collectors once on the host, where `gh` and `ccs` are signed in, and sends what they gather to the app. Reload the page. |
-| `make collect-watch` | Keeps collecting until interrupted, each source on its own interval, and keeps going when a round fails or raises: the error's type and location are logged (never its message or a traceback) and that source tries again after its interval. Reports go to stdout, one JSON line a round, and logs to stderr. Nothing is installed to run it permanently: that is a Mac configuration change, tracked separately. |
+| `make collect-watch` | Keeps collecting until interrupted, each source on its own interval, and keeps going when a round fails or raises: an error nothing expected is logged by its type and location, never with its message or a traceback, by whichever handler meets it (`collection_crashed` in a round, `watch_cycle_raised` around one), and that source tries again after its interval. Reports go to stdout, one JSON line a round, and logs to stderr. The other log lines and a report's `detail` are for the host only and can hold more: the app's address, an HTTP client's error text, the system's reason a command did not start, and up to 500 characters of what the sessions tool wrote to stderr. None of that is sent in a snapshot. Stopped by SIGTERM or SIGHUP, as by an interrupt, the collector first kills the `gh` or `ccs` command it is running (so does `make collect`), then exits with 128 plus the signal's number; a second signal ends a stop that is still cleaning up. Nothing is installed to run it permanently: that is a Mac configuration change, tracked separately. |
 | `make local-down` | Stops and removes the container. The snapshots stay in a Docker volume (`app-mission-control-local_snapshots`), so the next `make local-up` shows them again, with their age. |
 
 **The address.** The port is 8642 unless you set `LOCAL_PORT` (in the environment, or
-`make local-up LOCAL_PORT=9000` with the same on `make collect`). It is defined once, in
+`make local-up LOCAL_PORT=9000` with the same on `make collect`); it must be digits and nothing
+else, or `make` stops before running anything. It is defined once, in
 `project.mk`, and the collector sends there by default, so the two agree. An address you export
-as `APP_MISSION_CONTROL_COLLECTOR_APP_URL` is left as it is: `make collect` sends there instead,
-and a config file's own `app_url` wins over both. The local run belongs
+as `APP_MISSION_CONTROL_COLLECTOR_APP_URL` is left as it is, whatever characters it holds:
+`make collect` sends there instead, and a config file's own `app_url` wins over both. The local run belongs
 to the machine, not to a checkout: whichever checkout starts it, it is the same container, port
 and volume.
 
@@ -147,9 +148,13 @@ is in section 7 of the design).
   one after another (D14). GitHub's rate limit is shared with everything else that uses `gh`: a
   cycle that starts below `rate_limit_floor` (1,000 points) is reported as skipped and sends
   nothing, and what a cycle cost is logged (`github_collected`). A query that fails (after one more
-  try when GitHub answered a server error), or a list
-  shorter than GitHub counted, is named in the snapshot's `errors` and the snapshot is sent as
+  try when GitHub answered a server error), a list
+  shorter than GitHub counted, or one still not at its end after 100 pages, is named in the
+  snapshot's `errors` and the snapshot is sent as
   partial; the run exits 1 only when nothing could be collected or the app did not store it.
+  An entry is in fixed words: neither what `gh` printed nor the message of a GraphQL error is
+  repeated. A PR whose checks could not all be read is sent as `failing` if a failure was seen
+  and as `pending` otherwise, never as `passing`.
 
 - `sessions`: `make collect ARGS="--source sessions"` reads every account's agent sessions from
   `ccs` (agent-sessions; two read-only commands, `ccs list --json --all` and `ccs crew pending

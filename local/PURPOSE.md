@@ -3,7 +3,7 @@ name: local
 purpose: The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py]
+contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py]
 ---
 
 # local
@@ -14,6 +14,7 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 | File                      | What it is                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------- |
 | `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume   |
+| `compose.e2e.yaml`        | laid over `compose.yaml` by the end-to-end test alone: no restart policy                    |
 | `Dockerfile`              | the production image of `python/Dockerfile`, plus the built web app and the volume's directory |
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
@@ -23,9 +24,15 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   in `project.mk`, the one place it is defined: `make collect` sends there by default.
 - The run is the machine's, not a checkout's: its project is `app-mission-control-local` whichever
   checkout starts it, so there is one dashboard and one volume of snapshots.
-- `make e2e` runs the same Compose file under a name and a port of the checkout's own, with no
-  restart policy. It removes what it made when it ends or is interrupted; a run killed outright
-  leaves a container that stops itself within ten minutes, and the checkout's next run removes it.
+- The local run's restart policy is `unless-stopped`, written in `compose.yaml`: no variable in
+  the environment changes it.
+- `make e2e` runs the same Compose file under a name of the checkout's own, with
+  `compose.e2e.yaml` laid over it: no restart policy. Its port is worked out from that name (one
+  of 1,000), so two checkouts rarely share one; when they do, the second to start fails on a port
+  in use. It removes what it made when it ends or is interrupted; a run killed outright leaves a
+  container that stops itself within ten minutes, and the checkout's next run removes it. The
+  timer that stops it is set as soon as the container has started, before the wait for it to be
+  healthy.
 - It holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the

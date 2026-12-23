@@ -12,9 +12,10 @@ browser on the host would send. Standard library only.
 
 A run that is stopped leaves no container running, however it is stopped:
 - an interrupt or a termination signal removes what the run made, as its end does;
-- a run killed outright cannot: its container has no restart policy and stops itself
-  `E2E_LIFETIME_S` seconds after it started, which frees the port, and the next run of this
-  checkout removes it.
+- a run killed outright cannot: its container has no restart policy (compose.e2e.yaml) and
+  stops itself `E2E_LIFETIME_S` seconds after it started, which frees the port, and the next run
+  of this checkout removes it. The timer is set as soon as the container has started, before the
+  wait for it to be healthy, so a run killed during that wait leaves a container that still ends.
 """
 
 import json
@@ -33,19 +34,17 @@ EXAMPLES = ROOT / "contract" / "examples"
 PROJECT = "e2e-" + re.sub(
     r"[^a-z0-9_-]", "-", os.environ.get("CHECKOUT_ID", "local").lower()
 )
-# A port of the checkout's own too (18000 to 18999, from its name), so two checkouts' runs, or one
-# checkout's run and what another's killed run left, never want the same one. E2E_PORT names
-# another, where the run can see it: the make bridge passes no such variable into the devcontainer.
+# A port worked out from the checkout's name (18000 to 18999), so two checkouts' runs, or one
+# checkout's run and what another's killed run left, rarely want the same one: two names in a
+# thousand can. Then the second to start fails on a port in use, and nothing is shared. E2E_PORT
+# names another, where the run can see it: the make bridge passes no such variable into the
+# devcontainer.
 PORT = os.environ.get("E2E_PORT") or str(18000 + zlib.crc32(PROJECT.encode()) % 1000)
 ORIGIN = f"127.0.0.1:{PORT}"
-COMPOSE = ("docker", "compose", "--file", str(ROOT / "local" / "compose.yaml"))
-ENVIRONMENT = {
-    **os.environ,
-    "LOCAL_PROJECT": PROJECT,
-    "LOCAL_PORT": PORT,
-    # The local run comes back after a restart; a test's container must not (compose.yaml).
-    "LOCAL_RESTART": "no",
-}
+LOCAL_RUN = ("docker", "compose", "--file", str(ROOT / "local" / "compose.yaml"))
+# The local run comes back after a restart; a test's container must not: compose.e2e.yaml.
+COMPOSE = (*LOCAL_RUN, "--file", str(ROOT / "local" / "compose.e2e.yaml"))
+ENVIRONMENT = {**os.environ, "LOCAL_PROJECT": PROJECT, "LOCAL_PORT": PORT}
 # How long a container of the test lives. A run takes a fraction of it, so only one whose run
 # was killed ever gets there.
 LIFETIME_S = os.environ.get("E2E_LIFETIME_S") or "600"
@@ -55,6 +54,19 @@ REAPER = """
 import os, signal, sys, time
 time.sleep(float(sys.argv[1]))
 os.kill(1, signal.SIGTERM)
+"""
+# Runs inside the app's container: how many other processes there are the timer above.
+TIMERS = """
+import os, pathlib, sys
+found = 0
+for entry in pathlib.Path("/proc").iterdir():
+    if entry.name.isdigit() and int(entry.name) != os.getpid():
+        try:
+            words = (entry / "cmdline").read_bytes().split(b"\\0")
+        except OSError:
+            continue
+        found += sys.argv[1].encode() in words
+print(found)
 """
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CREDENTIAL = re.compile(
@@ -120,9 +132,23 @@ def compose(*args: str, stdin: str | None = None) -> str:
 
 
 def start(*args: str) -> None:
-    """Start the app and wait until it is healthy, its lifetime bounded from the first moment."""
-    compose("up", *args, "--detach", "--wait")
+    """Start the app, bound its lifetime, and only then wait until it is healthy.
+
+    The timer goes in as soon as the container runs: the wait for healthy is the long part of a
+    start, and a run killed during it must not leave a container that never stops.
+    """
+    compose("up", *args, "--detach")
     compose("exec", "--detach", "app", "python", "-c", REAPER, LIFETIME_S)
+    compose("up", "--detach", "--wait")
+
+
+def check_timer() -> None:
+    """The timer is in the container that is now healthy: the wait did not make another one."""
+    found = compose("exec", "--no-TTY", "app", "python", "-c", TIMERS, REAPER).strip()
+    check(
+        f"the container holds its one timer, set for {LIFETIME_S} s (found {found})",
+        found == "1",
+    )
 
 
 def stopped(signum: int, _frame: object) -> None:
@@ -203,6 +229,22 @@ def check_container() -> None:
     check(
         "its one mount is the snapshots volume", mounts == {"/data/snapshots": "volume"}
     )
+
+
+def check_local_run_restart() -> None:
+    """The local run's own restart policy (compose.yaml alone) is not the environment's to set."""
+    for exported in ("no", "always"):
+        done = subprocess.run(
+            [*LOCAL_RUN, "config", "--format", "json"],
+            env={**ENVIRONMENT, "LOCAL_RESTART": exported},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        check(
+            f"the local run restarts unless-stopped with LOCAL_RESTART={exported} exported",
+            json.loads(done.stdout)["services"]["app"]["restart"] == "unless-stopped",
+        )
 
 
 def check_web_app() -> None:
@@ -319,13 +361,16 @@ def main() -> None:
             flush=True,
         )
         start("--build")
+        check_timer()
         check_container()
+        check_local_run_restart()
         check_web_app()
         check_guard()
         check_snapshots_and_reads()
         print("e2e: restarting it: the volume keeps the snapshots", flush=True)
         compose("down")
         start()
+        check_timer()
         check("both sources are still reported", reported() == ["reported", "reported"])
         check(
             "and the overview still answers",

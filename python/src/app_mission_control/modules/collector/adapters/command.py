@@ -1,16 +1,27 @@
 """The command runner: a host command as a child process, never through a shell.
 
-The child gets a process group of its own, so when it must be stopped (it ran out of time, wrote
-more than the bound, or the run was cancelled) it is killed with everything it started, and
-nothing is left running behind the collector.
+The child leads a process group of its own, so when it must be stopped (it ran out of time, wrote
+more than the bound, or the run was cancelled) its whole group is killed: the command and whatever
+it started that stayed in the group. The runner then closes its own ends of the command's pipes,
+whoever still holds the other ends.
+
+The child is kept unreaped until it has ended by itself or been stopped, which is why this is
+``subprocess.Popen`` and not asyncio's own subprocess support. asyncio collects a child's exit
+status as soon as it exits, and from then on the child's process id, which is also its group's,
+may be handed to something else: a member of the group that outlived the command while holding
+its pipes (so the run never ends by itself) could no longer be killed without the risk of killing
+a stranger. Here the exit status is collected in one place (``_ended``), on the event loop's
+thread, and only after the pipes have ended or the group has been killed: until then the number
+is the command's, on Linux and on macOS alike.
 """
 
 import asyncio
 import contextlib
 import os
 import signal
-from asyncio.subprocess import Process
+import subprocess
 from collections.abc import Sequence
+from typing import IO
 
 from app_mission_control.modules.collector.domain.models import (
     CommandResult,
@@ -22,7 +33,10 @@ from app_mission_control.modules.collector.ports.outbound import (
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 """The most a command may write to stdout, and to stderr: well over the app's 20 MB body cap."""
 _CHUNK_BYTES = 64 * 1024
-_DISCARD_S = 2.0
+_POLL_S = 0.05
+"""The longest wait between two looks at whether a command whose pipes have ended has exited."""
+
+type _Child = subprocess.Popen[bytes]
 
 
 class SubprocessRunner:
@@ -32,51 +46,61 @@ class SubprocessRunner:
         self._max_output_bytes = max_output_bytes
 
     async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
-        """Run ``argv`` and wait for it to finish.
+        """Run ``argv`` and wait for it to finish: its pipes to end, then the command itself.
 
         Returns:
             Its exit code, and its output decoded as UTF-8 (a byte that is not is replaced).
 
         Raises:
-            CommandError: It could not be started (an argument holding a NUL included), did not
-                finish in ``timeout_s``, or wrote more than the bound. It is killed in the last
-                two cases, and when the run is cancelled.
+            CommandError: It could not be started (no command, or an argument holding a NUL,
+                included), did not finish in ``timeout_s``, or wrote more than the bound. Its
+                process group is killed in the last two cases, and when the run is cancelled.
         """
         name = (argv[0] if argv else "(no command)").replace("\0", "\\0")
+        if not argv:
+            msg = f"{name} could not be started: no command was given"
+            raise CommandError(msg)
         if any("\0" in argument for argument in argv):
             # Refused here, in words: the operating system cannot carry a NUL in an argument.
             msg = f"{name} could not be started: an argument contains a NUL"
             raise CommandError(msg)
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            # Popen answers once the child has started, as asyncio's own does underneath.
+            child = subprocess.Popen(  # ruff: ignore[create-subprocess-in-async-function, subprocess-without-shell-equals-true] see the module's docstring: asyncio's subprocess reaps too early; no shell, the caller's argv
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 start_new_session=True,  # its own process group: see _kill
             )
         except (OSError, TypeError, ValueError) as error:
-            # OSError: not found, not executable. TypeError: no argv. ValueError: an argument the
+            # OSError: not found, not executable. TypeError, ValueError: an argument the
             # operating system cannot carry.
             msg = f"{name} could not be started: {error}"
             raise CommandError(msg) from error
+        pipes: list[asyncio.ReadTransport] = []
+        stdout: bytes | None = None
+        stderr: bytes | None = None
+        returncode: int | None = None
         try:
             async with asyncio.timeout(timeout_s):
+                streams = [await _stream(file, pipes) for file in (child.stdout, child.stderr)]
                 stdout, stderr = await asyncio.gather(
-                    self._read(process, process.stdout), self._read(process, process.stderr)
+                    *(self._read(stream, pipes) for stream in streams)
                 )
-                returncode = await process.wait()
+                if stdout is not None and stderr is not None:
+                    returncode = await _ended(child)
         except TimeoutError as error:
             msg = f"{name} did not finish in {timeout_s:g} s"
             raise CommandError(msg) from error
         finally:
-            # Whatever ended the wait (time, the bound, a cancelled run, any error), the child
-            # and what it started are gone, and the child reaped, before this returns or raises.
-            if process.returncode is None:
-                _kill(process)
-                await asyncio.shield(process.wait())
-            await asyncio.shield(_discard(process.stdout, process.stderr))
-        if stdout is None or stderr is None:
+            # Whatever ended the wait (time, the bound, a cancelled run, any error): the group
+            # is killed and the pipes are closed at once, with no await before them, and the
+            # child is reaped before this returns or raises.
+            _kill(child)
+            _close(child, pipes)
+            await asyncio.shield(_ended(child))
+        if stdout is None or stderr is None or returncode is None:
             msg = f"{name} wrote more than {self._max_output_bytes} bytes"
             raise CommandError(msg)
         return CommandResult(
@@ -85,43 +109,79 @@ class SubprocessRunner:
             stderr=stderr.decode("utf-8", errors="replace"),
         )
 
-    async def _read(self, process: Process, stream: asyncio.StreamReader | None) -> bytes | None:
-        """All ``stream`` holds; None, with the command killed, once it goes over the bound."""
+    async def _read(
+        self, stream: asyncio.StreamReader, pipes: Sequence[asyncio.ReadTransport]
+    ) -> bytes | None:
+        """All ``stream`` holds; None once it goes over the bound.
+
+        Going over closes both pipes, so the read of the other one ends as well, whoever holds
+        it open; ``run`` then kills the command.
+        """
         chunks: list[bytes] = []
         size = 0
-        # ``stream`` is never None: both are pipes. The type says it may be.
-        while stream is not None and (chunk := await stream.read(_CHUNK_BYTES)):
+        while chunk := await stream.read(_CHUNK_BYTES):
             size += len(chunk)
             if size > self._max_output_bytes:
-                _kill(process)
+                for pipe in pipes:
+                    pipe.close()
                 return None
             chunks.append(chunk)
         return b"".join(chunks)
 
 
-async def _discard(*streams: asyncio.StreamReader | None) -> None:
-    """Read what is left of ``streams`` and drop it, so the pipes of a stopped command close.
+async def _stream(
+    file: IO[bytes] | None, pipes: list[asyncio.ReadTransport]
+) -> asyncio.StreamReader:
+    """A reader over one of the child's pipes; its transport is added to ``pipes``."""
+    stream = asyncio.StreamReader()
+    if file is None:  # never: both are pipes. The type says it may be.
+        stream.feed_eof()
+        return stream
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(stream), file
+    )
+    pipes.append(transport)
+    return stream
 
-    A killed command's pipes end at once. One that something outside its process group still
-    holds open is given ``_DISCARD_S`` and then left.
+
+async def _ended(child: _Child) -> int:
+    """The child's exit code, once it has exited: this is where it is reaped, and nowhere else.
+
+    It is looked at rather than waited for in another thread, so that reaping only ever happens
+    on the event loop's thread, never beside a kill (``_kill``). A command has almost always
+    exited by the time its pipes end, so the first look is usually the last.
     """
-    with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(_DISCARD_S):
-            for stream in streams:
-                while stream is not None and await stream.read(_CHUNK_BYTES):
-                    pass
+    wait = 0.001
+    while (code := child.poll()) is None:
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, _POLL_S)
+    return code
 
 
-def _kill(process: Process) -> None:
-    """Kill ``process`` and its process group, if it has not been reaped yet.
+def _kill(child: _Child) -> None:
+    """Kill ``child``'s process group, if the child has not been reaped yet.
 
-    Only while ``returncode`` is None: until then the process id is still the child's, and so is
-    the group it leads; afterwards the number may belong to something else.
+    Until it is reaped the process id is the child's, and so is the id of the group it leads,
+    whether the child still runs or has exited and left other members behind; afterwards the
+    number may belong to something else, and nothing is sent.
     """
-    if process.returncode is not None:
+    if child.returncode is not None:
         return
     # PermissionError: macOS answers it for a group whose only member is already a zombie.
     with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
-    with contextlib.suppress(ProcessLookupError):
-        process.kill()
+        os.killpg(child.pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(child.pid, signal.SIGKILL)
+
+
+def _close(child: _Child, pipes: Sequence[asyncio.ReadTransport]) -> None:
+    """Close this end of the child's pipes, now: nothing is read from them any more.
+
+    A pipe that ended was closed by its transport already. One that something still holds open
+    (a process the command started outside its group) is closed here all the same.
+    """
+    for pipe in pipes:
+        pipe.close()
+    for file in (child.stdout, child.stderr):
+        if file is not None:
+            file.close()
