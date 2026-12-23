@@ -318,7 +318,7 @@ How the views hold up with a real backlog and in the edge cases:
 
 - `make local-up` builds and starts the local run: the API and the built web app behind one URL, with
   a named volume, published on loopback at a stable, configurable port (D13: `LOCAL_PORT`, 8642
-  unless set). It is a project-owned Compose project (`local/`), separate from the devcontainer's;
+  unless set; `project.mk` refuses a value that is not digits alone, before any recipe runs). It is a project-owned Compose project (`local/`), separate from the devcontainer's;
   the template-managed files are not edited: its image is the production image `python/Dockerfile`
   builds, with the built web app added. `make local-down` stops it; the volume and so the last
   snapshots survive.
@@ -330,7 +330,12 @@ How the views hold up with a real backlog and in the edge cases:
   as failed and the next still runs. An error that is not one of the collector's own is logged
   the same way by both handlers that can meet it, the one inside a cycle (`collection_crashed`)
   and, under the watch, the one around it (`watch_cycle_raised`): its type and where it was
-  raised, never its message or a traceback, which can hold a tool's output. Under the watch it
+  raised, never its message or a traceback, which can hold a tool's output. The collector's own
+  errors are logged with their message (`collection_failed`, and the sessions source's
+  `sessions_command_failed` and `sessions_command_exited`), which can hold the app's address, an
+  HTTP client's error text, the operating system's reason a command did not start and up to 500
+  characters of the sessions tool's stderr: that stays in the host's log and the report on
+  stdout, and never goes into a snapshot. Under the watch a failed or raised round
   is retried after that source's interval: nothing a round does ends the watch.
   The collector writes its JSON report to stdout and its logs to stderr. An app address already
   in the environment (`APP_MISSION_CONTROL_COLLECTOR_APP_URL`) is not replaced by the local
@@ -342,7 +347,8 @@ How the views hold up with a real backlog and in the edge cases:
   exited and a member of the group still holds its pipes; the collector's ends of the pipes are
   closed then, whoever holds the others. SIGTERM and SIGHUP cancel the run as an interrupt does,
   so a collector that is stopped kills its command first and exits with 128 plus the signal's
-  number.
+  number. A second signal cancels every task of the run, so a stop that is still cleaning up
+  ends too, under the watch as in one run.
   Scheduling it permanently is a Mac configuration change and is tracked separately.
 - **Stale limits and intervals are a pair.** A source is stale (R1) after its own limit: 15
   minutes (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S`, 900), and 30 for GitHub

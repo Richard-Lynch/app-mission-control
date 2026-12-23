@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Coroutine, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -21,7 +21,9 @@ from app_mission_control.cli import (
     logs_to_stderr,
 )
 from app_mission_control.modules.collector.adapters.cli import (
+    StoppedError,
     build_cli,
+    stoppable,
 )
 from app_mission_control.modules.collector.adapters.command import (
     SubprocessRunner,
@@ -398,6 +400,195 @@ def test_a_collector_told_to_stop_mid_run_kills_its_command_first(
         collector.wait()
         if gh_pid is not None and alive(gh_pid):
             os.kill(gh_pid, signal.SIGKILL)
+
+
+FAILING_GH = """#!{python}
+import os, sys
+open(os.environ["GH_PID_FILE"], "a").write("x")
+sys.exit(1)
+"""
+"""A ``gh`` that fails at once, and leaves a mark each time it is run."""
+
+
+def collector_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: str, *mode: str
+) -> tuple[subprocess.Popen[str], Path]:
+    """The real command line over ``gh`` on its PATH; the file that ``gh`` writes to."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "gh").write_text(gh.format(python=sys.executable))
+    (tools / "gh").chmod(0o755)
+    marks = tmp_path / "gh.pid"
+    monkeypatch.setenv("PATH", str(tools), prepend=os.pathsep)
+    monkeypatch.setenv("GH_PID_FILE", str(marks))
+    file = tmp_path / "collector.toml"
+    file.write_text('app_url = "http://127.0.0.1:9"\n[github]\nowners = ["acme"]\n')
+    command = "from app_mission_control.cli import app; app()"
+    args = ("collector", "run", "--source", "github", "--config", str(file), *mode)
+    collector = subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] this interpreter, fixed arguments
+        [sys.executable, "-c", command, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return collector, marks
+
+
+def marked(collector: subprocess.Popen[str], marks: Path) -> str:
+    """What ``gh`` wrote, once it has: the collector is slow to start on a busy host."""
+    deadline = time.monotonic() + 180
+    while not (marks.exists() and marks.read_text()):
+        assert collector.poll() is None, collector.communicate()
+        assert time.monotonic() < deadline, "gh was never started"
+        time.sleep(0.02)
+    return marks.read_text()
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+def test_a_watch_told_to_stop_between_two_rounds_stops(
+    stop: signal.Signals, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No command is running: the round failed at once, and the watch waits out its interval."""
+    collector, marks = collector_process(tmp_path, monkeypatch, FAILING_GH, "--watch")
+    try:
+        marked(collector, marks)
+        assert collector.stdout is not None
+        line = collector.stdout.readline()  # the round's report: the wait for the next began
+        assert [result["outcome"] for result in json.loads(line)["results"]] == ["failed"]
+        collector.send_signal(stop)
+        stdout, stderr = collector.communicate(timeout=60)
+        assert collector.returncode == 128 + stop, stderr
+        assert stdout == ""  # no second round
+        assert marks.read_text() == "x"
+        assert f"stopped by {stop.name}" in stderr
+        assert "Traceback" not in stderr
+    finally:
+        collector.kill()
+        collector.wait()
+
+
+@pytest.mark.parametrize("mode", [(), ("--watch",)])
+def test_two_stop_signals_in_a_row_stop_the_collector_as_one_does(
+    mode: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second finds the run already stopping, or stopped: the exit is the first one's."""
+    collector, marks = collector_process(tmp_path, monkeypatch, SLOW_GH, *mode)
+    gh_pid = None
+    try:
+        gh_pid = int(marked(collector, marks))
+        collector.send_signal(signal.SIGTERM)
+        collector.send_signal(signal.SIGHUP)
+        time.sleep(0.05)
+        if collector.poll() is None:
+            collector.send_signal(signal.SIGTERM)  # and one more, wherever the stop has got to
+        _, stderr = collector.communicate(timeout=60)
+        assert collector.returncode in {128 + signal.SIGTERM, 128 + signal.SIGHUP}, stderr
+        assert not alive(gh_pid)
+        assert "stopped by SIG" in stderr
+        assert "Traceback" not in stderr
+    finally:
+        collector.kill()
+        collector.wait()
+        if gh_pid is not None and alive(gh_pid):
+            os.kill(gh_pid, signal.SIGKILL)
+
+
+# --- a stop that is still cleaning up, and a second signal
+
+STUCK_S = 60
+"""How long the clean-up below would take: far longer than the test allows."""
+
+
+@pytest.fixture
+def stop_signals() -> Iterator[None]:
+    """Give the stop signals back as they were: a stopped run leaves them ignored."""
+    before = [signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)]
+    yield
+    for signum, handler in zip((signal.SIGTERM, signal.SIGHUP), before, strict=True):
+        signal.signal(signum, handler)
+
+
+class Stuck:
+    """A run whose clean-up does not end by itself, as a command that cannot be reaped."""
+
+    def __init__(self, clean_up_s: float) -> None:
+        self.clean_up_s = clean_up_s
+        self.cleaning = 0
+        self.cleaned = 0
+
+    async def once(self) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.cleaning += 1
+            await asyncio.shield(asyncio.sleep(self.clean_up_s))
+            self.cleaned += 1
+
+    async def watch(self) -> None:
+        """Shaped as ``--watch`` is: a clock per source, in a task group."""
+        async with asyncio.TaskGroup() as clocks:
+            clocks.create_task(self.once())
+            clocks.create_task(self.once())
+
+
+def stopped_after(run: Coroutine[object, object, None], *signals: signal.Signals) -> float:
+    """Run ``run`` under ``stoppable`` and send it ``signals`` 0.3 s apart; how long it took."""
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        for turn, signum in enumerate(signals, start=1):
+            loop.call_later(0.3 * turn, os.kill, os.getpid(), signum)
+        await stoppable(run)
+
+    started = time.monotonic()
+    with pytest.raises(StoppedError) as raised:
+        asyncio.run(main())
+    assert raised.value.signum == signals[0]  # the first signal names the stop
+    assert str(raised.value) == f"stopped by {signals[0].name}"
+    return time.monotonic() - started
+
+
+@pytest.mark.usefixtures("stop_signals")
+@pytest.mark.parametrize("shape", ["once", "watch"])
+def test_one_stop_signal_lets_the_clean_up_finish(shape: str) -> None:
+    stuck = Stuck(clean_up_s=1)
+    took = stopped_after(getattr(stuck, shape)(), signal.SIGTERM)
+    tasks = 1 if shape == "once" else 2
+    assert (stuck.cleaning, stuck.cleaned) == (tasks, tasks)
+    assert took >= 1
+
+
+@pytest.mark.usefixtures("stop_signals")
+@pytest.mark.parametrize("shape", ["once", "watch"])
+@pytest.mark.parametrize("second", [signal.SIGTERM, signal.SIGHUP])
+def test_a_second_stop_signal_ends_a_clean_up_that_is_still_waiting(
+    shape: str, second: signal.Signals
+) -> None:
+    """One run or a watch alike: the task group of a watch does not get to wait it out."""
+    stuck = Stuck(clean_up_s=STUCK_S)
+    took = stopped_after(getattr(stuck, shape)(), signal.SIGHUP, second)
+    assert stuck.cleaning == (1 if shape == "once" else 2)  # the first signal began the clean-up
+    assert stuck.cleaned == 0  # and the second did not wait for it
+    assert took < STUCK_S / 2
+
+
+@pytest.mark.usefixtures("stop_signals")
+def test_a_stopped_run_ignores_the_stop_signals_from_then_on() -> None:
+    """It is on its way out: a late signal must not end it with another exit code."""
+    stopped_after(Stuck(clean_up_s=0).once(), signal.SIGTERM)
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+
+
+@pytest.mark.usefixtures("stop_signals")
+def test_a_run_no_signal_stopped_leaves_the_signals_as_they_were() -> None:
+    before = [signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)]
+
+    async def answer() -> int:
+        return 7
+
+    assert asyncio.run(stoppable(answer())) == 7
+    assert [signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)] == before
 
 
 def test_a_repeated_source_is_watched_once() -> None:

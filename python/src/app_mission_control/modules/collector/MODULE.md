@@ -26,9 +26,12 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   raised it, never its message or a traceback, which can hold a tool's output) and that source
   tries again after its interval, the other's clock untouched. A `--source` given twice is
   collected once. The JSON is all that goes to stdout; logs go to stderr. SIGTERM and SIGHUP
-  cancel a run, watch or not, as an interrupt does (`_stoppable` in `adapters/cli.py`): the
+  cancel a run, watch or not, as an interrupt does (`stoppable` in `adapters/cli.py`): the
   host command under way is killed with its process group before the collector exits, with 128
-  plus the signal's number and `stopped by <signal>` on stderr. GitHub's is
+  plus the number of the first signal received and `stopped by <signal>` on stderr. A second
+  signal, while the first is still cleaning up, cancels every task of the run, a watch's clocks
+  included, so a clean-up that cannot finish does not keep the collector alive. Once stopped,
+  the collector ignores both signals for the moment it takes to exit. GitHub's is
   the slow clock because a cycle spends the rate limit everything else on the host's `gh`
   sign-in shares (D14).
 - `<app> collector config [--config FILE]`: check the config file and print it as read.
@@ -168,9 +171,17 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   of the module's errors or not, is reported as `failed` and the next source still runs. An
   error that is not the module's own is logged as `collection_crashed` with what
   `watch_cycle_raised` logs and no more (its type, and the file and line that raised it: never
-  its message, never a traceback), and reported by its type alone. One of the module's own
-  errors (`collection_failed`) is logged with its message, which the module wrote: it is the
-  report's `detail`.
+  its message, never a traceback), and reported by its type alone.
+- What the host's log can hold, beside those two events. One of the module's own errors is
+  logged as `collection_failed` with its message, which is also the report's `detail`: the
+  module puts it together, but not only from its own words. It can carry the app's address as
+  configured, the HTTP client's own text for a request that got no answer and the start of a
+  refusal's body (`adapters/http.py`), the operating system's reason a command could not be
+  started, which names the command (`adapters/command.py`), and a validation error's field
+  names. The sessions source logs `sessions_command_failed` with the same `CommandError` text,
+  and `sessions_command_exited` with the last 500 characters of what the sessions tool wrote to
+  stderr. All of it goes to stderr on the host and to the JSON report on stdout: none of it is
+  put in a snapshot, whose `errors` are fixed words (above, per source).
 
 ## Shape
 

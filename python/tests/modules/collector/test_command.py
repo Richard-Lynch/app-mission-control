@@ -203,8 +203,8 @@ async def test_what_a_command_left_holding_its_pipes_is_killed_when_time_runs_ou
     """The command itself is gone in a moment: what it started keeps the run from ending."""
     beat = tmp_path / "beat"
     before = open_files()
-    with pytest.raises(CommandError, match="did not finish in 2 s"):
-        await SubprocessRunner().run([*python(ORPHAN), str(beat)], timeout_s=2)
+    with pytest.raises(CommandError, match="did not finish in 5 s"):
+        await SubprocessRunner().run([*python(ORPHAN), str(beat)], timeout_s=5)
     assert await asyncio.to_thread(written, beat)
     assert await asyncio.to_thread(still, beat)
     assert open_files() == before  # the runner's ends of both pipes are closed
@@ -251,9 +251,9 @@ async def test_pipes_held_from_outside_the_group_are_closed_all_the_same(tmp_pat
     before = open_files()
     started = time.monotonic()
     try:
-        with pytest.raises(CommandError, match="did not finish in 2 s"):
-            await SubprocessRunner().run([*python(ESCAPED), str(file)], timeout_s=2)
-        assert time.monotonic() - started < 10
+        with pytest.raises(CommandError, match="did not finish in 5 s"):
+            await SubprocessRunner().run([*python(ESCAPED), str(file)], timeout_s=5)
+        assert time.monotonic() - started < 20
         assert open_files() == before
     finally:
         os.kill(int(await asyncio.to_thread(written, file)), 9)

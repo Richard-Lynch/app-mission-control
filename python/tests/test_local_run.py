@@ -103,6 +103,62 @@ def test_make_collect_sends_to_the_local_run_when_no_app_is_named(
     assert make_collect(environment)["app_url"] == url
 
 
+@pytest.mark.parametrize(
+    "port",
+    [
+        '1}"; touch {mark}; echo "',
+        "$(shell touch {mark})",
+        "`touch {mark}`",
+        "$$(touch {mark})",
+        "9000; touch {mark}",
+        "9000 9001",
+        "9000\t9001",
+        "9000\n9001",
+        "90a0",
+        "-1",
+        "",
+    ],
+)
+@pytest.mark.parametrize("target", ["collect", "collect-watch", "local-up", "local-down"])
+@pytest.mark.parametrize("given", ["exported", "on the command line"])
+def test_a_local_port_that_is_not_digits_stops_make_before_any_recipe(
+    port: str, target: str, given: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The port goes into recipes: a value that could say more than a number runs nothing."""
+    mark = tmp_path / "mark"
+    port = port.replace("{mark}", str(mark))
+    MakeCollect(monkeypatch, tmp_path)  # a `uv` that would answer, were the recipe reached
+    arguments = [MAKE, "--file", "project.mk", "--no-print-directory", "--dry-run", target]
+    if given == "exported":
+        monkeypatch.setenv("LOCAL_PORT", port)
+    else:
+        arguments.append(f"LOCAL_PORT={port}")
+    done = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] the make on PATH, fixed arguments
+        arguments, cwd=ROOT, capture_output=True, text=True, check=False, timeout=60
+    )
+    assert done.returncode != 0, done.stdout
+    assert "LOCAL_PORT must be a port number: digits and nothing else" in done.stderr
+    assert done.stdout == ""  # not one line of a recipe, even to show it
+    assert not mark.exists()
+    assert str(mark) not in done.stderr  # the value is not repeated either
+
+
+@pytest.mark.parametrize("given", ["exported", "on the command line"])
+def test_a_local_port_of_digits_reaches_every_recipe_that_uses_it(
+    given: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    MakeCollect(monkeypatch, tmp_path)
+    arguments = [MAKE, "--file", "project.mk", "--no-print-directory", "--dry-run", "local-down"]
+    if given == "exported":
+        monkeypatch.setenv("LOCAL_PORT", "9000")
+    else:
+        arguments.append("LOCAL_PORT=9000")
+    done = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] the make on PATH, fixed arguments
+        arguments, cwd=ROOT, capture_output=True, text=True, check=True, timeout=60
+    )
+    assert done.stdout == 'LOCAL_PORT="9000" docker compose --file local/compose.yaml down\n'
+
+
 def test_make_collect_passes_its_arguments_to_the_collector(make_collect: MakeCollect) -> None:
     handed = make_collect({}, "ARGS=--source github")
     argv = handed["argv"]

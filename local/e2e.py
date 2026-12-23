@@ -55,6 +55,19 @@ import os, signal, sys, time
 time.sleep(float(sys.argv[1]))
 os.kill(1, signal.SIGTERM)
 """
+# Runs inside the app's container: how many other processes there are the timer above.
+TIMERS = """
+import os, pathlib, sys
+found = 0
+for entry in pathlib.Path("/proc").iterdir():
+    if entry.name.isdigit() and int(entry.name) != os.getpid():
+        try:
+            words = (entry / "cmdline").read_bytes().split(b"\\0")
+        except OSError:
+            continue
+        found += sys.argv[1].encode() in words
+print(found)
+"""
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CREDENTIAL = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE|AUTH", re.I
@@ -127,6 +140,15 @@ def start(*args: str) -> None:
     compose("up", *args, "--detach")
     compose("exec", "--detach", "app", "python", "-c", REAPER, LIFETIME_S)
     compose("up", "--detach", "--wait")
+
+
+def check_timer() -> None:
+    """The timer is in the container that is now healthy: the wait did not make another one."""
+    found = compose("exec", "--no-TTY", "app", "python", "-c", TIMERS, REAPER).strip()
+    check(
+        f"the container holds its one timer, set for {LIFETIME_S} s (found {found})",
+        found == "1",
+    )
 
 
 def stopped(signum: int, _frame: object) -> None:
@@ -339,6 +361,7 @@ def main() -> None:
             flush=True,
         )
         start("--build")
+        check_timer()
         check_container()
         check_local_run_restart()
         check_web_app()
@@ -347,6 +370,7 @@ def main() -> None:
         print("e2e: restarting it: the volume keeps the snapshots", flush=True)
         compose("down")
         start()
+        check_timer()
         check("both sources are still reported", reported() == ["reported", "reported"])
         check(
             "and the overview still answers",

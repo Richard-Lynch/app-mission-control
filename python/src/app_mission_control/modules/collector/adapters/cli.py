@@ -88,14 +88,15 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         other. It keeps going whatever a cycle reports or raises, until interrupted. A source
         named twice is collected once. The report is all that goes to stdout: logs go to stderr.
         SIGTERM and SIGHUP cancel the run, watch or not, as an interrupt does: the host command
-        under way is killed, and the exit code is 128 plus the signal's number.
+        under way is killed, and the exit code is 128 plus the signal's number. A second
+        signal ends a stop that is still cleaning up.
         """
         chosen = list(dict.fromkeys(source)) if source else None
         try:
             if watch:
-                run_command(_stoppable(_watch(use_cases, sleep, config, chosen or SOURCES)))
+                run_command(stoppable(_watch(use_cases, sleep, config, chosen or SOURCES)))
                 return
-            report = run_command(_stoppable(use_cases.run(config, chosen)))
+            report = run_command(stoppable(use_cases.run(config, chosen)))
         except ConfigError as error:
             _usage(error)
         except StoppedError as stopped:
@@ -137,7 +138,7 @@ async def _watch_source(
 
     Nothing a cycle raises ends the clock, or the other source's: the task group that holds them
     would cancel every clock for one error. It is logged, and the source tries again after its
-    interval. An interrupt or a stop signal (``_stoppable``) is no ``Exception`` and still ends
+    interval. An interrupt or a stop signal (``stoppable``) is no ``Exception`` and still ends
     the watch.
 
     The log names the exception's type and where it was raised, and nothing else: its message
@@ -170,16 +171,25 @@ class StoppedError(Exception):
         self.signum = signum
 
 
-async def _stoppable[T](use_case: Coroutine[object, object, T]) -> T:
+async def stoppable[T](use_case: Coroutine[object, object, T]) -> T:
     """Run ``use_case``, and cancel it when the collector is told to stop (``STOP_SIGNALS``).
 
     Left to itself either signal ends the process on the spot, and nothing is cleaned up: a host
     command, which runs in a process group of its own (``command.py``), would go on without the
     collector. Cancelled instead, the run ends as an interrupt ends it, each command killed on
-    the way out. A second signal cancels again, which ends a clean-up that is still waiting.
+    the way out (the kill is sent before anything is waited for).
+
+    The first signal cancels this task, and the run cleans up. Any later one cancels every task
+    of the loop: a watch's task group takes a second cancel of its own task and goes on waiting
+    for its clocks, so it is the clocks, and what they wait for, that are cancelled. A clean-up
+    that is still waiting (a command that was killed and cannot be reaped) ends there.
+
+    Once a signal has stopped the run, both are ignored for what is left of the process: it is
+    on its way out, and exits with the code of the signal that stopped it. Called on the main
+    thread, as a command is: only there can a signal's handler be set.
 
     Raises:
-        StoppedError: A stop signal cancelled the run.
+        StoppedError: A stop signal cancelled the run. It names the first one received.
     """
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
@@ -187,11 +197,15 @@ async def _stoppable[T](use_case: Coroutine[object, object, T]) -> T:
 
     def stop(signum: signal.Signals) -> None:
         received.append(signum)
-        if task is not None:
-            task.cancel()
+        for running in asyncio.all_tasks(loop) if received[1:] else (task,):
+            if running is not None:
+                running.cancel()
 
-    for signum in STOP_SIGNALS:
-        loop.add_signal_handler(signum, stop, signum)
+    def told(signum: int, _frame: object) -> None:
+        # In the main thread, between two steps of the loop or while it waits: handed to the loop.
+        loop.call_soon_threadsafe(stop, signal.Signals(signum))
+
+    before = [signal.signal(signum, told) for signum in STOP_SIGNALS]
     try:
         return await use_case
     except asyncio.CancelledError:
@@ -199,8 +213,9 @@ async def _stoppable[T](use_case: Coroutine[object, object, T]) -> T:
             raise StoppedError(received[0]) from None
         raise
     finally:
-        for signum in STOP_SIGNALS:
-            loop.remove_signal_handler(signum)
+        for signum, handler in zip(STOP_SIGNALS, before, strict=True):
+            restored = signal.SIG_DFL if handler is None else handler
+            signal.signal(signum, signal.SIG_IGN if received else restored)
 
 
 def _usage(error: ConfigError) -> NoReturn:
