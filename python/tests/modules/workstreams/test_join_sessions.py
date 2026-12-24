@@ -359,6 +359,27 @@ def test_a_prefix_that_names_a_repo_only_a_session_is_in_is_another_repos_too() 
     ]
 
 
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "docs/2-update-readme",
+        "fix/2-loop",
+        "feature/2-thing",
+        "release/issue-2",
+        "ada-example/2-fix-loop",  # a login used as a prefix, where it owns held repos
+    ],
+)
+def test_an_ordinary_prefix_that_is_a_held_repos_owner_or_name_is_refused_too(branch: str) -> None:
+    """Q11 (e) of https://github.com/Richard-Lynch/app-mission-control/pull/50: the price of
+    refusing another repo's prefix. The session is left unattached, never attached wrongly;
+    with none of those repos held, the same branch attaches."""
+    held = ["acme/docs", "acme/fix", "acme/release", "Initech/Feature", "ada-example/notes"]
+    others = [session(f"in-{n}", repo=repo) for n, repo in enumerate(held)]
+    one = session("s1", repo="acme/rocket", branch=branch)
+    assert placed([one, *others])["s1"] == (None, None)
+    assert placed([one])["s1"] == (EPIC, "branch-ref")
+
+
 def test_a_prefix_that_names_a_repo_the_snapshot_lists_is_another_repos() -> None:
     assert branch_numbers("silo/#2", "acme/rocket", frozenset({"acme", "silo"})) == []
     assert branch_numbers("feat/#2", "acme/rocket", frozenset({"acme", "silo"})) == ["2"]

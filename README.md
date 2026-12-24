@@ -227,8 +227,14 @@ The collector's command exits 1 when a source failed, and `make collect` then re
   be a crew's second session; in a repo named after a product (`acme/python`) the branch
   `python-3` and the names `python-3 upgrade` and `upgrade to python-3` read as issue 3; and a
   prefix that is another repo's owner or name (`launchpad/#12`, `initech/issue-12`) is refused
-  only when the app holds that repo, and otherwise read like `feat/` (the design's G12 has
-  both lists in full). A session with
+  only when the app holds that repo (the GitHub snapshot lists it, it is the repo of an issue
+  in a workstream or of any pull request, or a session is in it), and otherwise read like
+  `feat/`. That refusal also drops an ordinary prefix that happens to be a held repo's owner
+  or name: with `acme/docs`, `acme/fix`, `acme/release`, `Initech/Feature` and
+  `ada-example/notes` held, a session in `acme/rocket` on `docs/2-update-readme`, `fix/2-loop`,
+  `feature/2-thing`, `release/issue-2` or `ada-example/2-fix-loop` is not attached by its
+  branch: unattached, never attached to the wrong item (the design's G12 has both lists in
+  full). A session with
   none of these is not attached by guess: when it is in a repo it is shown against that repo
   as "in this repo, workstream unknown". Most real sessions sit on a default branch, so an
   attach rule is the way to say what a long-running session or a whole crew works on: one

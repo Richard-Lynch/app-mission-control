@@ -86,8 +86,9 @@ def attach(
 ) -> dict[str, Attachment]:
     """Attach each session it can, first match wins (D6).
 
-    ``repos`` are the repos the GitHub snapshot lists, as ``owner/name``: with those of its
-    items and of the sessions, they are the repos a branch's prefix can be seen to name (G12).
+    ``repos`` are the repos the GitHub snapshot lists, as ``owner/name``: with those of the
+    issues in a workstream, of every pull request and of the sessions, they are the repos a
+    branch's prefix can be seen to name (G12).
 
     Returns:
         Per attached ``session_id``, its workstream and the evidence; unattached ones are absent.
@@ -225,7 +226,8 @@ def branch_numbers(branch: str, repo: str, repo_words: frozenset[str] = frozense
     Nor is a form after a prefix that is the owner or the name of another repo, one of
     ``repo_words`` and not of ``repo`` itself (``launchpad/#2`` in ``acme/rocket``): that names
     the other repo's item, if any. A prefix no snapshot holds as a repo cannot be told from
-    ``feat/``, and is read as one.
+    ``feat/``, and is read as one; and ``fix/`` itself is refused where a repo or an owner
+    named ``fix`` is held: the session is then left unattached, never attached wrongly.
     """
     prefix, slash, _ = branch.partition("/")
     foreign = repo_words - _parts([repo])

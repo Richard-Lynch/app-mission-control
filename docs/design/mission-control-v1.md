@@ -301,7 +301,7 @@ Everything else is not a reference, and these in particular:
 | A date                                            | `2026-12-24-notes`                                                                                                                                    |
 | `#N` in a name that holds anything else           | `fix #12`, `attempt #2`, `take #2 of the fix`, `colour #2a2b2c`, `a#2b`                                                                               |
 | A leading number in a name                        | `12-fix-the-loop` as a name: nothing makes a session's name from an issue                                                                             |
-| Another repo's item                               | `launchpad#12`, `initech/api#12`, `initech/rocket#12`, `see api#12`, `sprocket#12`, `other-rocket-12`; `launchpad/#12` where a snapshot holds a repo of that owner or name |
+| Another repo's item                               | `launchpad#12`, `initech/api#12`, `initech/rocket#12`, `see api#12`, `sprocket#12`, `other-rocket-12`; `launchpad/#12` where a repo of that owner or name is held (below) |
 | A form inside a longer branch, or a deeper one    | `fix-#12`, `fix-issue-12`, `feat/deep/12-fix`                                                                                                         |
 | Other ways to write an issue                      | `issues/12`, `issue/12`, `issues-12`, `issue 12` (two words), `GH12`, an issue's URL                                                                  |
 
@@ -314,12 +314,19 @@ What is still taken on trust, because nothing in the text tells it from a refere
   `acme/python`, the branch `python-3` and the names `python-3 upgrade` and `upgrade to python-3`
   are read as issue 3 (the table's `python-3-upgrade` is refused only because more follows the
   number in the same word);
-- a prefix that is another repo's owner or name is refused when a snapshot holds that repo (as
-  a listed repo, in an item or as a session's repo), whatever its case: `launchpad/#12` and
-  `initech/issue-12` are then no reference. A prefix no snapshot holds as a repo cannot be told
-  from `feat/`, so `initech/issue-12` is read as issue 12 of the session's own repo when
-  nothing of `initech` was collected. The session's own owner or name as a prefix
-  (`acme/issue-12`) is an ordinary prefix.
+- a prefix that is another repo's owner or name is refused when the snapshots hold that repo,
+  whatever its case: `launchpad/#12` and `initech/issue-12` are then no reference. A repo is
+  held when the GitHub snapshot lists it, when it is the repo of an issue that is in a
+  workstream or of any pull request in the snapshot, or when a session is in it. A prefix of
+  no held repo cannot be told from `feat/`, so `initech/issue-12` is read as issue 12 of the
+  session's own repo when nothing of `initech` is held. The session's own owner or name as a
+  prefix (`acme/issue-12`) is an ordinary prefix;
+- that refusal also drops an ordinary prefix that happens to be a held repo's owner or name.
+  With `acme/docs`, `acme/fix`, `acme/release`, `Initech/Feature` and `ada-example/notes` held,
+  a session in `acme/rocket` on `docs/2-update-readme`, `fix/2-loop`, `feature/2-thing`,
+  `release/issue-2` or `ada-example/2-fix-loop` (a login used as a prefix, where that login
+  owns held repos) is not attached by its branch. It is left unattached, never attached to
+  the wrong item.
 
 Each attaches only when the number names an item in a workstream, and an attach rule (step 1)
 comes first.
