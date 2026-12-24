@@ -63,8 +63,11 @@ describe('loaded with the example', () => {
     const attention = region('Attention');
     expect(
       within(attention.getByRole('list', { name: 'Needs you' }))
-        .getAllByRole('listitem')
-        .map((item) => item.textContent),
+        .getAllByRole('heading', { level: 4 })
+        .map((heading) => heading.textContent),
+    ).toEqual(['Ready to merge 1', 'Waiting on you 1']);
+    expect(
+      [...document.querySelectorAll('.attention--act .row')].map((item) => item.textContent),
     ).toEqual(['Guidance loop acme/rocket#5Ready to merge', 'guidance-leadWaiting on you']);
     expect(attention.queryByRole('link', { name: ID })).toBeNull();
   });
@@ -176,6 +179,8 @@ describe('loaded with the example', () => {
     await loaded(watch.api);
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((button) => button.textContent)).toEqual([
+      'Ready to merge 1',
+      'Waiting on you 1',
       'Session failed 1',
       'Ready to start 1',
     ]);
@@ -185,9 +190,9 @@ describe('loaded with the example', () => {
     }
     expect(region('Attention').queryByRole('status')).toBeNull();
     expect(document.querySelector('form, input, select, textarea')).toBeNull();
-    // Pressed, both of them: the page asked for its one read and sent nothing.
+    // Pressed, all four of them: the page asked for its one read and sent nothing.
     const pressed = await watch.pressEverything();
-    expect(pressed).toMatchObject({ buttons: 2, filters: 0 });
+    expect(pressed).toMatchObject({ buttons: 4, filters: 0 });
     expect(pressed.links).toBeGreaterThan(0);
     watch.expectOnlyReads();
   });

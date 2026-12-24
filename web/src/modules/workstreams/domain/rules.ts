@@ -480,6 +480,18 @@ export function scopeChoices(
   return { owners: choices(owners, scope.owners), repos: choices(repos, scope.repos) };
 }
 
+/** A rule in words: a group's heading, a row's reason, and the rule filter's options. */
+export const RULE_TITLES: Record<AttentionRule, string> = {
+  'stale-source': 'No fresh data',
+  'partial-source': 'Partial data',
+  'pr-failing': 'Checks failing',
+  'pr-ready': 'Ready to merge',
+  'session-waiting': 'Waiting on you',
+  'session-failed': 'Session failed',
+  'issue-ready': 'Ready to start',
+  'issue-orphan': 'In no workstream',
+};
+
 /** The rules that have an item, in the design's order (R1 to R8), each keeping the API's order. */
 export function groupByRule<T extends { rule: AttentionRule }>(
   items: readonly T[],

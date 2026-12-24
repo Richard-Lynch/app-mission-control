@@ -71,7 +71,17 @@ describe('loaded with the example', () => {
       'Needs you 3',
       'Worth a look 4',
     ]);
-    const act = within(attention.getByRole('list', { name: 'Needs you' })).getAllByRole('listitem');
+    // What needs the reader is grouped per rule too; groups this short are whole.
+    const needs = within(attention.getByRole('list', { name: 'Needs you' }));
+    expect(needs.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
+      'Checks failing 1',
+      'Ready to merge 1',
+      'Waiting on you 1',
+    ]);
+    for (const button of needs.getAllByRole('button')) {
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+    }
+    const act = [...document.querySelectorAll('.attention--act .row')];
     expect(act.map((item) => item.textContent)).toEqual([
       'Gantry paint spec acme/launchpad#9Checks failing',
       'Guidance loop acme/rocket#5Ready to merge in acme/rocket#1',
@@ -97,12 +107,12 @@ describe('loaded with the example', () => {
 
   test('act comes first even when the items arrive in another order', async () => {
     await loaded(answering({ attention: [...examples.overview.attention].reverse() }));
-    const lists = within(screen.getByRole('region', { name: 'Attention' })).getAllByRole('list');
-    expect(lists.map((list) => list.getAttribute('aria-label')).slice(0, 2)).toEqual([
+    const lists = [...document.querySelectorAll('.attention > ul')];
+    expect(lists.map((list) => list.getAttribute('aria-label'))).toEqual([
       'Needs you',
       'Worth a look',
     ]);
-    expect(within(nth(lists, 0)).getAllByRole('listitem')).toHaveLength(3);
+    expect(nth(lists, 0).querySelectorAll('.row')).toHaveLength(3);
   });
 
   test('an attention item links to GitHub, to the sessions view, or to nothing', async () => {
@@ -224,18 +234,24 @@ describe('loaded with the example', () => {
     const watch = watchWrites(fakeWorkstreamsApi());
     await loaded(watch.api);
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(5);
+    // The scope's choices, and a group per rule: three of what needs the reader, four of the rest.
+    expect(buttons).toHaveLength(8);
     for (const button of buttons) {
       expect(button).toHaveAttribute('type', 'button');
       expect(button).toHaveAttribute('aria-expanded');
     }
-    expect(document.querySelector('form, input, select, textarea')).toBeNull();
-    // Pressed, every one of them, twice, and every link clicked before any press and after
-    // each one (the scope's choices, the card's, the links out, and the attention rows', those
-    // of the groups that start open and those of the ones a press opens): the page asked for
-    // its one read and sent nothing.
+    // The one other control is the attention list's filter by rule, which writes the address.
+    expect(document.querySelector('form, input, textarea')).toBeNull();
+    expect(screen.getAllByRole('combobox').map((box) => box.closest('label')?.textContent)).toEqual(
+      [expect.stringMatching(/^Rule/)],
+    );
+    // Pressed, every one of them, twice, under every rule, and every link clicked before any
+    // press and after each one (the scope's choices, the card's, the links out, and the
+    // attention rows', those of the groups that start open and those of the ones a press
+    // opens): the page asked for its one read and sent nothing.
     const pressed = await watch.pressEverything();
-    expect(pressed).toMatchObject({ buttons: 5, filters: 0 });
+    expect(pressed.filters).toBe(1);
+    expect(pressed.buttons).toBeGreaterThanOrEqual(8);
     expect(pressed.links).toBeGreaterThan(5);
     watch.expectOnlyReads();
   });
