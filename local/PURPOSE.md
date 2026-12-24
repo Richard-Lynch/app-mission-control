@@ -91,7 +91,8 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   run and fails none, until the cause is found and the switch is set back. It is in the
   project's own file, so no workflow is edited.
 - **The collector service** (design D20, the README's "Collect GitHub without the host"):
-  `collector` runs the GitHub source's watch from the app's own image, and `egress` is its one
+  `collector` runs the GitHub source's watch from the image the `app` service builds (named
+  `<project>-app`, never pulled), and `egress`, from that image too, is its one
   way out, a proxy that tunnels to `api.github.com:443` and nothing else. Both are in the
   Compose profile `collector`, which `collector.py up` (the second step of `make local-up`)
   turns on only when the host has a token directory with a token in it and a config file;

@@ -1428,6 +1428,13 @@ request = urllib.request.Request(
 )
 print(urllib.request.urlopen(request, timeout=10).read().decode())
 """
+# Run inside the collector's container: how many certificate authorities its GitHub client
+# trusts. The test's GitHub speaks plain HTTP, so this is all that shows the image can verify
+# the real one: with none, every request to GitHub would fail.
+CA_STORE = """
+from app_mission_control.modules.collector.adapters.github_api import tls_context
+print(tls_context().cert_store_stats()["x509_ca"])
+"""
 # Run inside the collector's container: what it can reach. A connection straight out must
 # fail; the proxy must refuse a target that is not GitHub's API and not refuse the one that is.
 REACH = """
@@ -1742,6 +1749,14 @@ def check_collector() -> None:
             for path in ("/api/snapshots", "/api/workstreams/overview")
             for token in TOKENS.values()
         ),
+    )
+    authorities = bounded(
+        "exec", "--no-TTY", "collector", "python", "-c", CA_STORE
+    ).strip()
+    check(
+        "the collector's client has certificate authorities to check GitHub's certificate "
+        f"against, in an image that has none of its own ({authorities})",
+        int(authorities) > 100,
     )
     reach = json.loads(
         bounded("exec", "--no-TTY", "collector", "python", "-c", REACH)

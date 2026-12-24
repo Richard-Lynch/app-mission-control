@@ -19,7 +19,9 @@ What it answers, and nothing else:
   every token is read again from its file.
 
 Every request only reads: a ``POST`` is sent to ``/graphql`` alone, and the source's documents
-are all queries. A redirect is not followed, and the environment's proxy settings are not read.
+are all queries. A redirect is not followed, and the environment's proxy settings are not
+read. GitHub's certificate is checked against the CA bundle the package is locked to
+(``tls_context``).
 
 A token is sent in the ``Authorization`` header and is nowhere else: not in a log, not in an
 error, not in what is handed back. What is handed back for a failure is what ``github_gh.py``
@@ -29,8 +31,10 @@ answer's body is handed back only for a 2xx.
 
 import json
 import re
+import ssl
 from collections.abc import Mapping, Sequence
 
+import certifi
 import httpx2
 import structlog
 
@@ -179,7 +183,9 @@ class GithubApiRunner:
         transport = self._transport
         if transport is None:
             # trust_env off: a proxy named in the environment is not this service's way out.
-            transport = httpx2.AsyncHTTPTransport(proxy=self._proxy, trust_env=False)
+            transport = httpx2.AsyncHTTPTransport(
+                verify=tls_context(), proxy=self._proxy, trust_env=False
+            )
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -203,6 +209,17 @@ class GithubApiRunner:
             return httpx2.Response(
                 response.status_code, headers=_kept(response.headers), content=bytes(read)
             )
+
+
+def tls_context() -> ssl.SSLContext:
+    """What GitHub's certificate is checked against: the CA bundle this package is locked to.
+
+    The production image has no CA store of its own, and the HTTP client reads the system's
+    on Linux, so left to itself it could verify nothing and every request would fail. The
+    bundle (``certifi``) comes with the package at ``uv.lock``'s version; no variable of the
+    environment names another.
+    """
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 def _kept(headers: httpx2.Headers) -> dict[str, str]:

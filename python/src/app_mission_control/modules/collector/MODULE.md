@@ -233,6 +233,10 @@ test's invented GitHub).
   (`test_no_token_is_in_anything_handed_back_logged_or_raised`). When a token expires is
   logged at each look (`github_token_expires`: the owner, and GitHub's
   `github-authentication-token-expiration` header if it is a date and nothing else).
+- **TLS.** GitHub's certificate is checked against `certifi`'s CA bundle, at `uv.lock`'s
+  version (`tls_context`): the production image has no CA store, and the HTTP client reads the
+  system's on Linux. The end-to-end test's GitHub speaks plain HTTP, so it checks instead that
+  the client in the running container trusts some authorities.
 - **What the client will not do.** Follow a redirect; read a proxy from the environment; send
   a `POST` anywhere but `/graphql`; read more than 32 MiB of one answer (a `CommandError`).
 - **The app by another address.** `APP_MISSION_CONTROL_COLLECTOR_APP_VIA` is where to connect

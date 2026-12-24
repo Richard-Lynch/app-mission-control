@@ -6,6 +6,7 @@ answers build the same snapshot through either runner. Every owner, repo and tok
 """
 
 import json
+import ssl
 from collections.abc import Callable, Coroutine, Sequence
 from pathlib import Path
 
@@ -557,3 +558,14 @@ async def test_without_a_transport_of_the_tests_it_connects_for_real_and_says_so
         )
         result = await api.run(query("acme"), timeout_s=5)
         assert failure(result) == UNREACHABLE
+
+
+def test_githubs_certificate_is_checked_against_a_ca_bundle_that_comes_with_the_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The production image has no CA store: without a bundle of its own nothing verifies."""
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "another.pem"))  # not read
+    context = github_api.tls_context()
+    assert context.verify_mode is ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert context.cert_store_stats()["x509_ca"] > 100
