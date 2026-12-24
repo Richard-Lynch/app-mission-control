@@ -33,6 +33,7 @@ from app_mission_control.modules.collector.adapters.github_gh import (
     failure,
 )
 from app_mission_control.modules.collector.adapters.github_wire import (
+    MAX_RESET,
     PullNode,
 )
 from app_mission_control.modules.collector.application.service import (
@@ -54,7 +55,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubData,
     GithubSnapshot,
 )
-from tests.conftest import FixedClock, Json, example
+from tests.conftest import NOW, FixedClock, Json, example
 from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, LOCAL_RUN, MINIMAL_CONFIG
 from tests.modules.collector.fakes import (
     RecordingSender,
@@ -587,7 +588,7 @@ async def test_under_the_watch_a_cycle_the_last_ones_cost_does_not_fit_is_skippe
     reason = (
         "rate limit: 1399 points are left and the last completed cycle cost 400, which would "
         "leave 999, below the floor of 1000; a cycle is run again once 1400 points are left, "
-        f"or once the limit has reset (at 2026-01-02T04:00:00Z), whichever comes first; {KEPT}"
+        f"or once the limit has reset (by 2026-01-02T04:00:00Z), whichever comes first; {KEPT}"
     )
     assert second.reason == reason
     assert gh.keys[asked:] == ["GET rate_limit"]  # the look, which is free, and nothing else
@@ -649,7 +650,7 @@ async def test_a_cost_is_forgotten_once_the_look_names_a_later_reset() -> None:
         assert skipped.reason == (
             "rate limit: 3900 points are left and the last completed cycle cost 3005, which "
             "would leave 895, below the floor of 1000; a cycle is run again once 4005 points "
-            "are left, or once the limit has reset (at 2026-01-02T04:00:00Z), whichever comes "
+            "are left, or once the limit has reset (by 2026-01-02T04:00:00Z), whichever comes "
             f"first; {KEPT}"
         )
     assert await outcomes(source, 2) == ["cost 10", "cost 10"]
@@ -666,6 +667,55 @@ async def test_a_cost_is_forgotten_once_the_clock_passes_its_reset() -> None:
     assert await outcomes(source, 1) == ["skipped"]
     clock.at = datetime.fromtimestamp(RESET, UTC)
     assert await outcomes(source, 2) == ["cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_a_reset_later_than_an_hour_and_the_slack_is_not_kept() -> None:
+    """A look that names a reset years away would hold the cost past every real reset.
+
+    The cost is kept to an hour and five minutes after the look, and the skip names that time,
+    which is the one that ends it.
+    """
+    far = rate_limit(4760, reset=MAX_RESET)
+    gh = watched(far, rate_limit(3900, reset=RESET), costs=[3005, 10])
+    clock = FixedClock()
+    source = build_source(clock=clock, runner=gh)
+    assert await outcomes(source, 1) == ["cost 3005"]
+    skipped = await source.collect(config())
+    assert isinstance(skipped, Skipped)
+    assert "or once the limit has reset (by 2026-01-02T04:09:05Z), whichever" in skipped.reason
+    clock.at = NOW + timedelta(hours=1, minutes=5)
+    assert await outcomes(source, 1) == ["cost 10"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reset", "problem"),
+    [
+        (10**18, "Input should be less than or equal to 32503680000"),
+        (MAX_RESET + 1, "Input should be less than or equal to 32503680000"),
+        (-1, "Input should be greater than or equal to 0"),
+    ],
+)
+async def test_a_reset_that_is_no_time_fails_the_source_in_fixed_words(
+    reset: int, problem: str
+) -> None:
+    """Not a date that can be written, and not one to hold a cost to: the look is refused."""
+    gh = watched(rate_limit(4760, reset=reset))
+    source = build_source(clock=FixedClock(), runner=gh)
+    with pytest.raises(SourceError) as raised:
+        await source.collect(config())
+    assert str(raised.value) == (
+        f"gh api rate_limit answered something else: resources.graphql.reset: {problem}"
+    )
+    assert gh.keys == ["GET rate_limit"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reset", [0, MAX_RESET])
+async def test_a_reset_at_either_bound_is_read(reset: int) -> None:
+    source = build_source(clock=FixedClock(), runner=watched(rate_limit(4760, reset=reset)))
+    assert await outcomes(source, 1) == ["cost 400"]
 
 
 @pytest.mark.anyio

@@ -16,6 +16,7 @@ workstream's tree attaches to that workstream; evidence that names nothing in a 
 none, and the next step is tried.
 """
 
+import dataclasses
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -78,14 +79,20 @@ def _branch_preference(pull: Pull) -> tuple[bool, float, Number]:
 
 
 def attach(
-    records: Sequence[SessionRecord], pulls: Sequence[Pull], workstream_of: Mapping[str, str]
+    records: Sequence[SessionRecord],
+    pulls: Sequence[Pull],
+    workstream_of: Mapping[str, str],
+    repos: Sequence[str] = (),
 ) -> dict[str, Attachment]:
     """Attach each session it can, first match wins (D6).
+
+    ``repos`` are the repos the GitHub snapshot lists, as ``owner/name``: with those of its
+    items and of the sessions, they are the repos a branch's prefix can be seen to name (G12).
 
     Returns:
         Per attached ``session_id``, its workstream and the evidence; unattached ones are absent.
     """
-    direct = _attach_directly(records, pulls, workstream_of)
+    direct = _attach_directly(records, pulls, workstream_of, repos)
     by_id = {record.session_id: record for record in records}
     attached = dict(direct)
     for record in records:
@@ -103,7 +110,10 @@ def attach(
 
 
 def _attach_directly(
-    records: Sequence[SessionRecord], pulls: Sequence[Pull], workstream_of: Mapping[str, str]
+    records: Sequence[SessionRecord],
+    pulls: Sequence[Pull],
+    workstream_of: Mapping[str, str],
+    repos: Sequence[str],
 ) -> dict[str, Attachment]:
     """The sessions attached by their own evidence: explicitly, else by their branch."""
     by_branch: dict[Branch, str] = {}
@@ -115,10 +125,17 @@ def _attach_directly(
     # What a number in a repo is in: an issue's workstream, else that of the PR with the number.
     placed_refs = {pull.ref: pull.workstream for pull in pulls if pull.workstream is not None}
     placed_refs.update(workstream_of)
+    known = [
+        *repos,
+        *(ref.partition("#")[0] for ref in placed_refs),
+        *(pull.ref.partition("#")[0] for pull in pulls),
+        *(record.repo for record in records if record.repo is not None),
+    ]
+    places = _Places(placed_refs, frozenset(_parts(known)))
 
     direct: dict[str, Attachment] = {}
     for record in records:
-        found = _own_evidence(record, by_branch, workstream_of, placed_refs)
+        found = _own_evidence(record, by_branch, workstream_of, places)
         if found is not None:
             direct[record.session_id] = found
     return direct
@@ -128,9 +145,10 @@ def _own_evidence(
     record: SessionRecord,
     by_branch: Mapping[Branch, str],
     workstream_of: Mapping[str, str],
-    placed_refs: Mapping[str, str],
+    places: _Places,
 ) -> Attachment | None:
     """The strongest evidence the session itself carries, in D6's order; None when it has none."""
+    placed_refs = places.refs
     if record.attached_to is not None and record.attached_to in workstream_of:
         return workstream_of[record.attached_to], "explicit"
     if record.repo is None:
@@ -139,9 +157,8 @@ def _own_evidence(
         on_head = by_branch.get((record.repo, record.branch))
         if on_head is not None:
             return on_head, "branch"
-        named = _one_workstream(
-            record.repo, branch_numbers(record.branch, record.repo), placed_refs
-        )
+        numbers = branch_numbers(record.branch, record.repo, places.repo_words)
+        named = _one_workstream(record.repo, numbers, placed_refs)
         if named is not None:
             return named, "branch-ref"
     if record.name is not None:
@@ -186,11 +203,34 @@ def _own_repo_form(repo: str, *, owner: bool) -> re.Pattern[str]:
     return re.compile(rf"{lead}{re.escape(name)}[-_#]{_NUMBER}", re.IGNORECASE)
 
 
-def branch_numbers(branch: str, repo: str) -> list[str]:
+@dataclasses.dataclass(frozen=True)
+class _Places:
+    """What a number can name, and the words that name a repo."""
+
+    refs: Mapping[str, str]
+    """The workstream of each issue or PR that is in one, by its ``owner/name#n``."""
+    repo_words: frozenset[str]
+    """The owner and the name of every repo the snapshots hold, in lower case."""
+
+
+def _parts(repos: Sequence[str]) -> set[str]:
+    """The owners and the names of ``repos``, in lower case."""
+    return {part for repo in repos for part in repo.lower().split("/")}
+
+
+def branch_numbers(branch: str, repo: str, repo_words: frozenset[str] = frozenset()) -> list[str]:
     """The numbers ``branch`` names as issues or PRs of ``repo`` (G12), each once, as digits.
 
     The whole branch must be one of the forms: a form found inside a longer branch is none.
+    Nor is a form after a prefix that is the owner or the name of another repo, one of
+    ``repo_words`` and not of ``repo`` itself (``launchpad/#2`` in ``acme/rocket``): that names
+    the other repo's item, if any. A prefix no snapshot holds as a repo cannot be told from
+    ``feat/``, and is read as one.
     """
+    prefix, slash, _ = branch.partition("/")
+    foreign = repo_words - _parts([repo])
+    if slash and prefix.lower() in foreign:
+        return []
     forms = (*_BRANCH_FORMS, _own_repo_form(repo, owner=True))
     found = (form.fullmatch(branch) for form in forms)
     return list(dict.fromkeys(match.group(1) for match in found if match is not None))

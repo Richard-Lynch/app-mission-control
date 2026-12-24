@@ -13,6 +13,9 @@ from app_mission_control.modules.workstreams.domain.join import (
 from app_mission_control.modules.workstreams.domain.models import (
     SessionNode,
 )
+from app_mission_control.modules.workstreams.domain.sessions import (
+    branch_numbers,
+)
 from tests.modules.workstreams.builders import at, issue, joined, pull, session
 
 EPIC = "acme/rocket#1"
@@ -257,7 +260,21 @@ BRANCH_REFERENCES = [
     "acme/rocket#2",  # its owner/name too
     "ACME/Rocket#2",
     "acme/rocket-2",
-    "2-way-merge",  # taken on trust: it has the form GitHub gives an issue's branch
+    "fix/issue-2",
+    "wip/#2",  # a prefix that is no repo the snapshots hold
+    # Kept on trust (Q11 of https://github.com/Richard-Lynch/app-mission-control/pull/50): each
+    # has a form of G12 and may not mean the issue.
+    "2-way-merge",  # a count, in the form GitHub gives an issue's branch
+    "initech/issue-2",  # another owner's repo, which no snapshot holds: read as a prefix
+]
+# Kept on trust (Q11), where the repo has that issue in a workstream: a count and a year.
+COUNTS_AND_YEARS = [("3-way-merge", 3), ("2026-plans", 2026)]
+# Kept on trust too (Q11): the repo's name and a number is a version where the repo is named
+# after a product. In ``acme/python``, each of these is read as issue 3.
+PRODUCT_VERSIONS = [
+    {"branch": "python-3"},
+    {"name": "python-3 upgrade"},
+    {"name": "upgrade to python-3"},
 ]
 NO_BRANCH_REFERENCE = [
     # a number alone, or one that is no item in a workstream
@@ -299,6 +316,9 @@ NO_BRANCH_REFERENCE = [
     "fix-issue-2",
     "wip/rocket-2",
     # another repo's item is not this repo's
+    "launchpad/#2",  # a prefix that is another repo's name, or its owner
+    "launchpad/2-fix-the-loop",
+    "Launchpad/issue-2",
     "launchpad-2",
     "launchpad#2",
     "initech/api#2",
@@ -319,6 +339,54 @@ def test_a_branch_that_names_an_issue_or_pull_of_its_repo_in_a_workstream_attach
 @pytest.mark.parametrize("branch", NO_BRANCH_REFERENCE)
 def test_a_branch_that_names_nothing_in_a_workstream_is_no_evidence(branch: str) -> None:
     assert placed([session("s1", repo="acme/rocket", branch=branch)])["s1"] == (None, None)
+
+
+def test_a_prefix_that_names_a_repo_only_a_session_is_in_is_another_repos_too() -> None:
+    """``initech/`` is no ordinary prefix once a snapshot holds a repo of that owner."""
+    sessions = [
+        session("s1", repo="acme/rocket", branch="initech/issue-2"),
+        session("s2", repo="acme/rocket", branch="api/#2"),
+        session("s3", repo="acme/rocket", branch="acme/issue-2"),  # its own owner
+        session("s4", repo="acme/rocket", branch="rocket/#2"),  # its own name
+        session("other", repo="initech/api"),
+    ]
+    found = placed(sessions)
+    assert [found[key] for key in ("s1", "s2", "s3", "s4")] == [
+        (None, None),
+        (None, None),
+        (EPIC, "branch-ref"),
+        (EPIC, "branch-ref"),
+    ]
+
+
+def test_a_prefix_that_names_a_repo_the_snapshot_lists_is_another_repos() -> None:
+    assert branch_numbers("silo/#2", "acme/rocket", frozenset({"acme", "silo"})) == []
+    assert branch_numbers("feat/#2", "acme/rocket", frozenset({"acme", "silo"})) == ["2"]
+
+
+@pytest.mark.parametrize(("branch", "number"), COUNTS_AND_YEARS)
+def test_a_count_or_a_year_in_the_form_of_an_issues_branch_is_read_as_the_issue(
+    branch: str, number: int
+) -> None:
+    issues = [
+        issue("acme/rocket#1", sub_issues_total=1),
+        issue(f"acme/rocket#{number}", parent="acme/rocket#1"),
+    ]
+    found = placed([session("s1", repo="acme/rocket", branch=branch)], pulls=[], issues=issues)
+    assert found["s1"] == (EPIC, "branch-ref")
+
+
+@pytest.mark.parametrize("where", PRODUCT_VERSIONS)
+def test_the_repos_name_and_a_number_is_read_as_its_issue_also_where_it_is_a_version(
+    where: dict[str, str],
+) -> None:
+    issues = [
+        issue("acme/python#1", sub_issues_total=1),
+        issue("acme/python#3", parent="acme/python#1"),
+    ]
+    [reason] = where
+    found = placed([session("s1", repo="acme/python", **where)], pulls=[], issues=issues)
+    assert found["s1"] == ("acme/python#1", f"{reason}-ref")
 
 
 def test_a_version_of_the_repos_own_name_is_no_reference() -> None:

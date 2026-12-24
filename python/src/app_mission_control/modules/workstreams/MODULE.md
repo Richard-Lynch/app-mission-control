@@ -46,7 +46,8 @@ field the collector does not already send.
 
 Steps 3 and 4 read a number only in the session's own `repo`, which must be set, and only in
 these forms (`branch_numbers` and `name_numbers` in `domain/sessions.py`; the two tables are the
-design's, and `tests/modules/workstreams/test_join_sessions.py` holds every example of both).
+design's, and `tests/modules/workstreams/test_join_sessions.py` holds every example of both,
+and of what is taken on trust under them).
 A number is 1 to 10 digits with no leading zero, written `N` here. A form is matched against
 the whole branch, or a whole word of the name (words are split at spaces): one found inside a
 longer branch or word is none. Letters in `issue`, `gh` and the repo's name are taken in any
@@ -57,7 +58,7 @@ case. These are a reference, for a session in `acme/rocket`:
 | A branch | `N`, then `-` or `_`, then two letters at least, then anything but `/` (as GitHub names an issue's branch)   | `12-fix-the-loop`, `12_fix`           |
 | A branch | `issue-N`, `issue_N`, `gh-N` or `gh_N`, which ends there or goes on with `-` or `_` and a letter             | `issue-12`, `GH-12-loop`              |
 | A branch | `#N`, which ends there or goes on with `-` or `_` and a letter                                                | `#12`, `#12-fix`                      |
-| A branch | Any of those three after one prefix that ends in `/`                                                          | `feat/12-fix-the-loop`, `fix/#12`     |
+| A branch | Any of those three after one prefix that ends in `/` and is not another repo's owner or name (below)          | `feat/12-fix-the-loop`, `fix/#12`     |
 | A branch | The whole branch is the repo's name, or its `owner/name`, then `-`, `_` or `#`, then `N`                      | `rocket-12`, `acme/rocket#12`         |
 | A name   | The whole name is `#N`                                                                                        | `#12`                                 |
 | A name   | A word of it is `issue-N`, `issue_N`, `gh-N` or `gh_N`                                                        | `issue-12`, `fix Issue-12 again`      |
@@ -73,15 +74,28 @@ Everything else is not a reference, and these in particular:
 | A date                                            | `2026-12-24-notes`                                                                                                                                    |
 | `#N` in a name that holds anything else           | `fix #12`, `attempt #2`, `take #2 of the fix`, `colour #2a2b2c`, `a#2b`                                                                               |
 | A leading number in a name                        | `12-fix-the-loop` as a name: nothing makes a session's name from an issue                                                                             |
-| Another repo's item                               | `launchpad#12`, `initech/api#12`, `initech/rocket#12`, `see api#12`, `sprocket#12`, `other-rocket-12`                                                 |
+| Another repo's item                               | `launchpad#12`, `initech/api#12`, `initech/rocket#12`, `see api#12`, `sprocket#12`, `other-rocket-12`; `launchpad/#12` where a snapshot holds a repo of that owner or name |
 | A form inside a longer branch, or a deeper one    | `fix-#12`, `fix-issue-12`, `feat/deep/12-fix`                                                                                                         |
 | Other ways to write an issue                      | `issues/12`, `issue/12`, `issues-12`, `issue 12` (two words), `GH12`, an issue's URL                                                                  |
 
-What is still taken on trust: a branch such as `3-way-merge` or `2026-plans` has the form
-GitHub gives an issue's branch, and is read as issue 3 or 2026 when the repo has that issue or PR
-in a workstream; and a name such as `rocket-2` is read as issue 2 where it may be the second
-session of a crew. Both attach only when the number names an item in a workstream, and an attach
-rule (step 1) comes first.
+What is still taken on trust, because nothing in the text tells it from a reference:
+
+- a branch such as `3-way-merge` or `2026-plans` has the form GitHub gives an issue's branch,
+  and is read as issue 3 or 2026;
+- a name such as `rocket-2` is read as issue 2 where it may be the second session of a crew;
+- the repo's name and a number is a version where the repo is named after a product: in
+  `acme/python`, the branch `python-3` and the names `python-3 upgrade` and `upgrade to python-3`
+  are read as issue 3 (the table's `python-3-upgrade` is refused only because more follows the
+  number in the same word);
+- a prefix that is another repo's owner or name is refused when a snapshot holds that repo (as
+  a listed repo, in an item or as a session's repo), whatever its case: `launchpad/#12` and
+  `initech/issue-12` are then no reference. A prefix no snapshot holds as a repo cannot be told
+  from `feat/`, so `initech/issue-12` is read as issue 12 of the session's own repo when
+  nothing of `initech` was collected. The session's own owner or name as a prefix
+  (`acme/issue-12`) is an ordinary prefix.
+
+Each attaches only when the number names an item in a workstream, and an attach rule (step 1)
+comes first.
 
 ## The contract and the join
 

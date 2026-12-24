@@ -106,6 +106,9 @@ MAX_PAGES = 100
 list that goes on after them is an error, so answers that never end cannot hold a cycle for ever."""
 SECONDS_PER_HOUR = 3600
 """GitHub counts its rate limit by the hour."""
+RESET_SLACK_S = 300
+"""How much later than an hour from now a reset is still believed (clocks differ): a cycle's
+cost is never kept past now, plus the hour, plus this."""
 REPO_NAME = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 """What a repo's ``owner/name`` looks like: a name that is not so is not repeated in an error."""
 
@@ -173,8 +176,10 @@ class _Expected:
 
     cost: int
     reset: int
-    """When the points it was spent from come back, as the look before that cycle said. From
-    then on the cost says nothing about whether a cycle fits, and it is forgotten."""
+    """When the points it was spent from come back, as the look before that cycle said, and no
+    later than an hour and ``RESET_SLACK_S`` after that look: GitHub's window is an hour, so a
+    later time is not one to hold a cost to. From then on the cost says nothing about whether
+    a cycle fits, and it is forgotten."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,7 +254,8 @@ class GithubSource:
 
         duration_s = max(0, round((self._clock.now() - started).total_seconds()))
         usage = _usage(cycle, budget, settings, duration_s)
-        self._expected = _Expected(cost=cycle.spent, reset=budget.reset)
+        horizon = int(started.timestamp()) + SECONDS_PER_HOUR + RESET_SLACK_S
+        self._expected = _Expected(cost=cycle.spent, reset=min(budget.reset, horizon))
         structlog.get_logger(__name__).info(
             "github_collected",
             source=self.name,
@@ -771,12 +777,14 @@ def _unfit(
     if expected is None or expected.cost > budget.limit - floor:
         return None
     if remaining - expected.cost < floor:
-        reset = datetime.fromtimestamp(budget.reset, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # The time the cost is forgotten at the latest (``_current``): never later than the look
+        # says, since a later reset in the look has already forgotten it.
+        reset = datetime.fromtimestamp(expected.reset, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         return (
             f"rate limit: {remaining} points are left and the last completed cycle cost "
             f"{expected.cost}, which would leave {remaining - expected.cost}, below the floor "
             f"of {floor}; a cycle is run again once {floor + expected.cost} points are left, "
-            f"or once the limit has reset (at {reset}), whichever comes first"
+            f"or once the limit has reset (by {reset}), whichever comes first"
         )
     return None
 

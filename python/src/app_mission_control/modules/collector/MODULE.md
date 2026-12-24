@@ -139,10 +139,15 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
     source, so only a watch has one; a stopped or skipped cycle is not one) would be below
     the floor: `rate limit: <n> points are left and the last completed cycle cost <cost>,
     which would leave <n - cost>, below the floor of <floor>; a cycle is run again once
-    <floor + cost> points are left, or once the limit has reset (at <time, UTC>), whichever
+    <floor + cost> points are left, or once the limit has reset (by <time, UTC>), whichever
     comes first`. The cost is kept with the reset the look before its cycle named
-    (`rate_limit`'s `reset`), and forgotten once a look names a later reset or the clock
-    passes that one: the cycle after is run on the floor alone. A cost of more than the limit
+    (`rate_limit`'s `reset`, and no later than an hour and five minutes after that look:
+    `test_a_reset_later_than_an_hour_and_the_slack_is_not_kept`), and forgotten once a look
+    names a later reset or the clock passes the kept one, which is the time the reason
+    names: the cycle after is run on the floor alone. A `reset` below 0 or past the year
+    3000 is not an answer of `rate_limit`: `collect` raises `SourceError`, `gh api
+    rate_limit answered something else: resources.graphql.reset: ...`
+    (`test_a_reset_that_is_no_time_fails_the_source_in_fixed_words`). A cost of more than the limit
     less the floor is not predicted from at all, since no points left could fit it and every
     cycle would be skipped for ever: the cycle is run, and the next case stops it if it must
     (`test_a_cost_no_window_could_hold_is_not_predicted_from`,
