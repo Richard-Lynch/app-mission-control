@@ -262,6 +262,7 @@ BRANCH_REFERENCES = [
 NO_BRANCH_REFERENCE = [
     # a number alone, or one that is no item in a workstream
     "fix-2",
+    "review-2",
     "v2",
     "2",
     "02-fix",  # no issue has a leading zero
