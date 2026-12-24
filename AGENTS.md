@@ -78,6 +78,6 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
   `make e2e` tests it end to end and runs with `make smoke`, which CI requires. The collector
   (`make collect`, `make collect-watch`) runs on the host and sends to it. Its GitHub half can
   run as the local run's own `collector` service instead (design D20): `make collector-tokens`
-  writes one read-only token per owner from the password manager to a directory outside the
+  writes one read-only token per owner from a 1Password Environment to a directory outside the
   repo, and only that service mounts it. The app's container never holds a credential, and a
   token never goes in the repo, the image, the Compose file, an environment variable or a log.

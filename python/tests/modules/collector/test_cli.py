@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import typer
-from pydantic import HttpUrl
+from pydantic import HttpUrl, ValidationError
 from typer.testing import CliRunner, Result
 
 from app_mission_control.cli import (
@@ -892,7 +892,13 @@ def test_with_a_token_directory_the_github_commands_go_to_the_api_and_the_rest_t
 def test_the_settings_of_the_service_are_unset_on_the_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("APP_VIA", "GITHUB_TOKENS_DIR", "GITHUB_API_URL", "GITHUB_PROXY"):
+    for name in (
+        "APP_VIA",
+        "GITHUB_TOKENS_DIR",
+        "GITHUB_API_URL",
+        "GITHUB_PROXY",
+        "GITHUB_API_PLAIN_HTTP_FOR_TESTS",
+    ):
         monkeypatch.delenv(f"APP_MISSION_CONTROL_COLLECTOR_{name}", raising=False)
     settings = CollectorSettings()
     assert (settings.github_tokens_dir, settings.github_proxy, settings.app_via) == (
@@ -903,6 +909,23 @@ def test_the_settings_of_the_service_are_unset_on_the_host(
     assert str(settings.github_api_url) == "https://api.github.com/"
     monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR", "/run/github-tokens")
     assert CollectorSettings().github_tokens_dir == Path("/run/github-tokens")
+
+
+def test_an_api_address_that_is_not_https_is_refused_unless_a_test_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token sent to a plain-HTTP address would go in clear (design D20)."""
+    monkeypatch.delenv(
+        "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS", raising=False
+    )
+    monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL", "http://github-fake:8080")
+    with pytest.raises(ValidationError, match="must be an https address"):
+        CollectorSettings()
+    monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS", "true")
+    assert str(CollectorSettings().github_api_url) == "http://github-fake:8080/"
+    monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL", "https://api.github.com")
+    monkeypatch.delenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS")
+    assert CollectorSettings().github_api_plain_http_for_tests is False
 
 
 def test_egress_refuses_an_allowlist_that_is_not_hosts_and_ports(

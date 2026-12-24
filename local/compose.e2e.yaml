@@ -46,6 +46,7 @@ services:
     restart: "no"
     environment:
       APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL: http://github-fake:8080
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS: "true"
       APP_MISSION_CONTROL_COLLECTOR_GITHUB_PROXY: !reset null
   egress:
     restart: "no"

@@ -8,6 +8,11 @@ end, between the collector and GitHub). It holds no credential and sees none.
 
 Anything else is refused and closed: another method, another target, a request head that is too
 long or too slow. A refusal says nothing the request sent.
+
+It asks no one who they are: anything on either of its networks can open a tunnel, to the
+allowlist's targets alone. So what it can be made to spend is bounded: at most
+``MAX_CONNECTIONS`` connections at once (one more is answered 503 and closed), and a tunnel that
+carries nothing either way for ``IDLE_TIMEOUT_S`` is closed.
 """
 
 import asyncio
@@ -19,6 +24,12 @@ import structlog
 MAX_HEAD_BYTES = 8192
 HEAD_TIMEOUT_S = 10.0
 CONNECT_TIMEOUT_S = 10.0
+IDLE_TIMEOUT_S = 120.0
+"""A tunnel that carries nothing in either direction for this long is closed. The collector's own
+requests end within 60 s and each opens its own tunnel."""
+MAX_CONNECTIONS = 32
+"""Connections at once, tunnels and requests being read alike. A cycle makes its requests a few
+at a time."""
 _CONNECT = re.compile(rb"CONNECT ([A-Za-z0-9.-]{1,253}):([0-9]{1,5}) HTTP/1\.[01]")
 _TARGET = re.compile(r"[a-z0-9.-]{1,253}:[0-9]{1,5}")
 _CHUNK = 65536
@@ -27,6 +38,7 @@ REFUSED = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n
 BAD_REQUEST = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 UNREACHABLE = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 ESTABLISHED = b"HTTP/1.1 200 Connection established\r\n\r\n"
+BUSY = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
 
 def allowed(targets: list[str]) -> frozenset[str]:
@@ -48,6 +60,7 @@ class EgressProxy:
 
     def __init__(self, allow: frozenset[str]) -> None:
         self._allow = allow
+        self._open = 0
 
     async def serve(self, host: str, port: int) -> None:
         """Listen on ``host:port`` until cancelled."""
@@ -60,9 +73,17 @@ class EgressProxy:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """One connection: a tunnel to an allowed target, or a refusal."""
+        if self._open >= MAX_CONNECTIONS:
+            structlog.get_logger(__name__).warning("egress_busy", open=self._open)
+            with contextlib.suppress(OSError):
+                writer.write(BUSY)
+            await _closed(writer)
+            return
+        self._open += 1
         try:
             await self._handle(reader, writer)
         finally:
+            self._open -= 1
             await _closed(writer)
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -94,18 +115,44 @@ class EgressProxy:
         try:
             writer.write(ESTABLISHED)
             await writer.drain()
-            async with asyncio.TaskGroup() as both:
-                both.create_task(_carry(reader, far_writer))
-                both.create_task(_carry(far_reader, writer))
-        except* OSError:
-            pass  # either side went away: the tunnel is over
+            await _tunnel(reader, writer, far_reader, far_writer)
+        except TimeoutError:
+            log.info("egress_idle_tunnel_closed", target=f"{host}:{port}")
+        except OSError:
+            pass  # the near side went away before the tunnel was open
         finally:
             await _closed(far_writer)
 
 
-async def _carry(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
-    """Bytes from ``source`` to ``sink`` until ``source`` ends; then ``sink`` is told so."""
+async def _tunnel(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    far_reader: asyncio.StreamReader,
+    far_writer: asyncio.StreamWriter,
+) -> None:
+    """Carry bytes both ways until both sides have ended, or one has gone away.
+
+    Raises:
+        TimeoutError: Nothing was carried either way for ``IDLE_TIMEOUT_S``.
+    """
+    async with asyncio.timeout(IDLE_TIMEOUT_S) as idle:
+        try:
+            async with asyncio.TaskGroup() as both:
+                both.create_task(_carry(reader, far_writer, idle))
+                both.create_task(_carry(far_reader, writer, idle))
+        except* OSError:
+            pass  # either side went away: the tunnel is over
+
+
+async def _carry(
+    source: asyncio.StreamReader, sink: asyncio.StreamWriter, idle: asyncio.Timeout
+) -> None:
+    """Bytes from ``source`` to ``sink`` until ``source`` ends; then ``sink`` is told so.
+
+    Each chunk carried puts the tunnel's idle limit off again.
+    """
     while chunk := await source.read(_CHUNK):
+        idle.reschedule(asyncio.get_running_loop().time() + IDLE_TIMEOUT_S)
         sink.write(chunk)
         await sink.drain()
     if sink.can_write_eof():

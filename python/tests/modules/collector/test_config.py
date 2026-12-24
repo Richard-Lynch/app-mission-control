@@ -161,28 +161,44 @@ def test_a_file_that_cannot_be_read_is_a_clear_error_naming_it(file: Path) -> No
 
 # --- [github.tokens]: where each owner's token is kept, for `make collector-tokens` (D20)
 
+VARIABLES = '[github.tokens.variables]\nacme = "GITHUB_TOKEN_ACME"\n'
 
-def test_tokens_are_references_to_the_password_manager_by_owner(file: Path) -> None:
+
+def test_tokens_name_an_environment_and_a_variable_per_owner(file: Path) -> None:
+    file.write_text(MINIMAL + '[github.tokens]\nenvironment_name = "example"\n' + VARIABLES)
+    tokens = TomlConfigLoader(file).load().github.tokens
+    assert tokens is not None
+    assert (tokens.environment_id, tokens.environment_name) == (None, "example")
+    assert tokens.variables == {"acme": "GITHUB_TOKEN_ACME"}
     file.write_text(
-        MINIMAL + '[github.tokens]\nacme = "op://Example-Vault/acme-read-only/password"\n'
+        MINIMAL + '[github.tokens]\nenvironment_id = "exampleenvironmentid000001"\n' + VARIABLES
     )
-    assert TomlConfigLoader(file).load().github.tokens == {
-        "acme": "op://Example-Vault/acme-read-only/password"
-    }
+    tokens = TomlConfigLoader(file).load().github.tokens
+    assert tokens is not None
+    assert tokens.environment_id == "exampleenvironmentid000001"
     file.write_text(MINIMAL)
-    assert TomlConfigLoader(file).load().github.tokens == {}
+    assert TomlConfigLoader(file).load().github.tokens is None
+
+
+NAMED = '[github.tokens]\nenvironment_name = "example"\n'
+OWNERS = "[github.tokens.variables]\n"
 
 
 @pytest.mark.parametrize(
-    "line",
+    "table",
     [
-        'acme = "github_pat_0123456789"',  # a token itself never goes in the file
-        'acme = "op://Example-Vault/with space/password"',
-        'acme = "https://example.com/token"',
-        '"a/b" = "op://Example-Vault/item/password"',
+        VARIABLES,  # no Environment
+        NAMED + 'environment_id = "exampleenvironmentid000001"\n' + VARIABLES,  # two
+        NAMED,  # no owner
+        '[github.tokens]\nenvironment_id = "not an id"\n' + VARIABLES,
+        NAMED + OWNERS + 'acme = "github_pat-0123456789"\n',  # a token never goes in the file
+        NAMED + OWNERS + 'acme = "1ST"\n',
+        NAMED + OWNERS + '"a/b" = "GITHUB_TOKEN_ACME"\n',
+        NAMED + OWNERS + 'acme = "A"\nAcme = "B"\n',  # one owner, two cases
+        '[github.tokens]\nacme = "op://Example-Vault/item/password"\n',  # the old shape
     ],
 )
-def test_a_token_table_that_holds_anything_else_is_refused(line: str, file: Path) -> None:
-    file.write_text(MINIMAL + f"[github.tokens]\n{line}\n")
+def test_a_token_table_that_holds_anything_else_is_refused(table: str, file: Path) -> None:
+    file.write_text(MINIMAL + table)
     with pytest.raises(ConfigError, match=r"github\.tokens"):
         TomlConfigLoader(file).load()

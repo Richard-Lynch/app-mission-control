@@ -32,10 +32,14 @@ REFUSED_BY_GITHUB = (
     "is not a token"
 )
 NO_TOKENS = "the token directory holds no token, or cannot be read"
-OWN_WORDS = frozenset({MISSING_FILE, UNREADABLE_FILE, REFUSED_BY_GITHUB, NO_TOKENS})
+UNREADABLE_ANSWER = "GitHub's answer could not be read"
+OWN_WORDS = frozenset(
+    {MISSING_FILE, UNREADABLE_FILE, REFUSED_BY_GITHUB, NO_TOKENS, UNREADABLE_ANSWER}
+)
 """What the collector service's own GitHub client (``github_api.py``) says in place of ``gh``'s
-stderr when a token is the problem: fixed words, told as they are. Only a text that is exactly
-one of these is, so nothing ``gh`` or GitHub wrote can pass as one."""
+stderr when a token is the problem, or an answer it could not read: fixed words, told as they
+are. Only a text that is exactly one of these is, so nothing ``gh`` or GitHub wrote can pass as
+one."""
 
 NOT_FOUND = "not found"
 REFUSED = "GitHub refused access"

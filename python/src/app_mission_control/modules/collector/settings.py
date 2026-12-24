@@ -1,12 +1,13 @@
 """The collector's settings, read from ``APP_MISSION_CONTROL_COLLECTOR_*``.
 
-On the host none need be set. The last four are the collector service's (the local run's
+On the host none need be set. The last five are the collector service's (the local run's
 Compose file sets them, design D20); the host's ``make collect`` leaves them unset.
 """
 
 from pathlib import Path
+from typing import Self
 
-from pydantic import Field, HttpUrl
+from pydantic import Field, HttpUrl, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -59,7 +60,17 @@ class CollectorSettings(BaseSettings):
         default=HttpUrl("https://api.github.com"),
         description=(
             "GitHub's API, for the collector service. Only the end-to-end test names "
-            "another: its invented GitHub. Read only when `github_tokens_dir` is set."
+            "another: its invented GitHub. Read only when `github_tokens_dir` is set. An "
+            "address that is not `https` is refused at startup, since a token sent to it "
+            "would go in clear, unless `github_api_plain_http_for_tests` is on."
+        ),
+    )
+    github_api_plain_http_for_tests: bool = Field(
+        default=False,
+        description=(
+            "For tests alone: lets `github_api_url` be a plain `http` address. The "
+            "end-to-end test turns it on for its invented GitHub, which is on the "
+            "collector's own network and is sent invented tokens. Never set it otherwise."
         ),
     )
     github_proxy: HttpUrl | None = Field(
@@ -71,3 +82,13 @@ class CollectorSettings(BaseSettings):
             "`github_tokens_dir` is set; requests to the app never go through it."
         ),
     )
+
+    @model_validator(mode="after")
+    def _tokens_go_over_tls(self) -> Self:
+        if self.github_api_url.scheme != "https" and not self.github_api_plain_http_for_tests:
+            msg = (
+                "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL must be an https address: a "
+                "token sent to any other would go in clear"
+            )
+            raise ValueError(msg)
+        return self

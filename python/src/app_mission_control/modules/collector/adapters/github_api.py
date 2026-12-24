@@ -42,6 +42,7 @@ from app_mission_control.modules.collector.adapters.github import GH_API
 from app_mission_control.modules.collector.adapters.github_gh import (
     NO_TOKENS,
     REFUSED_BY_GITHUB,
+    UNREADABLE_ANSWER,
 )
 from app_mission_control.modules.collector.adapters.github_tokens import (
     TokenDirectory,
@@ -154,6 +155,10 @@ class GithubApiRunner:
         except httpx2.TransportError:
             # Its text can name the proxy or the address: the fixed words are enough.
             return _failed(UNREACHABLE)
+        except httpx2.HTTPError, httpx2.StreamError:
+            # Any other failure of the client's: an answer whose coding is broken, say. One
+            # failed query, in fixed words, where an exception would end the whole cycle.
+            return _failed(UNREADABLE_ANSWER)
         if response.status_code == UNAUTHORIZED:
             self._held.pop(request.owner, None)
             structlog.get_logger(__name__).warning("github_token_refused", owner=request.owner)

@@ -1990,10 +1990,11 @@ def test_the_committed_example_has_a_valid_github_section() -> None:
         "repos": ["initech/tps-reports"],
         "interval_s": 900,
         "rate_limit_floor": 1000,
-        # Invented references, for the collector service alone (design D20): never a token.
+        # Invented names, for the collector service alone (design D20): never a token.
         "tokens": {
-            "acme": "op://Example-Vault/mission-control-read-acme/password",
-            "initech": "op://Example-Vault/mission-control-read-initech/password",
+            "environment_id": None,
+            "environment_name": "example-mission-control",
+            "variables": {"acme": "GITHUB_TOKEN_ACME", "initech": "GITHUB_TOKEN_INITECH"},
         },
     }
 

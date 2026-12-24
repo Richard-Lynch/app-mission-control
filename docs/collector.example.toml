@@ -42,15 +42,20 @@ repos = ["initech/tps-reports"]
 # snapshot. 1000 is the default.
 rate_limit_floor = 1000
 
-# Only for the collector service of the local run (README: "Collect without the host"): where
-# each owner's read-only token is kept in the password manager, as the reference `op read` takes.
-# One line per owner of a repo that is scanned, the owners of `repos` above included: a
-# fine-grained token reaches one owner. `make collector-tokens` reads each and writes it to the
-# token directory. A token itself never goes in this file, and `make collect` on the host ignores
-# this table: it runs on the host's `gh` sign-in. These two are invented.
+# Only for the collector service of the local run (README: "Collect without the host"): the
+# 1Password Environment that holds each owner's read-only token, by name (or by id:
+# `environment_id = "..."` in its place), and the name of each owner's variable in it. One line
+# per owner of a repo that is scanned, the owners of `repos` above included: a fine-grained token
+# reaches one owner. `make collector-tokens` has `op run --environment` hand the tokens to one
+# writer process, which writes each to the token directory. A token itself never goes in this
+# file, and `make collect` on the host ignores this table: it runs on the host's `gh` sign-in.
+# These names are invented.
 [github.tokens]
-acme = "op://Example-Vault/mission-control-read-acme/password"
-initech = "op://Example-Vault/mission-control-read-initech/password"
+environment_name = "example-mission-control"
+
+[github.tokens.variables]
+acme = "GITHUB_TOKEN_ACME"
+initech = "GITHUB_TOKEN_INITECH"
 
 # --- sessions: what the sessions source runs and what it does with what it finds.
 [sessions]

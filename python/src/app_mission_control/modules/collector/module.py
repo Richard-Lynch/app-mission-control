@@ -45,7 +45,10 @@ from app_mission_control.modules.snapshots.ports.models import (
 )
 
 NAME = "collector"
-DESCRIPTION = "Host-side collector: build one snapshot per source and send it to the app."
+DESCRIPTION = (
+    "Collector, on the host or as the local run's service: build one snapshot per source and "
+    "send it to the app."
+)
 
 SOURCE_BUILDERS: tuple[SourceBuilder, ...] = (github.build_source, sessions.build_source)
 """One builder per source, in the contract's order. A source stream changes its own adapter

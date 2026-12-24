@@ -1385,8 +1385,8 @@ def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
 # --- the collector service (design D20): everything below is its own, down to `main`.
 
 COLLECTOR_SERVICES = ("github-fake", "egress", "collector")
-# Invented owners, and invented tokens in the shape of a fine-grained one. The fake `op`
-# answers a reference with whatever the test last said that reference holds.
+# Invented owners, and invented tokens in the shape of a fine-grained one, in an invented
+# 1Password Environment: the fake `op` hands the writer whatever the test last said it holds.
 COLLECTOR_CONFIG = """
 [github]
 owners = ["acme", "initech"]
@@ -1394,26 +1394,45 @@ interval_s = 1
 rate_limit_floor = 0
 
 [github.tokens]
-acme = "op://Example-Vault/acme-read-only/password"
-initech = "op://Example-Vault/initech-read-only/password"
+environment_name = "example-mission-control"
+
+[github.tokens.variables]
+acme = "GITHUB_TOKEN_ACME"
+initech = "GITHUB_TOKEN_INITECH"
 """
-REFERENCES = {
-    "acme": "op://Example-Vault/acme-read-only/password",
-    "initech": "op://Example-Vault/initech-read-only/password",
-}
+VARIABLES = {"acme": "GITHUB_TOKEN_ACME", "initech": "GITHUB_TOKEN_INITECH"}
 TOKENS = {
     "acme first": "github_pat_" + "A1" * 30,
     "acme second": "github_pat_" + "A2" * 30,
     "initech first": "github_pat_" + "B1" * 30,
     "initech unknown": "github_pat_" + "B9" * 30,
 }
+# What `local/collector.py` asks of the 1Password command line, and no more: its version, the
+# Environments by name, and a command run with one Environment's variables in its environment.
 FAKE_OP = """#!{python}
-import json, pathlib, sys
+import json, os, pathlib, subprocess, sys
 held = json.loads(pathlib.Path({held!r}).read_text())
-if sys.argv[1:3] != ["read", "--no-newline"] or sys.argv[3] not in held:
-    sys.exit("[ERROR] could not read secret")
-sys.stdout.write(held[sys.argv[3]])
+argv = sys.argv[1:]
+if argv == ["--version"]:
+    print("2.41.0")
+elif argv == ["environment", "list", "--format=json"]:
+    print(json.dumps([{{"id": "exampleenvironmentid000001", "name": "example-mission-control"}}]))
+elif argv[:4] == ["run", "--environment", "exampleenvironmentid000001", "--"]:
+    print("op: loaded", json.dumps(held), flush=True)
+    sys.exit(subprocess.run(argv[4:], env={{**os.environ, **held}}, check=False).returncode)
+else:
+    sys.exit("[ERROR] not a command this op has")
 """
+# Every variable the collector's container is given beyond its image's own, by name: paths and
+# addresses. One more (a credential handed over in a variable, say) fails the test.
+COLLECTOR_ENVIRONMENT = {
+    "APP_MISSION_CONTROL_COLLECTOR_CONFIG",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_URL",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_VIA",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS",
+}
 REFUSED = (
     "GitHub refused the token for this owner (HTTP 401): it has expired or been revoked, "
     "or is not a token"
@@ -1435,25 +1454,30 @@ CA_STORE = """
 from app_mission_control.modules.collector.adapters.github_api import tls_context
 print(tls_context().cert_store_stats()["x509_ca"])
 """
-# Run inside the collector's container: what it can reach. A connection straight out must
-# fail; the proxy must refuse a target that is not GitHub's API and not refuse the one that is.
+# Run inside the collector's container: what it can reach. Nothing here leaves the machine.
+# A connection to a container on the other network (the egress service's address there, handed
+# in) must fail: the collector's network has no route to it. The proxy must refuse every
+# target that is not on its allowlist, and any method but CONNECT, before it connects anywhere.
 REACH = """
-import json, socket
-def direct():
+import json, socket, sys
+def direct(address):
     try:
-        socket.create_connection(("1.1.1.1", 443), timeout=5).close()
+        socket.create_connection((address, 3128), timeout=5).close()
     except OSError as error:
         return type(error).__name__
     return "connected"
-def through(target):
+def through(head):
     with socket.create_connection(("egress", 3128), timeout=30) as proxy:
-        proxy.sendall(f"CONNECT {target} HTTP/1.1\\r\\nHost: {target}\\r\\n\\r\\n".encode())
+        proxy.settimeout(30)
+        proxy.sendall(head.encode() + b"\\r\\n\\r\\n")
         return proxy.recv(64).decode().split(" ")[1]
 print(json.dumps({
-    "direct": direct(),
-    "other": through("example.com:443"),
-    "github": through("api.github.com:443"),
-    "plain": through("api.github.com:80"),
+    "other network": direct(sys.argv[1]),
+    "own network": direct("egress"),
+    "other host": through("CONNECT example.com:443 HTTP/1.1"),
+    "the app": through("CONNECT app:8000 HTTP/1.1"),
+    "plain": through("CONNECT api.github.com:80 HTTP/1.1"),
+    "not a tunnel": through("POST api.github.com:443 HTTP/1.1"),
 }))
 """
 
@@ -1499,7 +1523,7 @@ def bounded(*args: str, stdin: str | None = None) -> str:
 def collector_tokens(held: dict[str, str]) -> None:
     """`make collector-tokens`, as the host runs it, over a fake `op` that holds `held`."""
     (COLLECTOR_FILES / "op.json").write_text(
-        json.dumps({REFERENCES[owner]: TOKENS[name] for owner, name in held.items()})
+        json.dumps({VARIABLES[owner]: TOKENS[name] for owner, name in held.items()})
     )
     done = subprocess.run(
         [sys.executable, str(ROOT / "local" / "collector.py"), "tokens"],
@@ -1510,9 +1534,11 @@ def collector_tokens(held: dict[str, str]) -> None:
                 COLLECTOR_FILES / "config" / "collector.toml"
             ),
         },
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,
+        timeout=COLLECTOR_STEP_S,
     )
     said = done.stdout + done.stderr
     check(
@@ -1565,6 +1591,23 @@ def inspected(service: str) -> dict[str, object]:
     return details
 
 
+def environment_names(service: str) -> set[str]:
+    """The variables a service's container was given beyond those its image sets itself."""
+    details = inspected(service)
+    done = subprocess.run(
+        ["docker", "image", "inspect", details["Image"]],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=COLLECTOR_STEP_S,
+    )
+    (image,) = json.loads(done.stdout)
+    of_the_image = {entry.split("=", 1)[0] for entry in image["Config"]["Env"] or []}
+    given = {entry.split("=", 1)[0] for entry in details["Config"]["Env"] or []}
+    return given - of_the_image
+
+
 def check_collector_containers() -> None:
     """Who holds what: the tokens are in the collector's mount, and nowhere else at all."""
     app = inspected("app")
@@ -1590,6 +1633,17 @@ def check_collector_containers() -> None:
         "the collector's mounts are its config and token directories, both read-only",
         mounts == {"/config": ("bind", False), "/run/github-tokens": ("bind", False)},
     )
+    for service, expected in (
+        ("collector", COLLECTOR_ENVIRONMENT),
+        ("egress", set()),
+        ("github-fake", set()),
+    ):
+        given = environment_names(service)
+        check(
+            f"{service} is given exactly the variables this test expects, by name "
+            f"({len(expected)}), and no other",
+            given == expected,
+        )
     networks = {
         service: sorted(inspected(service)["NetworkSettings"]["Networks"])
         for service in ("app", *COLLECTOR_SERVICES)
@@ -1634,7 +1688,7 @@ def check_collector() -> None:
         "each token file is the owner's alone to read (0600, in a 0700 directory)",
         all(
             (COLLECTOR_FILES / "tokens" / owner).stat().st_mode & 0o777 == 0o600
-            for owner in REFERENCES
+            for owner in VARIABLES
         )
         and (COLLECTOR_FILES / "tokens").stat().st_mode & 0o777 == 0o700,
     )
@@ -1758,19 +1812,22 @@ def check_collector() -> None:
         f"against, in an image that has none of its own ({authorities})",
         int(authorities) > 100,
     )
+    outside = inspected("egress")["NetworkSettings"]["Networks"][f"{PROJECT}_default"][
+        "IPAddress"
+    ]
     reach = json.loads(
-        bounded("exec", "--no-TTY", "collector", "python", "-c", REACH)
+        bounded("exec", "--no-TTY", "collector", "python", "-c", REACH, outside)
     )
     check(
-        f"the collector cannot connect straight out ({reach['direct']})",
-        reach["direct"] != "connected",
+        "the collector cannot connect to an address on the other network "
+        f"({reach['other network']}), though it can to the same service on its own",
+        reach["other network"] != "connected" and reach["own network"] == "connected",
     )
     check(
-        "the egress service refuses a tunnel to anything but GitHub's API (403), "
-        f"and does not refuse that one ({reach['github']})",
-        reach["other"] == "403"
-        and reach["plain"] == "403"
-        and reach["github"] in {"200", "502"},
+        "the egress service refuses a tunnel to anything but GitHub's API, and anything "
+        "that is not a tunnel (403 each), connecting nowhere",
+        [reach[what] for what in ("other host", "the app", "plain", "not a tunnel")]
+        == ["403"] * 4,
     )
     bounded("rm", "--stop", "--force", *COLLECTOR_SERVICES)
     shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)

@@ -5,9 +5,13 @@ double of the source's own tests (``github_fake.py``) behind that transport, so 
 answers build the same snapshot through either runner. Every owner, repo and token is invented.
 """
 
+import asyncio
 import json
+import shutil
 import ssl
-from collections.abc import Callable, Coroutine, Sequence
+import subprocess
+from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx2
@@ -15,6 +19,10 @@ import pytest
 from structlog.testing import capture_logs
 
 from app_mission_control.modules.collector.adapters import github_api
+from app_mission_control.modules.collector.adapters.egress import (
+    EgressProxy,
+    allowed,
+)
 from app_mission_control.modules.collector.adapters.github import (
     GH_API,
     REST_GET,
@@ -31,6 +39,7 @@ from app_mission_control.modules.collector.adapters.github_gh import (
     REFUSED,
     REFUSED_BY_GITHUB,
     UNREACHABLE,
+    UNREADABLE_ANSWER,
     UNREADABLE_FILE,
     failure,
     server_error,
@@ -405,6 +414,22 @@ async def test_no_answer_is_said_in_fixed_words_without_the_clients_own(
 
 
 @pytest.mark.anyio
+async def test_an_answer_the_client_cannot_decode_is_one_failed_query_in_fixed_words(
+    directory: Path,
+) -> None:
+    """Not a transport error: left to rise, it would end the whole cycle."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(200, headers={"content-encoding": "gzip"}, content=b"not gzip")
+
+    result = await runner(directory, handler).run(query("acme"))
+    assert (result.returncode, result.stdout) == (1, "")
+    assert failure(result) == UNREADABLE_ANSWER
+    assert not server_error(result)
+
+
+@pytest.mark.anyio
 async def test_an_answer_longer_than_the_bound_is_not_read_to_its_end(
     directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -558,6 +583,152 @@ async def test_without_a_transport_of_the_tests_it_connects_for_real_and_says_so
         )
         result = await api.run(query("acme"), timeout_s=5)
         assert failure(result) == UNREACHABLE
+
+
+class LocalGithub:
+    """A server on this machine that answers every request as the rate limit, and keeps them."""
+
+    def __init__(self) -> None:
+        self.heads: list[bytes] = []
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            self.heads.append(await reader.readuntil(b"\r\n\r\n"))
+        except asyncio.IncompleteReadError, OSError:  # a client that refused the certificate
+            writer.close()
+            return
+        body = json.dumps(rate_limit(4000)).encode()
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        await writer.drain()
+        writer.close()
+
+
+@asynccontextmanager
+async def listening(
+    handle: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Coroutine[None, None, None]],
+    tls: ssl.SSLContext | None = None,
+) -> AsyncGenerator[int]:
+    server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl=tls)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        assert isinstance(port, int)
+        yield port
+
+
+LOOK = (*GH_API, "--method", "GET", "rate_limit")
+
+
+@pytest.mark.anyio
+async def test_a_live_proxy_named_in_the_environment_sees_no_connection(
+    directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The environment's proxy answers here, so a client that read it would be seen to."""
+    connections: list[str] = []
+
+    async def environment_proxy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        del reader
+        connections.append("one")
+        writer.close()
+
+    github = LocalGithub()
+    async with listening(environment_proxy) as named, listening(github.handle) as port:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{named}")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        api = GithubApiRunner(
+            tokens=TokenDirectory(directory),
+            api_url=f"http://127.0.0.1:{port}",
+            fallback=Host(),
+        )
+        result = await api.run(LOOK, timeout_s=10)
+    assert result.returncode == 0, result.stderr
+    assert len(github.heads) == 2  # both owners' looks went straight to it
+    assert connections == []
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """A certificate for ``localhost`` that signs itself, made here: no authority knows it."""
+    openssl = shutil.which("openssl")
+    if openssl is None:  # pragma: no cover - the devcontainer and CI have it
+        pytest.skip("no openssl to make a certificate with")
+    made = tmp_path_factory.mktemp("tls")
+    key, certificate = made / "key.pem", made / "certificate.pem"
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] the openssl on PATH, fixed arguments
+        [
+            openssl,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-keyout",
+            str(key),
+            "-out",
+            str(certificate),
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return key, certificate
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("trusted", [False, True])
+async def test_through_the_real_proxy_over_tls_only_a_trusted_certificate_is_talked_to(
+    trusted: bool,
+    certificate: tuple[Path, Path],
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The service's whole way out: the real client, the real proxy, TLS inside the tunnel."""
+    key, public = certificate
+    serving = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    serving.load_cert_chain(public, key)
+    # Naming the certificate in the environment does not make it trusted: only the bundle does.
+    monkeypatch.setenv("SSL_CERT_FILE", str(public))
+    if trusted:
+        monkeypatch.setattr(
+            github_api, "tls_context", lambda: ssl.create_default_context(cafile=str(public))
+        )
+    github = LocalGithub()
+    async with listening(github.handle, serving) as port:
+        proxy = EgressProxy(allowed([f"localhost:{port}"]))
+        async with listening(proxy.handle) as proxy_port:
+            api = GithubApiRunner(
+                tokens=TokenDirectory(directory),
+                api_url=f"https://localhost:{port}",
+                fallback=Host(),
+                proxy=f"http://127.0.0.1:{proxy_port}",
+            )
+            with capture_logs() as logs:
+                result = await api.run([*LOOK], timeout_s=20)
+    if not trusted:
+        assert (result.returncode, failure(result)) == (1, UNREACHABLE)
+        assert github.heads == []  # no request, and so no token, was sent to it
+    else:
+        assert result.returncode == 0, result.stderr
+        assert len(github.heads) == 2
+        sent = {
+            line.split(b" ")[-1]
+            for head in github.heads
+            for line in head.split(b"\r\n")
+            if line.lower().startswith(b"authorization:")
+        }
+        assert sent == {ACME.encode(), INITECH.encode()}  # inside TLS, each owner's own
+    assert all(token not in str(logs) for token in TOKENS)
 
 
 def test_githubs_certificate_is_checked_against_a_ca_bundle_that_comes_with_the_package(

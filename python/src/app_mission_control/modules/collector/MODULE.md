@@ -2,7 +2,7 @@
 # Validated frontmatter (a flat YAML subset). Never edit `depends_on` by hand: `make deps-sync`
 # writes it from the code's imports, so a new dependency shows up as a reviewed diff here.
 name: collector
-summary: "Host-side collector: build one snapshot per source and send it to the app."
+summary: "Collector, on the host or as the local run's service: build one snapshot per source and send it to the app."
 owner: project
 status: active
 depends_on: [snapshots]
@@ -76,8 +76,8 @@ Its files: `adapters/github.py` (the source: one cycle, as D14 orders it), `adap
 (the GraphQL documents, every one a `query`), `adapters/github_wire.py` (what `gh` answers, and how
 each node becomes the contract's shape), `adapters/github_gh.py` (what a failed `gh` command means,
 in fixed words), `domain/github_config.py` (the config's `[github]`
-section: `owners`, `repos`, `interval_s`, `rate_limit_floor`, and `tokens`, which only `make
-collector-tokens` reads) and, under `tests/modules/collector/`,
+section: `owners`, `repos`, `interval_s`, `rate_limit_floor`, and `tokens`, the 1Password
+Environment and each owner's variable in it, which only `make collector-tokens` reads) and, under `tests/modules/collector/`,
 `test_github.py`, `github_fake.py` (a `gh` double that answers by what is asked) and
 `github_responses.json` (answers in the live API's shape, with invented names).
 
@@ -222,7 +222,9 @@ test's invented GitHub).
     8 KiB, or not one run of printable ASCII);
   - `GitHub refused the token for this owner (HTTP 401): it has expired or been revoked, or is
     not a token`, also logged as `github_token_refused` with the owner;
-  - `the token directory holds no token, or cannot be read` (the look, with no file at all).
+  - `the token directory holds no token, or cannot be read` (the look, with no file at all);
+  - `GitHub's answer could not be read` (any failure of the HTTP client's that is not "no
+    answer": a body whose coding is broken, say).
   Each is that owner's entry in `errors` (`<owner>: repos: <words>`), and the snapshot is
   partial with the other owners in it; when no token is accepted the look fails and the source
   with it (`gh api rate_limit failed: <words>`), so nothing is sent.
@@ -235,8 +237,13 @@ test's invented GitHub).
   `github-authentication-token-expiration` header if it is a date and nothing else).
 - **TLS.** GitHub's certificate is checked against `certifi`'s CA bundle, at `uv.lock`'s
   version (`tls_context`): the production image has no CA store, and the HTTP client reads the
-  system's on Linux. The end-to-end test's GitHub speaks plain HTTP, so it checks instead that
-  the client in the running container trusts some authorities.
+  system's on Linux. `test_through_the_real_proxy_over_tls_only_a_trusted_certificate_is_talked_to`
+  runs the real client through the real proxy to a TLS server with a certificate made in the
+  test: refused while the bundle does not hold it, even when the environment names it. The
+  end-to-end test's GitHub speaks plain HTTP, so it checks instead that the client in the
+  running container trusts some authorities. `settings.py` refuses a `GITHUB_API_URL` that is
+  not `https`, unless `GITHUB_API_PLAIN_HTTP_FOR_TESTS` is on, which only that test's overlay
+  sets.
 - **What the client will not do.** Follow a redirect; read a proxy from the environment; send
   a `POST` anywhere but `/graphql`; read more than 32 MiB of one answer (a `CommandError`).
 - **The app by another address.** `APP_MISSION_CONTROL_COLLECTOR_APP_VIA` is where to connect
@@ -250,7 +257,10 @@ test's invented GitHub).
   allowlist, by name and port exactly, then carries bytes both ways until either side ends.
   Anything else is `403` and closed (`400` for a head that never ends, `502` when the target
   does not answer). A refusal logs the target only when it is a host name and a port
-  (`egress_refused`). It holds no credential.
+  (`egress_refused`). It holds no credential and asks no one who they are, so what it can be
+  made to spend is bounded: at most 32 connections at once (one more is `503`,
+  `egress_busy`), and a tunnel that carries nothing either way for 120 s is closed
+  (`egress_idle_tunnel_closed`).
 
 ### sessions (stream S3)
 

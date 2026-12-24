@@ -101,8 +101,10 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   token: the config file's directory and name, the token directory, and the host user's uid and
   gid (the service runs as that user, so that user's `0600` files can be read through a bind
   mount on Linux). Both directories are mounted read-only and never created by Docker.
-  `make collector-tokens` (`collector.py tokens`) fills the token directory from the password
-  manager. `make local-down` stops the services of that profile too.
+  `make collector-tokens` (`collector.py tokens`) fills the token directory from a 1Password
+  Environment: it runs `collector.py write` inside `op run --environment`, the one process
+  that is handed the tokens. The directory is that command's own: it lists what it wrote there
+  and removes nothing else. `make local-down` stops the services of that profile too.
 - `make e2e` ends with the collector service (`check_collector`): it starts `github-fake`,
   `egress` and `collector` in the test's own project, with an invented config and tokens under
   `logs/e2e-collector/` (removed when it passes), each container on the same timer as the app.
