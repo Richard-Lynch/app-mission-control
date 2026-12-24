@@ -259,6 +259,61 @@ async def test_one_connection_more_than_the_cap_is_answered_busy_and_closed(
     await shut(held[1][2])
 
 
+@pytest.mark.anyio
+async def test_a_connection_whose_close_is_stalled_still_counts_until_it_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A near side that reads nothing holds its close up: its place is not free meanwhile."""
+    monkeypatch.setattr(egress, "MAX_CONNECTIONS", 2)
+    monkeypatch.setattr(egress, "IDLE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(egress, "CLOSE_TIMEOUT_S", 4.0)
+
+    async def floods(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        del reader
+        writer.write(b"x" * 32_000_000)  # more than the near side, reading nothing, will take
+        with contextlib.suppress(OSError):
+            await writer.drain()
+        writer.close()
+
+    far = await asyncio.start_server(floods, "127.0.0.1", 0)
+    target = f"127.0.0.1:{port_of(far)}"
+    server = await asyncio.start_server(EgressProxy(allowed([target])).handle, "127.0.0.1", 0)
+    head = f"CONNECT {target} HTTP/1.1\r\n\r\n".encode()
+
+    async def refused() -> bool:
+        async with asyncio.timeout(LIMIT_S):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port_of(server))
+        try:
+            return (await rest(reader)).startswith(b"HTTP/1.1 503 ")
+        finally:
+            writer.transport.abort()
+
+    async with far, server:
+        with capture_logs() as logs:
+            held = [await ask(port_of(server), head) for _ in range(2)]  # and read no more
+            for _ in range(200):  # until both tunnels are ended as idle, and being closed
+                if [entry["event"] for entry in logs].count("egress_idle_tunnel_closed") == 2:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the two tunnels were not ended as idle")
+            assert await refused()  # both closes are held up: neither place is free yet
+        for _ in range(200):  # until a held-up close is cut short, and its place given on
+            try:
+                answer, _, writer = await ask(port_of(server), head)
+            except OSError, asyncio.IncompleteReadError:
+                await asyncio.sleep(0.05)
+                continue
+            writer.transport.abort()
+            if answer.startswith(b"HTTP/1.1 200 "):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("a close that was held up was never cut short")
+        for _, _, writer in held:
+            writer.transport.abort()
+
+
 @pytest.mark.parametrize("targets", [[], ["api.github.com"], ["api.github.com:https"], ["a b:1"]])
 def test_an_allowlist_is_host_names_with_ports_and_never_empty(targets: list[str]) -> None:
     with pytest.raises(ValueError, match="--allow takes a host name and a port"):

@@ -11,8 +11,9 @@ long or too slow. A refusal says nothing the request sent.
 
 It asks no one who they are: anything on either of its networks can open a tunnel, to the
 allowlist's targets alone. So what it can be made to spend is bounded: at most
-``MAX_CONNECTIONS`` connections at once (one more is answered 503 and closed), and a tunnel that
-carries nothing either way for ``IDLE_TIMEOUT_S`` is closed.
+``MAX_CONNECTIONS`` connections at once (one more is answered 503 and closed), a tunnel that
+carries nothing either way for ``IDLE_TIMEOUT_S`` is closed, and a close that the other side
+holds up is cut short after ``CLOSE_TIMEOUT_S``; a connection counts until it is really closed.
 """
 
 import asyncio
@@ -27,6 +28,8 @@ CONNECT_TIMEOUT_S = 10.0
 IDLE_TIMEOUT_S = 120.0
 """A tunnel that carries nothing in either direction for this long is closed. The collector's own
 requests end within 60 s and each opens its own tunnel."""
+CLOSE_TIMEOUT_S = 5.0
+"""How long a close may wait for the other side to take what is still to be sent."""
 MAX_CONNECTIONS = 32
 """Connections at once, tunnels and requests being read alike. A cycle makes its requests a few
 at a time."""
@@ -81,10 +84,14 @@ class EgressProxy:
             return
         self._open += 1
         try:
-            await self._handle(reader, writer)
+            try:
+                await self._handle(reader, writer)
+            finally:
+                await _closed(writer)
         finally:
+            # Only now: a connection counts until it is really gone, so a peer that stalls
+            # its close cannot make room for one more than the cap.
             self._open -= 1
-            await _closed(writer)
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         log = structlog.get_logger(__name__)
@@ -160,6 +167,16 @@ async def _carry(
 
 
 async def _closed(writer: asyncio.StreamWriter) -> None:
-    with contextlib.suppress(OSError):
+    """Close ``writer`` and wait until it is closed, for ``CLOSE_TIMEOUT_S`` at most.
+
+    A close waits for what is still to be sent, which a peer that reads nothing can hold up
+    for ever: after the limit the connection is dropped as it is.
+    """
+    try:
         writer.close()
-        await writer.wait_closed()
+        async with asyncio.timeout(CLOSE_TIMEOUT_S):
+            await writer.wait_closed()
+    except TimeoutError:
+        writer.transport.abort()
+    except OSError:
+        pass

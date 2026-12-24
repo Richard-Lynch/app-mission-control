@@ -260,7 +260,8 @@ test's invented GitHub).
   (`egress_refused`). It holds no credential and asks no one who they are, so what it can be
   made to spend is bounded: at most 32 connections at once (one more is `503`,
   `egress_busy`), and a tunnel that carries nothing either way for 120 s is closed
-  (`egress_idle_tunnel_closed`).
+  (`egress_idle_tunnel_closed`). A connection counts until it is really closed, and a close
+  the other side holds up is cut short after 5 s.
 
 ### sessions (stream S3)
 
