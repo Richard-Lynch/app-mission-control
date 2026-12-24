@@ -23,9 +23,11 @@ A run that is stopped leaves no container running, however it is stopped:
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 import zlib
 from dataclasses import dataclass
@@ -51,7 +53,20 @@ ORIGIN = f"127.0.0.1:{PORT}"
 LOCAL_RUN = ("docker", "compose", "--file", str(ROOT / "local" / "compose.yaml"))
 # The local run comes back after a restart; a test's container must not: compose.e2e.yaml.
 COMPOSE = (*LOCAL_RUN, "--file", str(ROOT / "local" / "compose.e2e.yaml"))
-ENVIRONMENT = {**os.environ, "LOCAL_PROJECT": PROJECT, "LOCAL_PORT": PORT}
+# What the collector service's part of the run (`check_collector`) keeps on disk: an invented
+# config, a token directory written by the real `make collector-tokens` code over a fake `op`,
+# and that `op`. Under logs/, which is the checkout's at the same path on the Docker host.
+COLLECTOR_FILES = ROOT / "logs" / "e2e-collector"
+ENVIRONMENT = {
+    **os.environ,
+    "LOCAL_PROJECT": PROJECT,
+    "LOCAL_PORT": PORT,
+    "COLLECTOR_CONFIG_DIR": str(COLLECTOR_FILES / "config"),
+    "COLLECTOR_CONFIG_NAME": "collector.toml",
+    "COLLECTOR_TOKENS_DIR": str(COLLECTOR_FILES / "tokens"),
+    "COLLECTOR_UID": str(os.getuid()),
+    "COLLECTOR_GID": str(os.getgid()),
+}
 # How long a container of the test lives. A run takes a fraction of it, so only one whose run
 # was killed ever gets there.
 LIFETIME_S = os.environ.get("E2E_LIFETIME_S") or "600"
@@ -1367,9 +1382,462 @@ def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
     check_fits(browser, f"the pull requests view with all {WIDE_ERRORS} errors listed")
 
 
+# --- the collector service (design D20): everything below is its own, down to `main`.
+
+COLLECTOR_SERVICES = ("github-fake", "egress", "collector")
+# Invented owners, and invented tokens in the shape of a fine-grained one, in an invented
+# 1Password Environment: the fake `op` hands the writer whatever the test last said it holds.
+COLLECTOR_CONFIG = """
+[github]
+owners = ["acme", "initech"]
+interval_s = 1
+rate_limit_floor = 0
+
+[github.tokens]
+environment_name = "example-mission-control"
+
+[github.tokens.variables]
+acme = "GITHUB_TOKEN_ACME"
+initech = "GITHUB_TOKEN_INITECH"
+"""
+VARIABLES = {"acme": "GITHUB_TOKEN_ACME", "initech": "GITHUB_TOKEN_INITECH"}
+TOKENS = {
+    "acme first": "github_pat_" + "A1" * 30,
+    "acme second": "github_pat_" + "A2" * 30,
+    "initech first": "github_pat_" + "B1" * 30,
+    "initech unknown": "github_pat_" + "B9" * 30,
+}
+# What `local/collector.py` asks of the 1Password command line, and no more: its version, the
+# Environments by name, and a command run with one Environment's variables in its environment.
+FAKE_OP = """#!{python}
+import json, os, pathlib, subprocess, sys
+held = json.loads(pathlib.Path({held!r}).read_text())
+argv = sys.argv[1:]
+if argv == ["--version"]:
+    print("2.41.0")
+elif argv == ["environment", "list", "--format=json"]:
+    print(json.dumps([{{"id": "exampleenvironmentid000001", "name": "example-mission-control"}}]))
+elif argv[:4] == ["run", "--environment", "exampleenvironmentid000001", "--"]:
+    print("op: loaded", json.dumps(held), flush=True)
+    sys.exit(subprocess.run(argv[4:], env={{**os.environ, **held}}, check=False).returncode)
+else:
+    sys.exit("[ERROR] not a command this op has")
+"""
+# Every variable the collector's container is given beyond its image's own, by name: paths and
+# addresses. One more (a credential handed over in a variable, say) fails the test.
+COLLECTOR_ENVIRONMENT = {
+    "APP_MISSION_CONTROL_COLLECTOR_CONFIG",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_URL",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_VIA",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL",
+    "APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS",
+}
+REFUSED = (
+    "GitHub refused the token for this owner (HTTP 401): it has expired or been revoked, "
+    "or is not a token"
+)
+MISSING = "no token for this owner: the token directory has no file named after it"
+# Run inside the fake's container: tell it which tokens it accepts, or ask what it was sent.
+FAKE_CONTROL = """
+import json, sys, urllib.request
+spec = sys.stdin.read()
+request = urllib.request.Request(
+    "http://127.0.0.1:8080" + sys.argv[1], data=spec.encode() if spec else None
+)
+print(urllib.request.urlopen(request, timeout=10).read().decode())
+"""
+# Run inside the collector's container: how many certificate authorities its GitHub client
+# trusts. The test's GitHub speaks plain HTTP, so this is all that shows the image can verify
+# the real one: with none, every request to GitHub would fail.
+CA_STORE = """
+from app_mission_control.modules.collector.adapters.github_api import tls_context
+print(tls_context().cert_store_stats()["x509_ca"])
+"""
+# Run inside the collector's container: what it can reach. Nothing here leaves the machine.
+# A connection to a container on the other network (the egress service's address there, handed
+# in) must fail: the collector's network has no route to it. The proxy must refuse every
+# target that is not on its allowlist, and any method but CONNECT, before it connects anywhere.
+REACH = """
+import json, socket, sys
+def direct(address):
+    try:
+        socket.create_connection((address, 3128), timeout=5).close()
+    except OSError as error:
+        return type(error).__name__
+    return "connected"
+def through(head):
+    with socket.create_connection(("egress", 3128), timeout=30) as proxy:
+        proxy.settimeout(30)
+        proxy.sendall(head.encode() + b"\\r\\n\\r\\n")
+        return proxy.recv(64).decode().split(" ")[1]
+print(json.dumps({
+    "other network": direct(sys.argv[1]),
+    "own network": direct("egress"),
+    "other host": through("CONNECT example.com:443 HTTP/1.1"),
+    "the app": through("CONNECT app:8000 HTTP/1.1"),
+    "plain": through("CONNECT api.github.com:80 HTTP/1.1"),
+    "not a tunnel": through("POST api.github.com:443 HTTP/1.1"),
+}))
+"""
+
+
+COLLECTOR_STEP_S = 300
+
+
+def bounded(*args: str, stdin: str | None = None) -> str:
+    """`docker compose` on the test's project with the `collector` profile on; its stdout.
+
+    Every such step has an end: it is given no terminal to ask on (an empty stdin, unless the
+    step has input of its own) and `COLLECTOR_STEP_S` seconds, after which what it wrote is
+    shown and the test fails, where a step that waited for ever would only be cancelled.
+    """
+    command = [*COMPOSE, "--profile", "collector", *args]
+    try:
+        done = subprocess.run(
+            command,
+            input=stdin if stdin is not None else "",
+            env=ENVIRONMENT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=COLLECTOR_STEP_S,
+        )
+    except subprocess.TimeoutExpired as late:
+        for written in (late.stdout, late.stderr):
+            if written:
+                sys.stderr.write(
+                    written if isinstance(written, str) else written.decode(errors="replace")
+                )
+        raise SystemExit(
+            f"e2e: docker compose {' '.join(args[:3])} did not end in {COLLECTOR_STEP_S} s"
+        ) from None
+    if done.returncode != 0:
+        sys.stderr.write(done.stdout + done.stderr)
+        raise SystemExit(
+            f"e2e: docker compose {' '.join(args[:3])} failed ({done.returncode})"
+        )
+    return done.stdout
+
+
+def collector_tokens(held: dict[str, str]) -> None:
+    """`make collector-tokens`, as the host runs it, over a fake `op` that holds `held`."""
+    (COLLECTOR_FILES / "op.json").write_text(
+        json.dumps({VARIABLES[owner]: TOKENS[name] for owner, name in held.items()})
+    )
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "local" / "collector.py"), "tokens"],
+        env={
+            **ENVIRONMENT,
+            "PATH": f"{COLLECTOR_FILES / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "APP_MISSION_CONTROL_COLLECTOR_CONFIG": str(
+                COLLECTOR_FILES / "config" / "collector.toml"
+            ),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=COLLECTOR_STEP_S,
+    )
+    said = done.stdout + done.stderr
+    check(
+        f"collector-tokens writes {len(held)} token(s) and prints none",
+        done.returncode == 0 and not any(token in said for token in TOKENS.values()),
+    )
+
+
+def fake_github(path: str, document: object = None) -> dict[str, object]:
+    """One control request to the invented GitHub, made inside its own container."""
+    spec = "" if document is None else json.dumps(document)
+    answer = bounded(
+        "exec", "--no-TTY", "github-fake", "python", "-c", FAKE_CONTROL, path, stdin=spec
+    )
+    return json.loads(answer)
+
+
+def accept(*names: str) -> None:
+    """Tell the invented GitHub which tokens are good from now on, and forget what it saw."""
+    valid = {
+        TOKENS[name]: {"owner": name.split(" ")[0], "name": name} for name in names
+    }
+    fake_github("/_control", {"valid": valid})
+
+
+def github_status() -> dict[str, object]:
+    """What the app says of its GitHub snapshot (`GET /api/snapshots`)."""
+    sources = request("GET", "/api/snapshots").json()["sources"]
+    assert isinstance(sources, list)
+    return next(source for source in sources if source["source"] == "github")
+
+
+def awaited(what: str, found, seconds: int = 90) -> None:
+    """Wait until `found()` is true: the collector works on its own clock, not the test's."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if found():
+            check(what, True)
+            return
+        time.sleep(1)
+    check(what, False)
+
+
+def inspected(service: str) -> dict[str, object]:
+    container = bounded("ps", "--quiet", service).strip()
+    done = subprocess.run(
+        ["docker", "inspect", container], capture_output=True, text=True, check=True
+    )
+    (details,) = json.loads(done.stdout)
+    return details
+
+
+def environment_names(service: str) -> set[str]:
+    """The variables a service's container was given beyond those its image sets itself."""
+    details = inspected(service)
+    done = subprocess.run(
+        ["docker", "image", "inspect", details["Image"]],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=COLLECTOR_STEP_S,
+    )
+    (image,) = json.loads(done.stdout)
+    of_the_image = {entry.split("=", 1)[0] for entry in image["Config"]["Env"] or []}
+    given = {entry.split("=", 1)[0] for entry in details["Config"]["Env"] or []}
+    return given - of_the_image
+
+
+def check_collector_containers() -> None:
+    """Who holds what: the tokens are in the collector's mount, and nowhere else at all."""
+    app = inspected("app")
+    check(
+        "the app's one mount is still the snapshots volume",
+        {mount["Destination"]: mount["Type"] for mount in app["Mounts"]}
+        == {"/data/snapshots": "volume"},
+    )
+    names = [entry.split("=", 1)[0] for entry in app["Config"]["Env"]]
+    check(
+        "the app's environment still names no credential",
+        not [
+            name
+            for name in names
+            if CREDENTIAL.search(name) or name.startswith(("GH_", "GITHUB"))
+        ],
+    )
+    collector = inspected("collector")
+    mounts = {
+        mount["Destination"]: (mount["Type"], mount["RW"]) for mount in collector["Mounts"]
+    }
+    check(
+        "the collector's mounts are its config and token directories, both read-only",
+        mounts == {"/config": ("bind", False), "/run/github-tokens": ("bind", False)},
+    )
+    for service, expected in (
+        ("collector", COLLECTOR_ENVIRONMENT),
+        ("egress", set()),
+        ("github-fake", set()),
+    ):
+        given = environment_names(service)
+        check(
+            f"{service} is given exactly the variables this test expects, by name "
+            f"({len(expected)}), and no other",
+            given == expected,
+        )
+    networks = {
+        service: sorted(inspected(service)["NetworkSettings"]["Networks"])
+        for service in ("app", *COLLECTOR_SERVICES)
+    }
+    check(
+        "the collector is on the internal network alone; the egress service is the way out",
+        networks["collector"] == [f"{PROJECT}_collect"]
+        and networks["github-fake"] == [f"{PROJECT}_collect"]
+        and networks["egress"] == [f"{PROJECT}_collect", f"{PROJECT}_default"]
+        and networks["app"] == [f"{PROJECT}_collect", f"{PROJECT}_default"],
+    )
+    for service in COLLECTOR_SERVICES:
+        details = inspected(service)
+        check(
+            f"{service} publishes no port",
+            not details["HostConfig"]["PortBindings"],
+        )
+        check(
+            f"no token is anywhere in what Docker knows of {service} (environment, command, labels)",
+            not any(token in json.dumps(details) for token in TOKENS.values()),
+        )
+    check(
+        "nor in what Docker knows of the app",
+        not any(token in json.dumps(app) for token in TOKENS.values()),
+    )
+
+
+def check_collector() -> None:
+    """The collector service: collects by itself, token by owner, rotation, a bad token, egress."""
+    print("e2e: the collector service, against an invented GitHub", flush=True)
+    shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
+    for part in ("config", "tokens", "bin"):
+        (COLLECTOR_FILES / part).mkdir(parents=True)
+    (COLLECTOR_FILES / "config" / "collector.toml").write_text(COLLECTOR_CONFIG)
+    op = COLLECTOR_FILES / "bin" / "op"
+    op.write_text(
+        FAKE_OP.format(python=sys.executable, held=str(COLLECTOR_FILES / "op.json"))
+    )
+    op.chmod(0o755)
+    collector_tokens({"acme": "acme first", "initech": "initech first"})
+    check(
+        "each token file is the owner's alone to read (0600, in a 0700 directory)",
+        all(
+            (COLLECTOR_FILES / "tokens" / owner).stat().st_mode & 0o777 == 0o600
+            for owner in VARIABLES
+        )
+        and (COLLECTOR_FILES / "tokens").stat().st_mode & 0o777 == 0o700,
+    )
+
+    bounded("up", "--detach", "github-fake", "egress")
+    for service in ("github-fake", "egress"):
+        bounded("exec", "--detach", service, "python", "-c", REAPER, LIFETIME_S)
+    def answers() -> bool:
+        # Asked directly, not through `bounded`: it fails until the fake listens. Its stdin
+        # is closed, because the script inside reads it to its end.
+        return (
+            subprocess.run(
+                [*COMPOSE, "--profile", "collector", "exec", "--no-TTY", "github-fake",
+                 "python", "-c", FAKE_CONTROL, "/_seen"],
+                env=ENVIRONMENT,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=60,
+            ).returncode
+            == 0
+        )
+
+    awaited("the invented GitHub answers", answers)
+    accept("acme first", "initech first")
+    bounded("up", "--detach", "collector")
+    bounded("exec", "--detach", "collector", "python", "-c", REAPER, LIFETIME_S)
+
+    def collected(repos: int, complete: bool) -> bool:
+        status = github_status()
+        counts = status["counts"]
+        assert isinstance(counts, dict)
+        return (
+            status["state"] == "reported"
+            and counts.get("repos") == repos
+            and status["complete"] is complete
+        )
+
+    def tokens_seen() -> set[object]:
+        return {entry["token"] for entry in listed(fake_github("/_seen"), "requests")}
+
+    awaited(
+        "with no host process, the service collects both owners' repos and the app stores them, complete",
+        lambda: collected(4, True),
+    )
+    first = github_status()["collected_at"]
+    awaited(
+        "and again on its interval: a later snapshot arrives by itself",
+        lambda: github_status()["collected_at"] != first,
+    )
+    asked = [entry for entry in listed(fake_github("/_seen"), "requests") if entry["asked"]]
+    check(
+        "every query about an owner was sent with that owner's token, and no other",
+        asked
+        and all(entry["token_owner"] == entry["asked"] for entry in asked)
+        and {entry["asked"] for entry in asked} == {"acme", "initech"},
+    )
+    check_collector_containers()
+    started = inspected("collector")["State"]["StartedAt"]
+
+    # A token replaced on disk (a rename, as `make collector-tokens` and a minter do it).
+    collector_tokens({"acme": "acme second", "initech": "initech first"})
+    accept("acme second", "initech first")  # the first is revoked, and what was seen forgotten
+    awaited(
+        "a token replaced on disk is the one sent from then on",
+        lambda: "acme second" in tokens_seen() and collected(4, True),
+    )
+    check(
+        "with no restart of the collector",
+        inspected("collector")["State"]["StartedAt"] == started
+        and inspected("collector")["RestartCount"] == 0,
+    )
+
+    # A token GitHub refuses: that owner's part fails in fixed words, the other's is kept.
+    collector_tokens({"acme": "acme second", "initech": "initech unknown"})
+
+    def refused(words: str) -> bool:
+        status = github_status()
+        return collected(2, False) and status["errors"] == [
+            {"target": "initech", "message": f"repos: {words}"}
+        ]
+
+    awaited(
+        "a token GitHub refuses makes its owner's part fail in fixed words; the other owner's is still collected",
+        lambda: refused(REFUSED),
+    )
+    (COLLECTOR_FILES / "tokens" / "initech").unlink()
+    awaited(
+        "a token file that is gone is said so, in fixed words",
+        lambda: refused(MISSING),
+    )
+    collector_tokens({"acme": "acme second", "initech": "initech first"})
+    awaited(
+        "and once a good token is back the snapshot is complete again",
+        lambda: collected(4, True),
+    )
+    check(
+        "still with no restart",
+        inspected("collector")["State"]["StartedAt"] == started,
+    )
+
+    said = bounded("logs", "--no-color")
+    check(
+        "no token is in any container's log",
+        "github_token_refused" in said
+        and not any(token in said for token in TOKENS.values()),
+    )
+    check(
+        "nor in what the app stored or answers",
+        not any(
+            token in request("GET", path).text
+            for path in ("/api/snapshots", "/api/workstreams/overview")
+            for token in TOKENS.values()
+        ),
+    )
+    authorities = bounded(
+        "exec", "--no-TTY", "collector", "python", "-c", CA_STORE
+    ).strip()
+    check(
+        "the collector's client has certificate authorities to check GitHub's certificate "
+        f"against, in an image that has none of its own ({authorities})",
+        int(authorities) > 100,
+    )
+    outside = inspected("egress")["NetworkSettings"]["Networks"][f"{PROJECT}_default"][
+        "IPAddress"
+    ]
+    reach = json.loads(
+        bounded("exec", "--no-TTY", "collector", "python", "-c", REACH, outside)
+    )
+    check(
+        "the collector cannot connect to an address on the other network "
+        f"({reach['other network']}), though it can to the same service on its own",
+        reach["other network"] != "connected" and reach["own network"] == "connected",
+    )
+    check(
+        "the egress service refuses a tunnel to anything but GitHub's API, and anything "
+        "that is not a tunnel (403 each), connecting nowhere",
+        [reach[what] for what in ("other host", "the app", "plain", "not a tunnel")]
+        == ["403"] * 4,
+    )
+    bounded("rm", "--stop", "--force", *COLLECTOR_SERVICES)
+    shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
+
+
 def main() -> None:
     """Build, start, check, restart, check, and always remove what was made."""
     down = (
+        "--profile",
+        "collector",
         "--profile",
         "build-only",
         "down",
@@ -1403,8 +1871,11 @@ def main() -> None:
             "and the overview still answers",
             request("GET", "/api/workstreams/overview").json()["counts"],
         )
+        check_collector()
     except BaseException:
-        sys.stderr.write(compose("logs", "--no-color", "--tail", "50"))
+        sys.stderr.write(
+            compose("--profile", "collector", "logs", "--no-color", "--tail", "50")
+        )
         raise
     finally:
         compose(*down)

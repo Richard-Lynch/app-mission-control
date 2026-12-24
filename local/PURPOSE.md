@@ -1,9 +1,9 @@
 ---
 name: local
-purpose: The local run - the production image serving the API and the built web app from one loopback origin, and its end-to-end test.
+purpose: The local run - the production image serving the API and the built web app from one loopback origin, its optional GitHub collector service, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, e2e.py, browser.py, screenshots.py]
+contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, collector.py, e2e.py, github_fake.py, browser.py, screenshots.py]
 ---
 
 # local
@@ -13,8 +13,10 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 
 | File                      | What it is                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------- |
-| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume   |
-| `compose.e2e.yaml`        | laid over `compose.yaml` by the end-to-end test alone: no restart policy, and the test's `browser` service |
+| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume; and, in the `collector` profile, the `collector` and `egress` services (design D20) |
+| `compose.e2e.yaml`        | laid over `compose.yaml` by the end-to-end test alone: no restart policy, the test's `browser` service and its invented GitHub (`github-fake`) |
+| `collector.py`            | the host's side of the collector service: `make collector-tokens`, and the part of `make local-up` that starts the service or says it is off |
+| `github_fake.py`          | the end-to-end test's invented GitHub: the three requests the collector makes, answered per token |
 | `Dockerfile`              | the production image of `python/Dockerfile`, plus the built web app and the volume's directory |
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
@@ -88,7 +90,25 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   a comment that links an issue for it. The difference is then printed as a warning in every
   run and fails none, until the cause is found and the switch is set back. It is in the
   project's own file, so no workflow is edited.
-- It holds no credential and mounts nothing of the host. The image runs as the production image
+- **The collector service** (design D20, the README's "Collect GitHub without the host"):
+  `collector` runs the GitHub source's watch from the image the `app` service builds (named
+  `<project>-app`, never pulled), and `egress`, from that image too, is its one
+  way out, a proxy that tunnels to `api.github.com:443` and nothing else. Both are in the
+  Compose profile `collector`, which `collector.py up` (the second step of `make local-up`)
+  turns on only when the host has a token directory with a token in it and a config file;
+  otherwise it starts the app alone, removes a collector an earlier start left, and prints
+  `collector: off` with the reason. It hands Compose five values, all paths and ids, never a
+  token: the config file's directory and name, the token directory, and the host user's uid and
+  gid (the service runs as that user, so that user's `0600` files can be read through a bind
+  mount on Linux). Both directories are mounted read-only and never created by Docker.
+  `make collector-tokens` (`collector.py tokens`) fills the token directory from a 1Password
+  Environment: it runs `collector.py write` inside `op run --environment`, the one process
+  that is handed the tokens. The directory is that command's own: it lists what it wrote there
+  and removes nothing else. `make local-down` stops the services of that profile too.
+- `make e2e` ends with the collector service (`check_collector`): it starts `github-fake`,
+  `egress` and `collector` in the test's own project, with an invented config and tokens under
+  `logs/e2e-collector/` (removed when it passes), each container on the same timer as the app.
+- The app holds no credential and mounts nothing of the host. The image runs as the production image
   does: no dev server, no source mount, a read-only root filesystem, a non-root user.
 - `python/Dockerfile` is the template's and is not edited: `compose.yaml` builds it as it is (the
   `api` service, never started) and `Dockerfile` here starts from that image.

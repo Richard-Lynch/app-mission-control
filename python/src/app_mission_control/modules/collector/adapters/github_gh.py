@@ -25,6 +25,22 @@ RATE_LIMITED = "GitHub's rate limit was reached"
 NOT_SIGNED_IN = "gh is not signed in"
 UNREACHABLE = "GitHub could not be reached"
 
+MISSING_FILE = "no token for this owner: the token directory has no file named after it"
+UNREADABLE_FILE = "the token file for this owner cannot be read, or holds no token"
+REFUSED_BY_GITHUB = (
+    "GitHub refused the token for this owner (HTTP 401): it has expired or been revoked, or "
+    "is not a token"
+)
+NO_TOKENS = "the token directory holds no token, or cannot be read"
+UNREADABLE_ANSWER = "GitHub's answer could not be read"
+OWN_WORDS = frozenset(
+    {MISSING_FILE, UNREADABLE_FILE, REFUSED_BY_GITHUB, NO_TOKENS, UNREADABLE_ANSWER}
+)
+"""What the collector service's own GitHub client (``github_api.py``) says in place of ``gh``'s
+stderr when a token is the problem, or an answer it could not read: fixed words, told as they
+are. Only a text that is exactly one of these is, so nothing ``gh`` or GitHub wrote can pass as
+one."""
+
 NOT_FOUND = "not found"
 REFUSED = "GitHub refused access"
 
@@ -52,6 +68,15 @@ def server_error(result: CommandResult) -> bool:
 
 
 def failure(result: CommandResult) -> str:
+    """Why a command of the GitHub source failed, in fixed words: never a line of its stderr.
+
+    The collector service's own client says a problem with a token in words of its own
+    (``OWN_WORDS``), told as they are; anything else is read as ``gh``'s.
+    """
+    return result.stderr if result.stderr in OWN_WORDS else _gh_failure(result)
+
+
+def _gh_failure(result: CommandResult) -> str:
     """Why a ``gh`` command failed, in fixed words: never a line of its stderr.
 
     An HTTP status in the text means GitHub answered, so it is read before the words that mean

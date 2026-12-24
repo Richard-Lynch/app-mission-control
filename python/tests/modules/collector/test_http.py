@@ -125,3 +125,31 @@ async def test_the_real_app_refuses_another_schema_loudly() -> None:
     with pytest.raises(SnapshotRejectedError, match="HTTP 422") as raised:
         await HttpSnapshotSender(transport=Newer()).send("http://testserver", GITHUB)
     assert "schema" in raised.value.body
+
+
+@pytest.mark.anyio
+async def test_an_app_reached_by_another_address_is_still_asked_for_by_its_own() -> None:
+    """The collector service: it connects to the app's name on the Compose network, and the
+    request names the one origin the app's guard answers to (design D7, D20)."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={})
+
+    sender = HttpSnapshotSender(transport=httpx2.MockTransport(handler), via="http://app:8000/")
+    await sender.send("http://127.0.0.1:8642/", GITHUB)
+    (request,) = seen
+    assert str(request.url) == "http://app:8000/api/snapshots/github"
+    assert request.headers["host"] == "127.0.0.1:8642"
+
+
+@pytest.mark.anyio
+async def test_the_real_app_answers_a_sender_that_reaches_it_by_another_address() -> None:
+    sender = HttpSnapshotSender(
+        transport=httpx2.ASGITransport(app=create_app()), via="http://app:8000"
+    )
+    await sender.send("http://testserver", GITHUB)  # the guard sees the app's own name
+    refused = HttpSnapshotSender(transport=httpx2.ASGITransport(app=create_app()))
+    with pytest.raises(SnapshotRejectedError, match=r"HTTP 403.*host not allowed"):
+        await refused.send("http://app:8000", GITHUB)  # the network's name is not allowed

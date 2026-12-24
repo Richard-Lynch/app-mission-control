@@ -54,6 +54,7 @@ name = "app-mission-control"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "certifi" },
     { name = "fastapi" },
     { name = "fastmcp" },
     { name = "httpx2" },
@@ -85,6 +86,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi", specifier = ">=2026.11.20" },
     { name = "fastapi", specifier = ">=0.165" },
     { name = "fastmcp", specifier = ">=4.2" },
     { name = "httpx2", specifier = ">=2.16" },

@@ -39,3 +39,40 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+  # The collector service under test (local/e2e.py, `check_collector`): no restart policy, like
+  # the app, and GitHub is the test's invented one below, on the collector's own network, so no
+  # proxy is on the way to it (the proxy tunnels TLS only, and the test checks it by itself).
+  collector:
+    restart: "no"
+    environment:
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_URL: http://github-fake:8080
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_API_PLAIN_HTTP_FOR_TESTS: "true"
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_PROXY: !reset null
+  egress:
+    restart: "no"
+  # The test's invented GitHub (local/github_fake.py): the app's image for its Python, the one
+  # script mounted read-only, on the collector's network alone, nothing published.
+  github-fake:
+    profiles:
+      - collector
+    image: ${LOCAL_PROJECT:-app-mission-control-local}-app
+    pull_policy: never
+    command:
+      - python
+      - /fake/github_fake.py
+      - "8080"
+    volumes:
+      - type: bind
+        source: ./github_fake.py
+        target: /fake/github_fake.py
+        read_only: true
+    networks:
+      - collect
+    healthcheck:
+      disable: true
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
