@@ -57,8 +57,11 @@ never edit the same lines. Its adapter file exports `build_source(*, clock, runn
 `SourceBuilder` port, `ports/outbound.py`), which `module.py` calls with the system clock and the
 command runner (`CommandRunner`: a host command such as `gh` or `ccs` as a child process, its exit
 code and output handed back). What it builds is a `SnapshotSource`: `collect(config)` returns a
-`Collection` (the snapshot's `data`, `complete`, `errors`), or None to send nothing this cycle
-(D14), or raises `SourceError` when nothing could be collected. The service builds the envelope,
+`Collection` (the snapshot's `data`, `complete`, `errors`), or `Skipped` (its `reason` in fixed
+words, and what it had spent) to send nothing this cycle (D14), or raises `SourceError` when
+nothing could be collected. A skipped source is reported as `skipped` with that reason as its
+`detail`, in a run and in a dry run alike, and logged as `collection_skipped`; it is not a
+failure and the exit code stays 0. The service builds the envelope,
 sends it and reports. The shared tests (`test_service.py`, `test_cli.py`, `test_config.py`) run
 over fake sources and name no real one.
 
@@ -75,8 +78,8 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
 - It only reads, through `gh api --hostname github.com` on the host's sign-in: GraphQL queries, a
   free `GET rate_limit` before each cycle, and a `GET repos/{owner}/{name}` for an empty repo's
   default branch, which GraphQL does not name.
-- A cycle: skipped (None) below `rate_limit_floor`; then every owner's repos with their open
-  counts; then, for each repo with open items or activity in the last 14 days, its milestones, its
+- A cycle: skipped when it cannot fit the rate limit (below); then every owner's repos with
+  their open counts; then, for each repo with open items or activity in the last 14 days, its milestones, its
   open issues and those closed in the window, its open PRs and those merged or closed in the
   window; then the descendants of each open epic that the scans did not bring (closed before the
   window, or in a repo not scanned), asked for only where the snapshot holds fewer children than
@@ -97,8 +100,9 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
 - A failed query, a count that differs, paging that does not advance (a cursor seen before, a
   page with nothing in it, more items than the count), an item GitHub withholds (a null node), an
   item the contract refuses, a repo node that is not what was asked for, a nested list that
-  cannot be read whole and a budget that reaches the floor mid-cycle are each an entry in
-  `errors` (target: the repo or the owner), and the snapshot is partial. `SourceError` only when
+  cannot be read whole are each an entry in
+  `errors` (target: the repo or the owner), and the snapshot is partial. A budget that reaches
+  the floor mid-cycle is not an entry: the cycle is skipped (below). `SourceError` only when
   nothing is configured, `gh` cannot run or is not signed in, or no repo could be listed at all.
 - A command that fails on an HTTP 5xx is run once more, at once, before it counts as failed:
   every command only reads. Nothing else is retried.
@@ -113,33 +117,50 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
   named as it is (`GitHub answered an error of type <TYPE>`) only when it matches
   `[A-Z_]{1,40}`, and otherwise not at all (`GitHub answered an error of no known type`). An
   answer's different reasons are told once each, the first three, and the rest counted. A
-  message that speaks of a rate limit still stops the cycle, as the type `RATE_LIMITED` does.
+  message that speaks of a rate limit still stops the cycle, as the type `RATE_LIMITED` does,
+  and a cycle so stopped is skipped (below).
 - A timestamp in an answer must carry its time zone; one without is refused with the answer.
 - A PR's `headRepository` must be in the answer, null or not: the wire model has no default for
   it, so a query that stops asking for it fails (an entry in `errors`) instead of sending every
   PR with a null `head_repo`.
 - It logs `github_collected` with the points the cycle cost, the points left and what that
-  cost comes to in an hour under the watch (`rate_limit_per_hour`), or `github_cycle_skipped`.
-  The same numbers go back to the service with the collection (`Usage`), which a dry run
-  prints.
+  cost comes to in an hour under the watch (`rate_limit_per_hour`), or `github_cycle_skipped`
+  (a warning: the `reason`, the points left, the floor, the last completed cycle's cost, and
+  what this cycle had asked, spent and read in detail before it was skipped).
+  The same numbers go back to the service with the collection or the skip (`Usage`), which a
+  dry run prints.
+- A cycle that cannot fit the rate limit is skipped (D14): `collect` hands back `Skipped`,
+  nothing is sent, and the app keeps its last snapshot, which goes stale. Three cases, each
+  with its reason in fixed words that end `; the cycle is skipped and the app keeps its last
+  snapshot`:
+  - the look before the cycle shows fewer points than the floor: `rate limit: <n> points are
+    left, below the floor of <floor>`;
+  - the points left less the cost of the last cycle this source ran to its end (kept in the
+    source, so only a watch has one; a stopped or skipped cycle is not one) would be below
+    the floor: `rate limit: <n> points are left and the last completed cycle cost <cost>,
+    which would leave <n - cost>, below the floor of <floor>`;
+  - an answer inside the cycle shows the points below the floor, or GitHub refuses a query
+    for the rate limit: no further query is sent and nothing of the cycle is, `rate limit:
+    <n> points are left, below the floor of <floor>, before any repo had been read in
+    detail` or `..., after <k> of <m> repos had been read in detail` (`rate limit: GitHub
+    refused a query, ...` for a refusal). A repo counts as read in detail when all its lists
+    were read before the stop.
 - The budget (D19; the README has the measured costs).
   - `rate_limit_per_hour` is `cost * 3600 // (interval_s + the cycle's own seconds)`: the
     watch runs a cycle and then waits `interval_s` (`_watch_source` in `adapters/cli.py`), so
     that sum is the period at which cycles start. A cycle for which it is more than the limit
     `GET rate_limit` names less the floor is logged as `github_interval_over_budget` (a
-    warning with the numbers); the cycle is still sent, and the floor is what stops a later
-    one.
+    warning with the numbers); the cycle is still sent, and a later one that cannot fit is
+    skipped.
   - Inside a cycle the points left are the lowest number any answer gave, not the last
     one's: one sign-in's answers were measured to come from more than one counter, over a
     hundred points apart and each with a reset of its own, in no order. That lowest number
     is what the floor is held against and what is reported.
   - The look before the cycle (`GET rate_limit`) sees one of those counters only. When it is
-    above the floor and another is below, the cycle is not skipped: it starts and the first
-    answer from the lower counter stops it. If no repo was listed by then the source fails
-    (`SourceError`, nothing sent); otherwise what was read, which can be the repos alone, is
-    sent as partial in place of the last whole snapshot, every cycle until that counter
-    resets (`test_a_counter_lower_than_the_one_the_cycle_started_on_still_stops_it` pins the
-    stop). Whether such a cycle should send nothing instead is the owner's to decide (D19).
+    above the floor and another is below, the cycle starts, the first answer from the lower
+    counter stops it, and it is skipped: nothing is sent and the source is not reported as
+    failed, every cycle until that counter resets
+    (`test_a_counter_the_look_did_not_see_below_the_floor_skips_the_cycle`).
 
 ### sessions (stream S3)
 

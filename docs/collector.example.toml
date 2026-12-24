@@ -37,7 +37,8 @@ owners = ["acme"]
 # ...and these repos besides.
 repos = ["initech/tps-reports"]
 # GraphQL rate-limit points to leave for everything else that uses `gh` on this host (design D14):
-# a cycle that starts below it sends nothing, and one that reaches it stops and sends a partial
+# a cycle that starts below it is skipped and sends nothing, and so is one that the last cycle's
+# cost would take below it (under the watch) or that reaches it part-way: the app keeps its last
 # snapshot. 1000 is the default.
 rate_limit_floor = 1000
 

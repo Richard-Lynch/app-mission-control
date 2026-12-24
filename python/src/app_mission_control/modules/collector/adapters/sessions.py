@@ -100,7 +100,7 @@ class SessionsSource:
         self._clock = clock
         self._runner = runner
 
-    async def collect(self, config: CollectorConfig) -> Collection | None:
+    async def collect(self, config: CollectorConfig) -> Collection:
         """Gather every account's sessions once.
 
         Returns:

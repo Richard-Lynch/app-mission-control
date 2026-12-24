@@ -8,6 +8,7 @@ from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
     CommandResult,
+    Skipped,
 )
 from app_mission_control.modules.common.ports.outbound import (
     Clock,
@@ -91,8 +92,8 @@ class SnapshotSource(Protocol):
         """The source this collects: the ``source`` of the snapshots built from it."""
         ...
 
-    async def collect(self, config: CollectorConfig) -> Collection | None:
-        """Gather this source's data once. None sends nothing this cycle (D14).
+    async def collect(self, config: CollectorConfig) -> Collection | Skipped:
+        """Gather this source's data once. ``Skipped`` sends nothing this cycle (D14).
 
         What could not be read goes in the collection's ``errors`` with ``complete`` false: a
         partial snapshot is still sent (D2, D3).

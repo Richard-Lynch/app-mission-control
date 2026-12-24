@@ -11,6 +11,7 @@ from app_mission_control.modules.collector.domain.models import (
     CommandResult,
     DryRunReport,
     RunReport,
+    Skipped,
     SourceResult,
 )
 from app_mission_control.modules.collector.ports.outbound import (
@@ -32,6 +33,14 @@ CONFIG = CollectorConfig.model_validate({"app_url": "http://127.0.0.1:8000"})
 
 def github_data() -> GithubData:
     return GithubData.model_validate(example("snapshot-github")["data"])
+
+
+SKIP_REASON = "rate limit: 12 points are left, below the floor of 1000; the cycle is skipped"
+"""A reason as a source words one: the service repeats it, and reads nothing in it."""
+
+
+def skipped() -> Skipped:
+    return Skipped(reason=SKIP_REASON)
 
 
 def sessions_data() -> SessionsData:
@@ -56,12 +65,12 @@ class StaticLoader:
 class FakeSource:
     """A ``SnapshotSource`` that hands back ``result``, or raises it."""
 
-    def __init__(self, name: SourceName, result: Collection | Exception | None) -> None:
+    def __init__(self, name: SourceName, result: Collection | Skipped | Exception) -> None:
         self.name: SourceName = name
         self.result = result
         self.configs: list[CollectorConfig] = []
 
-    async def collect(self, config: CollectorConfig) -> Collection | None:
+    async def collect(self, config: CollectorConfig) -> Collection | Skipped:
         self.configs.append(config)
         if isinstance(self.result, Exception):
             raise self.result
