@@ -78,7 +78,7 @@ export function sessionsHref(state = 'all', account: string | null = null): stri
 }
 
 // Filters and folds: state that lives in the address beside the view's path, so that a filtered
-// view with its folds as the reader left them can be linked, reloaded and refreshed (W10 to W12).
+// view with its folds as the reader left them can be linked, reloaded and refreshed (W11 to W13).
 // One mechanism for every view: a filter is a parameter of its own name, a fold is its id under
 // `open` or `shut` (a group of rows) or `show` (what is not a list of rows: the scope's choices,
 // a source's errors). A name or a value the view does not know is read by nothing.

@@ -85,7 +85,7 @@ test("a view's own address keeps what the current one shows beside the list", ()
   expect(keepShown('', sessionsHref('all', 'a1'))).toBe('#/sessions?account=a1');
 });
 
-// Filters and folds in the address (W12).
+// Filters and folds in the address (W13).
 
 test('a filter is written to the address under its name, read back, and taken off', () => {
   const one = filterHref('#/pulls', 'repo', 'acme/rocket');

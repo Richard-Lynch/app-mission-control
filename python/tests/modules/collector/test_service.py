@@ -20,6 +20,7 @@ from app_mission_control.modules.collector.application.service import (
 from app_mission_control.modules.collector.domain.models import (
     Collection,
     CommandResult,
+    Skipped,
     Usage,
 )
 from app_mission_control.modules.collector.ports.outbound import (
@@ -35,11 +36,13 @@ from tests.conftest import FixedClock, example
 from tests.modules.collector.conftest import COLLECTOR
 from tests.modules.collector.fakes import (
     CONFIG,
+    SKIP_REASON,
     FakeSource,
     RecordingSender,
     StaticLoader,
     github_data,
     sessions_data,
+    skipped,
 )
 
 APP = "http://127.0.0.1:8000/"
@@ -99,9 +102,15 @@ async def test_only_the_chosen_sources_run(
 async def test_a_source_that_skips_the_cycle_sends_nothing(
     service: CollectorService, sender: RecordingSender, github: FakeSource
 ) -> None:
-    github.result = None  # D14: the rate limit is low
-    report = await service.run()
-    assert outcomes(report) == [("github", "skipped", None), ("sessions", "sent", None)]
+    github.result = skipped()  # D14: the rate limit is low
+    with capture_logs() as logs:
+        report = await service.run()
+    # The source's own words, in the report and in the log.
+    assert outcomes(report) == [("github", "skipped", SKIP_REASON), ("sessions", "sent", None)]
+    assert {key: logs[0][key] for key in ("event", "detail")} == {
+        "event": "collection_skipped",
+        "detail": SKIP_REASON,
+    }
     assert report.ok
     assert [snapshot.source for _, snapshot in sender.sent] == ["sessions"]
 
@@ -404,22 +413,26 @@ async def test_a_dry_runs_size_is_that_of_the_snapshot_as_it_would_be_sent(
 async def test_a_dry_run_reports_a_skipped_and_a_failed_source_and_goes_on(
     service: CollectorService, sender: RecordingSender, github: FakeSource, sessions: FakeSource
 ) -> None:
-    github.result = None  # D14: below the floor
+    usage = Usage(
+        queries=3,
+        rate_limit_cost=5,
+        rate_limit_remaining=990,
+        rate_limit_limit=5000,
+        rate_limit_per_hour=0,
+    )
+    github.result = Skipped(reason=SKIP_REASON, usage=usage)  # D14: stopped at the floor
     sessions.result = SourceError("ccs cannot be run")
     report = await service.dry_run()
     assert [(r.source, r.outcome, r.detail) for r in report.results] == [
         (
             "github",
             "skipped",
-            (
-                "the source sends nothing this cycle "
-                "(github: the rate limit is below rate_limit_floor)"
-            ),
+            SKIP_REASON,  # a dry run says what would be skipped in a run's own words
         ),
         ("sessions", "failed", "ccs cannot be run"),
     ]
     assert [(r.complete, r.counts, r.usage, r.snapshot_bytes) for r in report.results] == [
-        (None, {}, None, None),
+        (None, {}, usage, None),  # what the stopped cycle had spent is still told
         (None, {}, None, None),
     ]
     assert not report.ok

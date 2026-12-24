@@ -489,6 +489,8 @@ h4 {
 
 .folded-under {
   display: block;
+  /* Brought into view after a fold (Fold.tsx), it stops above the phone's fixed navigation. */
+  scroll-margin-bottom: calc(4.5rem + env(safe-area-inset-bottom));
 }
 
 .fold--rest {
@@ -761,6 +763,22 @@ tbody th {
   margin-bottom: var(--gap);
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+/* Where sessions work (D6): counts under the tally, per repo where the workstream is unknown. */
+.placed {
+  margin-bottom: var(--gap);
+  font-size: 0.875rem;
+}
+
+.placed ul {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+  color: var(--muted);
+}
+
+.placed li {
+  overflow-wrap: anywhere;
 }
 
 /* The states of a request: each its own shape, none of them looks like data. */

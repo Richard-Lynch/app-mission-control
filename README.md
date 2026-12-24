@@ -19,12 +19,12 @@ waiting. It is read-only: it never changes an issue, a PR or a session.
 
 **Long lists fold, and every list has filters.** At a whole owner's volume (about 1,100 pull
 requests, 1,800 issues, 130 things that need you) each view still opens on a readable first screen
-(design W10 to W12):
+(design W11 to W13):
 
 | Where | What folds | Filters |
 | --- | --- | --- |
-| Overview | The attention list is grouped per rule, what needs you first. A group of more than 5 is one line with its count until you open it; a shorter one is open, and so is the one group a filter to its rule leaves. | Rule, and owners or repos (the scope). |
-| Pull requests | The groups are listed first, with their counts. A group of more than 5 shows its first 3 rows; what was merged or closed in the last 14 days always opens folded. A group shown in full can be folded back from above its rows or under them, and you are left at that group's heading. | Repo, state (open, draft, merged, closed), author, checks, review, and words in the title or ref. |
+| Overview | The attention list is grouped per rule, what needs you first. A group of more than 5 is one line with its count until you open it; a shorter one is open, and so is the one group a filter to its rule leaves, up to 50 items. | Rule, and owners or repos (the scope). |
+| Pull requests | The groups are listed first, with their counts. A group of more than 5 shows its first 3 rows; what was merged or closed in the last 14 days always opens folded. A group shown in full can be folded back from above its rows or under them, and you are left at that group, with its button on the screen. | Repo, state (open, draft, merged, closed), author, checks, review, and words in the title or ref. |
 | Milestones | Nothing: one row a milestone. | Repo, and open or closed. |
 | Sessions | Nothing: the tree is the point. | State and account. |
 | The banner, on every view | A source's errors beyond the first 5, behind a button that says how many more. | |
@@ -196,9 +196,9 @@ repos, 84 of them active; 1,840 issues, 1,087 pull requests, 50 milestones), abo
 | --- | --- |
 | Safe frequency | The default, `interval_s = 900`. Under `make collect-watch` a cycle runs and then the collector waits `interval_s`, so one cycle starts every `interval_s` plus the cycle's own duration: 900 + 262 s here, about 3.1 cycles an hour, about 1,200 points. With the floor of 1,000 that leaves about 2,800 of the hour's 5,000 for everything else. |
 | How the hour's spend is worked out | `rate_limit_per_hour = cost * 3600 / (interval_s + the cycle's seconds)`, in a dry run's `usage` and in `github_collected`. It fits while it is at most `5000 - rate_limit_floor` (4,000 at the defaults) and nothing else uses `gh`: at this size that is at most 10 cycles an hour, one every 348 s or more, so with a 262 s cycle an `interval_s` of 86 or more. A one-off `make collect` or a dry run is one cycle whenever you run it; the figure is what the watch would spend. |
-| When an interval cannot be sustained | The collector logs `github_interval_over_budget` (a warning, with the numbers) after any cycle whose `rate_limit_per_hour`, worked out as above, is more than the limit less the floor. It changes nothing by itself: the cycle is sent, and the floor is what stops a later one. Raise `interval_s` (and the app's GitHub stale limit with it, to twice the interval). |
-| When the budget is spent | Before a cycle the collector asks `gh api rate_limit`, which costs nothing. When that says fewer points are left than `rate_limit_floor`, the cycle sends nothing and is reported as `skipped`: the app keeps the last snapshot, which is shown stale once it is 30 minutes old. A cycle that reaches the floor part-way stops asking, and sends what it has as a partial snapshot whose `errors` name every repo it did not get to (D2: it replaces the last whole one, and every view says it is partial). The next cycle that starts above the floor is whole again; the points come back when the hour's window resets (`gh api rate_limit` names the time). |
-| Which number is held to the floor | Inside a cycle, the lowest that any answer gave. One sign-in's answers were seen to come from two counters, over a hundred points apart and each with its own reset time, in no order, so the last answer's number is not the one to trust. **The look before the cycle sees only one of those counters.** When that one is above the floor and the other is below it, the cycle is not skipped: it starts, and the first answer from the lower counter stops it. Then either nothing could be listed and the source fails (nothing is sent), or what was read so far, which can be little more than the list of repos, is sent as a partial snapshot in place of the last whole one. That repeats each cycle until the lower counter resets. It is a known gap, left for the owner to decide (design D19). |
+| When an interval cannot be sustained | The collector logs `github_interval_over_budget` (a warning, with the numbers) after any cycle whose `rate_limit_per_hour`, worked out as above, is more than the limit less the floor. It changes nothing by itself: the cycle is sent, and a later one that cannot fit is skipped (next row). Raise `interval_s` (and the app's GitHub stale limit with it, to twice the interval). |
+| When the budget is spent | A cycle that cannot fit the rate limit is skipped: it sends nothing, is reported as `skipped` (not as failed) with the reason, and the app keeps the last snapshot, which is shown stale once it is 30 minutes old. Three cases. (1) Before a cycle the collector asks `gh api rate_limit`, which costs nothing; when that says fewer points are left than `rate_limit_floor`, the cycle does not start. (An answer whose `reset` is no time, negative or past the year 3000, fails the source as any other wrong answer does.) (2) Under `make collect-watch`, when the points left less what the last completed cycle cost would be below the floor, the cycle does not start either. That cost is gone by only until the limit next resets: it is forgotten once `gh api rate_limit` names a later reset than it did before the cycle that was measured, or the clock passes that reset, and the next cycle is run. A reset is believed no further than an hour and five minutes ahead, so the time a skip names is one that ends it. A one-off `make collect`, a dry run, the watch's first cycle and the first after a reset have no cost to go by, so only the floor decides. Nor is a cost of more than the limit less the floor gone by, since no points left could fit it: the cycle is run, and (3) stops it if it must. (3) A cycle that reaches the floor part-way stops asking and sends nothing of what it read: a snapshot replaces the last one whole, so a part would stand in for everything it did not reach. The reason is fixed words with the numbers, the same in the log (`github_cycle_skipped`), in the report of `make collect` and in a dry run, which so says what would be skipped: `rate limit: 1200 points are left and the last completed cycle cost 386, which would leave 814, below the floor of 1000; a cycle is run again once 1386 points are left, or once the limit has reset (by 2026-01-02T04:00:00Z), whichever comes first; the cycle is skipped and the app keeps its last snapshot`. A cycle stopped part-way says how far it had read: `before any repo had been read in detail`, `after 3 of 84 repos had been read in detail`, or `after all 84 repos had been read in detail, while the sub-issues of open epics were being read`. The dashboard shows it as the GitHub source ageing and then stale; it is not told why. The points come back when the hour's window resets (`gh api rate_limit` names the time), and every skip under (2) names the points and the time that end it, so nothing has to be done: it lasts an hour at most. When the cycles have become cheaper since the one that was measured (its first read more than the later ones do), the cost is too high until then; stopping the watch and starting it again forgets it at once. A config whose cycle costs more than the points above the floor is another matter: each cycle of it starts, is stopped at the floor under (3) and spends the points it read with, so nothing is sent unless one happens to end; `github_interval_over_budget` warns of it after any cycle that does end. Narrow the config or raise `interval_s`. |
+| Which number is held to the floor | Inside a cycle, the lowest that any answer gave. One sign-in's answers were seen to come from two counters, over a hundred points apart and each with its own reset time, in no order, so the last answer's number is not the one to trust. **The look before the cycle sees only one of those counters.** When that one is above the floor and the other is below it, the cycle starts, the first answer from the lower counter stops it, and it is skipped as above: nothing is sent, the source is not reported as failed and the last whole snapshot stays. That repeats each cycle until the lower counter resets (design D14, D19). |
 
 The collector's command exits 1 when a source failed, and `make collect` then reports an error
 (make's own exit code, 2). What each source does, one entry per source:
@@ -209,7 +209,8 @@ The collector's command exits 1 when a source failed, and `make collect` then re
   repos, milestones, issues and PRs as design section 4.1 scopes them. It lists every repo with
   its open counts first and details only those with open items or activity in the last 14 days,
   one after another (D14). GitHub's rate limit is shared with everything else that uses `gh`: a
-  cycle that starts below `rate_limit_floor` (1,000 points) is reported as skipped and sends
+  cycle that cannot fit it (it starts below `rate_limit_floor`, 1,000 points; the last cycle's
+  cost would take it below; or it reaches the floor part-way) is reported as skipped and sends
   nothing, and what a cycle cost is logged (`github_collected`). A query that fails (after one more
   try when GitHub answered a server error), a list
   shorter than GitHub counted, or one still not at its end after 100 pages, is named in the
@@ -225,7 +226,40 @@ The collector's command exits 1 when a source failed, and `make collect` then re
   the GitHub repo and branch that git reports in each session's working directory. Only metadata
   leaves the host: no prompt or reply text and no path (a directory is sent as its name). The
   `[sessions]` attach rules of the config pick a session's epic by its name, repo, account or
-  branch. When an account, some sessions or the approvals cannot be read, what was read is still
+  branch. A session is attached to a workstream by evidence only, the first of these that
+  holds, and the sessions view says which: (1) an attach rule; (2) it is on the head branch of
+  a pull request that closes an issue of the workstream; (3) its branch names an issue or
+  pull request of its repo that is in the workstream; (4) its name does; (5) the session that
+  started it is attached. For (3) the branch, with or without one prefix such as `feat/`, is
+  the number and then words as GitHub names an issue's branch (`12-fix-the-loop`: `-` or `_`
+  and two letters at least after the number), or `issue-12`, `gh-12` or `#12` alone or with
+  `-` or `_` and words after it; or the whole branch is the repo's name or `owner/name`, then
+  `-`, `_` or `#`, then the number (`rocket-12`, `acme/rocket#12`). For (4) the whole name is
+  `#12`, or one of its words (split at spaces) is `issue-12`, `gh-12` or the repo's name and
+  the number. `issue`, `gh` and the repo's name are read in any case. Nothing else is a
+  reference: not a number alone or inside a longer word (`fix-12`, `v2`), a version or a
+  counter (`release/2-0`, `renovate/2-x`, `rocket-2-0`, `#2.5`), a date
+  (`2026-12-24-notes`), `#12` in a name that holds anything else (`attempt #2`), a leading
+  number in a name, another repo's item (`launchpad#12`, `initech/api#12`), a form inside a
+  longer or deeper branch (`fix-#12`, `feat/deep/12-fix`, `wip/rocket-12`), nor `issues/12`,
+  `issue 12`, `GH12` or an issue's URL. Some forms are
+  taken on trust, when the number is an item in a workstream: a branch like `3-way-merge` or
+  `2026-plans` reads as issue 3 or 2026; a name like `rocket-2` reads as issue 2 though it may
+  be a crew's second session; in a repo named after a product (`acme/python`) the branch
+  `python-3` and the names `python-3 upgrade` and `upgrade to python-3` read as issue 3; and a
+  prefix that is another repo's owner or name (`launchpad/#12`, `initech/issue-12`) is refused
+  only when the app holds that repo (the GitHub snapshot lists it, it is the repo of an issue
+  in a workstream or of any pull request, or a session is in it), and otherwise read like
+  `feat/`. That refusal also drops an ordinary prefix that happens to be a held repo's owner
+  or name: with `acme/docs`, `acme/fix`, `acme/release`, `Initech/Feature` and
+  `ada-example/notes` held, a session in `acme/rocket` on `docs/2-update-readme`, `fix/2-loop`,
+  `feature/2-thing`, `release/issue-2` or `ada-example/2-fix-loop` is not attached by its
+  branch: unattached, never attached to the wrong item (the design's G12 has both lists in
+  full). A session with
+  none of these is not attached by guess: when it is in a repo it is shown against that repo
+  as "in this repo, workstream unknown". Most real sessions sit on a default branch, so an
+  attach rule is the way to say what a long-running session or a whole crew works on: one
+  rule on a crew's first session attaches every session it started. When an account, some sessions or the approvals cannot be read, what was read is still
   sent, marked partial, with the reason in its `errors`. A session `ccs` lists in its state
   `unknown` (it may be live, but its status word is one `ccs` does not recognise) is not sent as
   a session and does not make the snapshot partial: the snapshot says how many there are, and the

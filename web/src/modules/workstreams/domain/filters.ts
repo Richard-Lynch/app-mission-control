@@ -1,5 +1,5 @@
 // The lists' filters (domain, framework-free): what each view offers to narrow its rows by, how a
-// value from the address is read, and which rows pass (design W11). One description per filter,
+// value from the address is read, and which rows pass (design W12). One description per filter,
 // read by the one control and the one address mechanism every view shares (ui/Filters.tsx,
 // ui/route.ts): a view adds a filter by adding a description here.
 import { RULE_TITLES, plural } from './rules.ts';
@@ -228,12 +228,18 @@ export function filterRows<T>(
 }
 
 /**
- * How a group of rows is shown (W10). A group of more than `FOLD_OVER` rows starts folded, to its
+ * How a group of rows is shown (W11). A group of more than `FOLD_OVER` rows starts folded, to its
  * first `FOLD_FIRST`; one that `always` folds (what is merged or closed) starts so whatever its
  * length. Nothing folds when there is nothing to put away: a group no longer than `FOLD_FIRST`.
  */
 export const FOLD_OVER = 5;
 export const FOLD_FIRST = 3;
+/**
+ * The one group a filter to its rule leaves starts open up to this many rows: they are what was
+ * asked for. Longer, it starts folded behind its count like any other, one press away: 900 rows
+ * would put everything under the list eighty thousand pixels down a phone.
+ */
+export const ASKED_OPEN_UP_TO = 50;
 
 export function startsFolded(length: number, always = false): boolean {
   return always ? length > FOLD_FIRST : length > FOLD_OVER;

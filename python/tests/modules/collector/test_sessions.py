@@ -198,7 +198,7 @@ async def collect(
     runner: HostRunner, config: CollectorConfig = CONFIG, at: datetime = NOW
 ) -> Collection:
     collection = await build_source(clock=FixedClock(at), runner=runner).collect(config)
-    assert collection is not None
+    assert isinstance(collection, Collection)
     return collection
 
 

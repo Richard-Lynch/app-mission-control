@@ -1,4 +1,4 @@
-// The one set of filter controls (W11): a select per filter and, where a view has one, a search
+// The one set of filter controls (W12): a select per filter and, where a view has one, a search
 // box, each writing the address and nothing else (route.ts). The rows that pass are worked out in
 // the domain (filters.ts); this is only what the reader chooses with, how many rows it leaves, and
 // the way back.
@@ -6,8 +6,9 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 
 import type { Chosen, Filter, Option } from '../domain/filters.ts';
-import { TEXT_MAX, TEXT_PARAM, isFiltered } from '../domain/filters.ts';
+import { TEXT_MAX, TEXT_PARAM } from '../domain/filters.ts';
 import { plural } from '../domain/rules.ts';
+import { noteCleared, takeCleared } from './clearing.ts';
 import { bareHref, filterHref, go, useHash } from './route.ts';
 
 /** One filter's control. An empty value is the filter off. */
@@ -76,17 +77,16 @@ export function Filters<T>({
   text?: string;
 }) {
   const group = useRef<HTMLDivElement>(null);
-  const filtered = isFiltered(chosen, text);
-  const was = useRef(filtered);
+  const hash = useHash();
   useEffect(() => {
     // The links that take the filters off ("Clear the filters", "Show every ...") leave the
     // page as they are followed. Focus would fall to the top of the document: it goes to the
-    // first filter instead, where the reader would start again.
-    if (was.current && !filtered && document.activeElement === document.body) {
+    // first filter instead, where the reader would start again. Only after a press on such a
+    // link (clearing.ts): the browser's back button to the same address moves nothing.
+    if (takeCleared()) {
       group.current?.querySelector('select')?.focus();
     }
-    was.current = filtered;
-  }, [filtered]);
+  }, [hash]);
   return (
     <div ref={group} className="filters" role="group" aria-label="Filters">
       {filters.map((filter) => (
@@ -123,10 +123,20 @@ export function Filters<T>({
   );
 }
 
+/** A link to the view with every filter off. Followed, it leaves focus on the first filter. */
+export function ClearLink({ children }: { children: ReactNode }) {
+  const hash = useHash();
+  return (
+    <a href={bareHref(hash)} onClick={noteCleared}>
+      {children}
+    </a>
+  );
+}
+
 /**
  * How many rows there are and, under filters, how many of them match, how many the filters hide
  * and the one control that takes them all off. A count of what matches, not of what is on the
- * page: a long group shows its first rows (W10).
+ * page: a long group shows its first rows (W11).
  */
 export function Matched({
   shown,
@@ -141,13 +151,12 @@ export function Matched({
   filtered: boolean;
   children?: ReactNode;
 }) {
-  const hash = useHash();
   return (
     <p className="tally" role="status">
       {filtered ? (
         <>
           {shown} of {plural(total, noun)} {shown === 1 ? 'matches' : 'match'} the filters, which
-          hide {total - shown}. <a href={bareHref(hash)}>Clear the filters</a>
+          hide {total - shown}. <ClearLink>Clear the filters</ClearLink>
         </>
       ) : (
         plural(total, noun)

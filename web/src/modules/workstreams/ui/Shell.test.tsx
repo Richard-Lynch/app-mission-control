@@ -173,7 +173,7 @@ describe('the frame', () => {
   test.each([
     // The address, the buttons the check presses there, its filters, and a link it follows.
     // The buttons are counted as the page makes them: a group under another rule is another
-    // list with a button of its own (W10), so the overview's seven on the page as it opens
+    // list with a button of its own (W11), so the overview's seven on the page as it opens
     // (the scope picker, six groups) come to fifteen with those each rule alone brings. The
     // example data has no group long enough to fold on the last three views.
     ['#/', 15, ['Rule'], 'Overview'],
@@ -202,12 +202,12 @@ describe('the frame', () => {
       document.addEventListener('click', noted);
       await open(hash, watch.api);
       await screen.findByRole('region', { name: 'Data freshness' });
-      // The only buttons show or hide part of a list (the folds, W10).
+      // The only buttons show or hide part of a list (the folds, W11).
       for (const button of screen.queryAllByRole('button')) {
         expect(button).toHaveAttribute('type', 'button');
         expect(button).toHaveAttribute('aria-expanded');
       }
-      // The only form controls are the lists' filters (W11): a select each and, on the pull
+      // The only form controls are the lists' filters (W12): a select each and, on the pull
       // requests view, a search box in no form. They write the URL and nothing else.
       expect(
         [...document.querySelectorAll('form, input, select, textarea, [contenteditable]')].map(

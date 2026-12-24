@@ -158,6 +158,13 @@ describe('loaded with the example', () => {
       sessions.getAllByRole('listitem').filter((item) => item.querySelector('.row')),
     ).toHaveLength(3);
     expect(sessions.getByText('survey-fuel-lines')).toBeInTheDocument();
+    // Each says which evidence attached it to this workstream (D6).
+    const evidence = (name: string) => sessions.getByText(name).closest('.row');
+    expect(evidence('survey-fuel-lines')).toHaveTextContent('attached by an attach rule');
+    expect(evidence('guidance-lead')).toHaveTextContent(
+      'acme/rocket on feat/guidance-loop, attached by the pull request on its branch',
+    );
+    expect(evidence('guidance-tests')).toHaveTextContent('attached through its parent');
     expect(sessions.getByText('1 approval pending')).toBeInTheDocument();
 
     const milestones = region('Milestones');

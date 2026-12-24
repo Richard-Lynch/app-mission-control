@@ -76,7 +76,7 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
       'Ready to merge 30',
       'Waiting on you 29',
     ]);
-    // The one item of the short group: a long one is its line and its count (W10).
+    // The one item of the short group: a long one is its line and its count (W11).
     expect(acts()).toHaveLength(1);
     expect(
       needs
@@ -295,7 +295,7 @@ describe('scoped to chosen owners or repos', () => {
     fireEvent.click(fold('Scope to owners or repos'));
     const owners = within(attention.getByRole('list', { name: 'Owners' })).getAllByRole('link');
     expect(owners.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      // Each keeps the choices open (`show=scope`): the fold is in the address too (W12).
+      // Each keeps the choices open (`show=scope`): the fold is in the address too (W13).
       ['acme 700', '#/?owner=acme&owner=globex&repo=acme%2Frocket&show=scope'],
       // Chosen: following it takes it off.
       ['globex 330', '#/?repo=acme%2Frocket&show=scope'],

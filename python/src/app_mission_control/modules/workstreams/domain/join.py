@@ -108,7 +108,8 @@ def join(
     pulls = _place_pulls(
         github.pulls if github is not None else (), index, sessions_by_branch(records)
     )
-    placed = place_sessions(records, attach(records, pulls, index.workstream_of))
+    listed = [repo.repo for repo in github.repos] if github is not None else []
+    placed = place_sessions(records, attach(records, pulls, index.workstream_of, listed))
     closing = _closing(pulls)
     live = {session.session_id for session in placed if session.state in LIVE_STATES}
     ready = {workstream: _ready(index, workstream, closing, live) for workstream in index.below}

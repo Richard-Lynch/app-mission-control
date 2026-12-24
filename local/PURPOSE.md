@@ -46,10 +46,10 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
   measured at, design D19) and holds every view to it at 360 and 1280 px: the pull requests view
   opens folded with its groups listed on the first screen, the overview's workstream cards start
   within two screens, filtered views open from their addresses, a fold pressed open is in the
-  address and open after a reload, a long group folded back from its end leaves its heading at
-  the top of the screen, and a collection with 84 errors puts five in the banner and the rest behind one
-  button, with the pull requests view's groups still listed on the first screen (design W10 to
-  W12). The image's pull is bounded (180 s a try, two
+  address and open after a reload, a long group folded back leaves
+  focus on its button and the button on the screen, and a collection with 84 errors puts five in the banner and the rest behind one
+  button, with the pull requests view's groups still listed on the first screen (design W11 to
+  W13). The image's pull is bounded (180 s a try, two
   tries), and a failed pull names the registry. It writes the examples' pages as screenshots to
   `logs/e2e/` (only that run's: an earlier run's are removed first).
 - The times in the screenshots are fixed for the shot. A page is measured as the app serves it;

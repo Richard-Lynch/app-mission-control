@@ -6,7 +6,8 @@ REST ``GET``, on the host's existing sign-in. No token is read, passed or logged
 One cycle follows design D14:
 
 1. ``GET /rate_limit``, which costs nothing. Below the floor (``rate_limit_floor``, 1,000 points
-   unless the config says otherwise) the cycle is skipped and nothing is sent.
+   unless the config says otherwise) the cycle is skipped and nothing is sent; so is one that
+   the cost of the last cycle this process ran to its end would take below the floor.
 2. Counts first: every repo of each configured owner, and each configured repo, with its open
    counts and its latest activity.
 3. Detail, one repo after another, only for a repo with open items or activity inside the 14-day
@@ -19,18 +20,19 @@ Every list is paged to its end and held against GitHub's own count, an item's ne
 (labels, assignees, blocked-by, closing issues, check contexts) included: one longer than the page
 that came with its item is asked for again on its own. A query that fails (after one more try
 when GitHub answered a server error), a count that does not match, paging that does not advance,
-a list still not at its end after ``MAX_PAGES`` pages, an item the contract refuses and a budget
-that reaches the floor mid-cycle each become an entry in ``errors``: the snapshot is then sent as
-partial (D3), never as a short list presented as whole. A PR whose checks could not be read whole
-is not sent as ``passing`` (``github_wire.to_checks``). Neither what ``gh`` writes to stderr nor
-the message of a GraphQL error goes into an entry: both are named in fixed words
-(``github_gh.py``).
+a list still not at its end after ``MAX_PAGES`` pages and an item the contract refuses each become
+an entry in ``errors``: the snapshot is then sent as partial (D3), never as a short list presented
+as whole. A budget that reaches the floor mid-cycle is not one of those: the cycle stops and is
+skipped, nothing is sent, and the app keeps its last snapshot (D14, D19). A PR whose checks could
+not be read whole is not sent as ``passing`` (``github_wire.to_checks``). Neither what ``gh``
+writes to stderr nor the message of a GraphQL error goes into an entry: both are named in fixed
+words (``github_gh.py``).
 """
 
 import dataclasses
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import structlog
@@ -74,6 +76,7 @@ from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
     CommandResult,
+    Skipped,
     Usage,
 )
 from app_mission_control.modules.collector.ports.outbound import (
@@ -103,8 +106,14 @@ MAX_PAGES = 100
 list that goes on after them is an error, so answers that never end cannot hold a cycle for ever."""
 SECONDS_PER_HOUR = 3600
 """GitHub counts its rate limit by the hour."""
+RESET_SLACK_S = 300
+"""How much later than an hour from now a reset is still believed (clocks differ): a cycle's
+cost is never kept past now, plus the hour, plus this."""
 REPO_NAME = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 """What a repo's ``owner/name`` looks like: a name that is not so is not repeated in an error."""
+
+KEPT = "the cycle is skipped and the app keeps its last snapshot"
+"""How every reason for a skipped cycle ends: the same words in the log, a run and a dry run."""
 
 type Variables = Mapping[str, str | int]
 
@@ -143,8 +152,34 @@ class _Cycle:
             self.halt(f"{remaining} points are left, below the floor of {self.floor}")
 
     def halt(self, reason: str) -> None:
+        """Stop the cycle at the rate limit: no further query is sent, and nothing of it is."""
         if self.halted is None:
-            self.halted = f"rate limit: {reason}; not collected this cycle"
+            self.halted = f"rate limit: {reason}"
+
+
+@dataclasses.dataclass
+class _Read:
+    """What a cycle has read so far; ``detailed`` counts the repos read in detail to their end."""
+
+    repos: list[GithubRepo] = dataclasses.field(default_factory=list)
+    milestones: list[GithubMilestone] = dataclasses.field(default_factory=list)
+    issues: dict[str, GithubIssue] = dataclasses.field(default_factory=dict)
+    pulls: dict[str, GithubPull] = dataclasses.field(default_factory=dict)
+    detailed: int = 0
+    every_repo: bool = False
+    """Every repo was read to its end, so what was left to read is the sub-issues of epics."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Expected:
+    """What a cycle is expected to cost under the watch: what the last completed one did."""
+
+    cost: int
+    reset: int
+    """When the points it was spent from come back, as the look before that cycle said, and no
+    later than an hour and ``RESET_SLACK_S`` after that look: GitHub's window is an hour, so a
+    later time is not one to hold a cost to. From then on the cost says nothing about whether
+    a cycle fits, and it is forgotten."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -165,13 +200,20 @@ class GithubSource:
     def __init__(self, *, clock: Clock, runner: CommandRunner) -> None:
         self._clock = clock
         self._runner = runner
+        self._expected: _Expected | None = None
+        """What the last cycle this source ran to its end cost: under the watch, the cost the
+        next one is expected to have. None until a cycle has ended without being stopped, and
+        again once the limit has reset since that cycle (``_current``)."""
 
-    async def collect(self, config: CollectorConfig) -> Collection | None:
+    async def collect(self, config: CollectorConfig) -> Collection | Skipped:
         """One cycle: counts first, then the detail of each active repo, one after another.
 
         Returns:
-            What was gathered, partial when ``errors`` is not empty; None, to send nothing, when
-            the rate limit is below the floor before the cycle starts (D14).
+            What was gathered, partial when ``errors`` is not empty; ``Skipped``, to send
+            nothing, when the cycle cannot fit the rate limit (D14): the points left are below
+            the floor before it starts, the cost of the last cycle completed since the limit
+            last reset would take them below it, or an answer inside the cycle shows them
+            below it.
 
         Raises:
             SourceError: Nothing is configured to scan, ``gh`` cannot be run or is not signed in,
@@ -181,59 +223,46 @@ class GithubSource:
         if not settings.owners and not settings.repos:
             msg = "nothing to scan: set owners or repos in the config's [github] section"
             raise SourceError(msg)
-        log = structlog.get_logger(__name__).bind(source=self.name)
         budget = await self._budget()
-        remaining = budget.remaining
-        if remaining < settings.rate_limit_floor:
-            log.warning(
-                "github_cycle_skipped",
-                rate_limit_remaining=remaining,
-                rate_limit_floor=settings.rate_limit_floor,
-            )
-            return None
-        cycle = _Cycle(floor=settings.rate_limit_floor, remaining=remaining)
+        cycle = _Cycle(floor=settings.rate_limit_floor, remaining=budget.remaining)
         started = self._clock.now()
+        self._expected = _current(self._expected, budget, started)
+        unfit = _unfit(budget, settings.rate_limit_floor, self._expected)
+        if unfit is not None:
+            return self._skipped(cycle, budget, unfit)
         since = (started - timedelta(days=WINDOW_DAYS)).replace(microsecond=0)
 
         listed = await self._listed(cycle, settings)
-        if not listed and cycle.errors:
+        if cycle.halted is None and not listed and cycle.errors:
             raise SourceError("; ".join(f"{e.target}: {e.message}" for e in cycle.errors))
-        repos: list[GithubRepo] = []
-        milestones: list[GithubMilestone] = []
-        issues: dict[str, GithubIssue] = {}
-        pulls: dict[str, GithubPull] = {}
-        detailed = 0
-        for repo in sorted(listed):
-            node = listed[repo]
-            active = node.active(since)
-            branch = await self._default_branch(cycle, node, look_up=active)
-            if branch is None:
-                continue  # an empty repo with nothing in it, or one whose look-up failed (told)
-            try:
-                repos.append(to_repo(node, branch))
-            except ValidationError as error:
-                cycle.error(repo, f"repo: {_problems(error)}")
-                continue
-            if not active:
-                continue
-            if cycle.halted is not None:
-                cycle.error(repo, cycle.halted)
-                continue
-            detailed += 1
-            if node.milestones.total_count:
-                milestones += await self._milestones(cycle, repo)
-            issues.update({issue.ref: issue for issue in await self._issues(cycle, node, since)})
-            pulls.update({pull.ref: pull for pull in await self._pulls(cycle, node, since)})
-        await self._descendants(cycle, issues)
+        read = await self._detailed(cycle, listed, since)
+        if cycle.halted is not None:
+            # Stopped at the rate limit, wherever it was: nothing of this cycle is sent (D14).
+            # A snapshot replaces the last one whole (D2), so what was read would stand in
+            # for everything that was not.
+            active = sum(1 for node in listed.values() if node.active(since))
+            if read.every_repo:
+                progress = (
+                    f"after all {active} repos had been read in detail, "
+                    "while the sub-issues of open epics were being read"
+                )
+            elif read.detailed:
+                progress = f"after {read.detailed} of {active} repos had been read in detail"
+            else:
+                progress = "before any repo had been read in detail"
+            return self._skipped(cycle, budget, f"{cycle.halted}, {progress}", read.detailed)
 
         duration_s = max(0, round((self._clock.now() - started).total_seconds()))
         usage = _usage(cycle, budget, settings, duration_s)
-        log.info(
+        horizon = int(started.timestamp()) + SECONDS_PER_HOUR + RESET_SLACK_S
+        self._expected = _Expected(cost=cycle.spent, reset=min(budget.reset, horizon))
+        structlog.get_logger(__name__).info(
             "github_collected",
-            repos=len(repos),
-            repos_detailed=detailed,
-            issues=len(issues),
-            pulls=len(pulls),
+            source=self.name,
+            repos=len(read.repos),
+            repos_detailed=read.detailed,
+            issues=len(read.issues),
+            pulls=len(read.pulls),
             queries=cycle.queries,
             rate_limit_cost=cycle.spent,
             rate_limit_remaining=cycle.remaining,
@@ -241,16 +270,79 @@ class GithubSource:
             errors=len(cycle.errors),
         )
         data = GithubData(
-            repos=repos,
-            milestones=milestones,
-            issues=sorted(issues.values(), key=lambda issue: _order(issue.ref)),
-            pulls=sorted(pulls.values(), key=lambda pull: _order(pull.ref)),
+            repos=read.repos,
+            milestones=read.milestones,
+            issues=sorted(read.issues.values(), key=lambda issue: _order(issue.ref)),
+            pulls=sorted(read.pulls.values(), key=lambda pull: _order(pull.ref)),
         )
         return Collection(
             data=data, complete=not cycle.errors, errors=tuple(cycle.errors), usage=usage
         )
 
+    def _skipped(
+        self,
+        cycle: _Cycle,
+        budget: RestRateLimit.Resources.Budget,
+        why: str,
+        detailed: int = 0,
+    ) -> Skipped:
+        """The cycle sends nothing: said in the log and handed back in the same fixed words."""
+        reason = f"{why}; {KEPT}"
+        structlog.get_logger(__name__).warning(
+            "github_cycle_skipped",
+            source=self.name,
+            reason=reason,
+            rate_limit_remaining=cycle.remaining,
+            rate_limit_floor=cycle.floor,
+            last_cycle_cost=None if self._expected is None else self._expected.cost,
+            queries=cycle.queries,
+            rate_limit_cost=cycle.spent,
+            repos_detailed=detailed,
+        )
+        usage = Usage(
+            queries=cycle.queries,
+            rate_limit_cost=cycle.spent,
+            rate_limit_remaining=cycle.remaining,
+            rate_limit_limit=budget.limit,
+            rate_limit_per_hour=0,  # a skipped cycle is not what the watch repeats
+        )
+        return Skipped(reason=reason, usage=usage)
+
     # --- D14, step by step
+
+    async def _detailed(
+        self, cycle: _Cycle, listed: Mapping[str, RepoNode], since: datetime
+    ) -> _Read:
+        """Every listed repo, and the detail of each active one, until the cycle is stopped.
+
+        Once the cycle is halted nothing more is asked or built: none of it will be sent.
+        """
+        read = _Read()
+        for repo in sorted(listed):
+            if cycle.halted is not None:
+                return read
+            node = listed[repo]
+            active = node.active(since)
+            branch = await self._default_branch(cycle, node, look_up=active)
+            if branch is None:
+                continue  # an empty repo with nothing in it, or one whose look-up failed (told)
+            try:
+                read.repos.append(to_repo(node, branch))
+            except ValidationError as error:
+                cycle.error(repo, f"repo: {_problems(error)}")
+                continue
+            if not active:
+                continue
+            if node.milestones.total_count:
+                read.milestones += await self._milestones(cycle, repo)
+            read.issues.update({i.ref: i for i in await self._issues(cycle, node, since)})
+            read.pulls.update({p.ref: p for p in await self._pulls(cycle, node, since)})
+            if cycle.halted is None:
+                read.detailed += 1
+        if cycle.halted is None:
+            read.every_repo = True
+            await self._descendants(cycle, read.issues)
+        return read
 
     async def _budget(self) -> RestRateLimit.Resources.Budget:
         """The GraphQL points left and allowed, from ``GET /rate_limit`` (which spends none).
@@ -644,6 +736,59 @@ class _Item:
     node: ItemNode
 
 
+def _current(
+    expected: _Expected | None, budget: RestRateLimit.Resources.Budget, now: datetime
+) -> _Expected | None:
+    """The cost to predict the next cycle from, or None when there is none to trust.
+
+    A cost is forgotten once the limit has reset since the cycle that measured it: the look
+    names a later reset than that cycle's look did, or the clock has passed that reset. What a
+    cycle cost in an hour that is over does not show that one cannot fit now, and a cost that
+    was true once (a first cycle that read every repo, a config since narrowed) would hold
+    every later cycle back. So a prediction ends at the next reset at the latest.
+    """
+    if expected is None:
+        return None
+    if budget.reset > expected.reset or now.timestamp() >= expected.reset:
+        return None
+    return expected
+
+
+def _unfit(
+    budget: RestRateLimit.Resources.Budget, floor: int, expected: _Expected | None
+) -> str | None:
+    """Why a cycle cannot start on the points the look found, in fixed words; None when it can.
+
+    Below the floor it cannot. Nor can it when the last cycle this process ran to its end cost
+    more than the points above the floor: a cycle of that cost would be stopped part-way, its
+    points spent for a snapshot that is not sent. That reason says what ends it: the points
+    that are enough, or the reset, when the cost is forgotten (``_current``).
+
+    With no such cycle (a single run, a dry run, the watch's first, the first after a reset)
+    there is nothing to predict from, and the floor alone decides. So it does when that cycle
+    cost more than the whole limit less the floor: it completed all the same (its points came
+    from more than one counter, or from both sides of a reset), a cycle of that cost can never
+    be predicted to fit, and holding to it would skip every cycle for ever. The cycle is run,
+    and the floor stops it if it must.
+    """
+    remaining = budget.remaining
+    if remaining < floor:
+        return f"rate limit: {remaining} points are left, below the floor of {floor}"
+    if expected is None or expected.cost > budget.limit - floor:
+        return None
+    if remaining - expected.cost < floor:
+        # The time the cost is forgotten at the latest (``_current``): never later than the look
+        # says, since a later reset in the look has already forgotten it.
+        reset = datetime.fromtimestamp(expected.reset, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (
+            f"rate limit: {remaining} points are left and the last completed cycle cost "
+            f"{expected.cost}, which would leave {remaining - expected.cost}, below the floor "
+            f"of {floor}; a cycle is run again once {floor + expected.cost} points are left, "
+            f"or once the limit has reset (by {reset}), whichever comes first"
+        )
+    return None
+
+
 def _usage(
     cycle: _Cycle,
     budget: RestRateLimit.Resources.Budget,
@@ -656,7 +801,7 @@ def _usage(
     one cycle starts every ``interval_s + duration_s`` seconds: the hour's spend is the cycle's
     cost times 3,600 over that period. A period the hour's budget cannot sustain (more than the
     limit less the floor) is said in the log, not acted on: this cycle is sent as it is, and
-    the floor is what stops a later one. The interval is the reader's to raise.
+    a later one that cannot fit is skipped (``_unfit``). The interval is the reader's to raise.
     """
     period_s = settings.interval_s + duration_s
     usage = Usage(

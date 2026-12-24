@@ -284,6 +284,11 @@ class GraphResponse(Wire):
     errors: list[GraphError] = Field(default_factory=list)
 
 
+MAX_RESET = 32_503_680_000
+"""3000-01-01T00:00:00Z in seconds since 1970: no reset is later, and every time up to it can
+be written as a date."""
+
+
 class RestRateLimit(Wire):
     """``GET /rate_limit``, which costs nothing: the GraphQL budget is what the source spends."""
 
@@ -291,6 +296,9 @@ class RestRateLimit(Wire):
         class Budget(Wire):
             limit: int
             remaining: int
+            reset: int = Field(ge=0, le=MAX_RESET)
+            """When the points come back, in seconds since 1970 (UTC). A number outside what a
+            time can be is not an answer of ``rate_limit``: the source fails, in fixed words."""
 
         graphql: Budget
 

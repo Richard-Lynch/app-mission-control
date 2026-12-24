@@ -36,7 +36,7 @@ const HEALTH: Record<ShownHealth, { word: string; shape: Shape }> = {
 };
 
 /**
- * How many of a source's errors the banner lists before it folds the rest (W10): a collection that
+ * How many of a source's errors the banner lists before it folds the rest (W11): a collection that
  * could not read eighty repos must not stand eighty lines above every view.
  */
 export const ERRORS_FIRST = 5;

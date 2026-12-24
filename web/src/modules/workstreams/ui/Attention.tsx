@@ -1,7 +1,7 @@
 // The attention list (U2): what needs the reader above what is only worth a look, each grouped per
 // rule. A short group is open; a long one is one line behind its count, so that a backlog never
 // stands between the reader and the next rule that needs them, nor between them and the
-// workstreams (W1, W10). On the
+// workstreams (W1, W11). On the
 // overview the list can be scoped to chosen owners or repos and filtered by rule; both are in the
 // URL (route.ts), with the folds, so the overview as the reader left it can be reloaded or linked.
 //
@@ -9,7 +9,13 @@
 // a link to the same view under another scope, and the rule filter writes the address.
 import { useContext } from 'react';
 
-import { FOLD_OVER, RULE_FILTER, chosenFrom, filterRows } from '../domain/filters.ts';
+import {
+  ASKED_OPEN_UP_TO,
+  FOLD_OVER,
+  RULE_FILTER,
+  chosenFrom,
+  filterRows,
+} from '../domain/filters.ts';
 import type { Scope, ScopeChoice } from '../domain/rules.ts';
 import {
   RULE_TITLES,
@@ -119,13 +125,13 @@ function Group({
   rule: AttentionRule;
   items: readonly AttentionItem[];
   inWorkstream: boolean;
-  /** The list is filtered to this rule: its rows are what the reader asked for, so it starts open. */
+  /** The list is filtered to this rule: its rows are what was asked for, so it starts open up to `ASKED_OPEN_UP_TO`. */
   asked: boolean;
 }) {
   // Decided once, by the group's size when it first appears (under each scope and rule: see its
   // key). After that only a press changes it, whatever the next poll counts: a group being read
   // never folds itself, and none springs open. The press is in the address (Fold.tsx).
-  const fold = useFold(rule, asked || items.length <= OPEN_UP_TO);
+  const fold = useFold(rule, items.length <= (asked ? ASKED_OPEN_UP_TO : OPEN_UP_TO));
   return (
     <li className="group">
       <h4>

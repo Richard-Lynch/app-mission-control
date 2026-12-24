@@ -120,9 +120,13 @@ def _key(argv: Sequence[str]) -> tuple[str, dict[str, str]]:
 # --- builders: what gh answers
 
 
-def rate_limit(remaining: int) -> Json:
+RESET = 1767326400
+"""When the fake's points come back: 2026-01-02T04:00:00Z, the hour after the tests' clock."""
+
+
+def rate_limit(remaining: int, *, reset: int = RESET) -> Json:
     """``GET /rate_limit``."""
-    budget = {"limit": 5000, "used": 5000 - remaining, "remaining": remaining, "reset": 1767326400}
+    budget = {"limit": 5000, "used": 5000 - remaining, "remaining": remaining, "reset": reset}
     return {"resources": {"core": budget, "graphql": budget}}
 
 

@@ -85,6 +85,20 @@ class Collection(Model):
     )
 
 
+class Skipped(Model):
+    """A source's word that it sends nothing this cycle, and why (D14).
+
+    ``reason`` is fixed words with numbers: the same in the host's log, in a run's report and in
+    a dry run's, so what one says would be skipped is what the others say was.
+    """
+
+    reason: str
+    usage: Usage | None = Field(
+        default=None,
+        description="What the cycle had spent when it was skipped, for a source that counts it.",
+    )
+
+
 class SourceResult(Model):
     """What happened to one source in one cycle."""
 
@@ -92,7 +106,8 @@ class SourceResult(Model):
     outcome: Literal["sent", "skipped", "failed"] = Field(
         description=(
             "sent: the app stored the snapshot. skipped: the source chose to send nothing this "
-            "cycle (D14). failed: nothing was stored; detail says why."
+            "cycle (D14), so the app keeps its last snapshot; detail says why. failed: nothing "
+            "was stored; detail says why."
         )
     )
     detail: str | None
@@ -116,8 +131,8 @@ class SourceTrial(Model):
     outcome: Literal["collected", "skipped", "failed"] = Field(
         description=(
             "collected: a snapshot was built and held to the contract; nothing was sent. "
-            "skipped: the source would send nothing this cycle (D14). failed: nothing could be "
-            "collected; detail says why."
+            "skipped: the source would send nothing this cycle (D14); detail says why, in a "
+            "run's own words. failed: nothing could be collected; detail says why."
         )
     )
     detail: str | None

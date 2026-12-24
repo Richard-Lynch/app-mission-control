@@ -1,10 +1,10 @@
-// W10 to W12: at a whole owner's volume every view opens on a readable first screen (long groups
+// W11 to W13: at a whole owner's volume every view opens on a readable first screen (long groups
 // fold, the banner folds its errors), every list can be narrowed with filters, and both live in
 // the address: a link, a reload and the 30 s refresh keep them.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
-import { FOLD_FIRST, FOLD_OVER } from '../domain/filters.ts';
+import { ASKED_OPEN_UP_TO, FOLD_FIRST, FOLD_OVER } from '../domain/filters.ts';
 import type { Freshness, Milestone, Pull, SourceFreshness } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { bigOverview } from '../test/bigOverview.ts';
@@ -185,11 +185,19 @@ describe('the pull requests view folds', () => {
         expect(others).toEqual([]);
         expect(left).toHaveTextContent('Show 13 more');
         expect(left).toHaveFocus();
-        expect(scrolled).toHaveBeenCalledTimes(moves ? 1 : 0);
+        const section = screen.getByRole('region', { name: DONE });
+        expect(scrolled.mock.contexts.filter((moved) => moved === section)).toHaveLength(
+          moves ? 1 : 0,
+        );
         if (moves) {
-          expect(scrolled.mock.contexts[0]).toBe(screen.getByRole('region', { name: DONE }));
-          expect(scrolled).toHaveBeenCalledWith({ block: 'start' });
+          expect(scrolled.mock.contexts[0]).toBe(section);
+          expect(scrolled).toHaveBeenNthCalledWith(1, { block: 'start' });
         }
+        // Last, the button with focus is brought onto the screen if it is not there: where
+        // three rows are taller than a phone, focus is never left below the screen's foot.
+        expect(scrolled).toHaveBeenCalledTimes(moves ? 2 : 1);
+        expect(scrolled.mock.contexts.at(-1)).toBe(left?.parentElement);
+        expect(scrolled).toHaveBeenLastCalledWith({ block: 'nearest' });
         // Opening it scrolls nothing: the rows grow downwards from where the reader is.
         scrolled.mockClear();
         fireEvent.click(left ?? document.body);
@@ -264,11 +272,17 @@ describe('fold state lives in the address', () => {
     expect(rowsOf('Drafts')).toBe(5);
     expect(window.location.hash).toBe('#/pulls?open=draft');
     // A group of five has nothing to fold by itself, but the address names this one: the
-    // button that was pressed stays, with focus on it, and folds the group back.
+    // button that was pressed stays and folds the group back.
     expect(more).toBeInTheDocument();
-    expect(more).toHaveFocus();
     expect(more).toHaveTextContent('Show the first 3 only in Drafts');
+    // It is under all the rows now. Focus is on the same button above them, so the next Tab
+    // goes into the rows from the top and not past the group.
+    const [above, below] = region('Drafts').getAllByRole('button');
+    expect(below).toBe(more);
+    expect(above).toHaveFocus();
+    expect(above?.compareDocumentPosition(more)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.click(more);
+    expect(region('Drafts').getByRole('button')).toHaveFocus();
     expect(rowsOf('Drafts')).toBe(FOLD_FIRST);
     expect(window.location.hash).toBe('#/pulls?shut=draft');
   });
@@ -518,6 +532,7 @@ describe('the pull requests view filters', () => {
       await open('#/pulls?state=draft&checks=failing', pullsApi());
       const link = screen.getByRole('link', { name });
       link.focus();
+      fireEvent.click(link);
       await act(async () => {
         window.location.hash = link.getAttribute('href') ?? '';
         window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -527,6 +542,44 @@ describe('the pull requests view filters', () => {
       expect(screen.getByRole('combobox', { name: 'Repo' })).toHaveFocus();
     },
   );
+
+  test.each([
+    ['the back button, to the address without the filters', {}],
+    ['a press that opens the link somewhere else, then the back button', { ctrlKey: true }],
+  ])('%s moves focus nowhere', async (_what, press) => {
+    await open('#/pulls?state=draft&checks=failing', pullsApi());
+    const link = screen.getByRole('link', { name: 'Clear the filters' });
+    if ('ctrlKey' in press) {
+      fireEvent.click(link, press);
+    }
+    // The reader is far down the page, focus on nothing: the address changes under them.
+    await act(async () => {
+      window.location.hash = '#/pulls';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await Promise.resolve();
+    });
+    expect(tally()).toBe('45 pull requests');
+    expect(document.body).toHaveFocus();
+  });
+
+  test('a press on a clearing link counts for the one change of address that follows it', async () => {
+    await open('#/pulls?state=draft&checks=failing', pullsApi());
+    fireEvent.click(screen.getByRole('link', { name: 'Clear the filters' }));
+    const to = async (hash: string) => {
+      await act(async () => {
+        window.location.hash = hash;
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+        await Promise.resolve();
+      });
+    };
+    await to('#/pulls');
+    const repo = screen.getByRole('combobox', { name: 'Repo' });
+    expect(repo).toHaveFocus();
+    repo.blur();
+    await to('#/pulls?checks=failing');
+    await to('#/pulls');
+    expect(document.body).toHaveFocus();
+  });
 
   test('a filter taken off by its own control leaves focus on that control', async () => {
     await open('#/pulls?checks=failing', pullsApi());
@@ -734,7 +787,8 @@ describe("the overview's attention list", () => {
       'Showing 30 of 1200 items, under the rule Ready to merge. Show everything',
     );
     expect(attention.getByRole('heading', { level: 2 })).toHaveTextContent('Attention 30');
-    // The one group the filter leaves is what was asked for: it is open, all 30 rows of it.
+    // The one group the filter leaves is what was asked for: it is open, all 30 rows of it
+    // (up to `ASKED_OPEN_UP_TO`: the next test).
     expect(attention.getByRole('button', { name: 'Ready to merge 30' })).toHaveAttribute(
       'aria-expanded',
       'true',
@@ -773,6 +827,41 @@ describe("the overview's attention list", () => {
     );
     expect(attentionRows()).toBe(0);
   });
+
+  test.each([
+    [ASKED_OPEN_UP_TO, 'true', ASKED_OPEN_UP_TO],
+    [ASKED_OPEN_UP_TO + 1, 'false', 0],
+    [900, 'false', 0],
+  ])(
+    'the one group a rule filter leaves, of %i rows, starts open: %s',
+    async (length, open_, rows) => {
+      const [ready] = bigOverview.attention.filter((item) => item.rule === 'pr-ready');
+      if (ready === undefined) {
+        throw new Error('the test data has no pull request ready to merge');
+      }
+      const many = Array.from({ length }, (_, index) => ({
+        ...ready,
+        ref: `acme/launchpad#${String(3000 + index)}`,
+      }));
+      const overview = {
+        ...bigOverview,
+        attention: [...bigOverview.attention.filter((item) => item.rule !== 'pr-ready'), ...many],
+      };
+      await open(
+        '#/?rule=pr-ready',
+        fakeWorkstreamsApi({ overview: () => Promise.resolve(overview) }),
+      );
+      // Past the bound it is one line behind its count, like any long group: the cards under
+      // the list stay where a phone can reach them. One press shows the rows.
+      const group = screen.getByRole('button', { name: `Ready to merge ${String(length)}` });
+      expect(group).toHaveAttribute('aria-expanded', open_);
+      expect(attentionRows()).toBe(rows);
+      if (rows === 0) {
+        fireEvent.click(group);
+        expect(attentionRows()).toBe(length);
+      }
+    },
+  );
 
   test('rule and repo combine: the scope is the filter by repo', async () => {
     await open('#/?repo=globex/orbit&rule=issue-orphan', api());

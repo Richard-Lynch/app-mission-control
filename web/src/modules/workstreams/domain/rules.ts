@@ -7,6 +7,7 @@ import type {
   Freshness,
   IssueNode,
   Pull,
+  Session,
   SessionNode,
   SessionState,
   SourceFreshness,
@@ -264,6 +265,43 @@ export function countMatches(shown: readonly ShownSession[]): number {
     (total, { matches, children }) => total + (matches ? 1 : 0) + countMatches(children),
     0,
   );
+}
+
+/** The sessions of a filtered forest that pass the filters themselves, parents first. */
+export function matching(shown: readonly ShownSession[]): SessionNode[] {
+  return shown.flatMap(({ session, matches, children }) => [
+    ...(matches ? [session] : []),
+    ...matching(children),
+  ]);
+}
+
+/**
+ * Where sessions are known to work (D6): attached to a workstream by evidence; in a repo with
+ * the workstream unknown, counted per repo in code point order; or in no repo at all.
+ */
+export interface Placements {
+  attached: number;
+  inRepo: { repo: string; sessions: number }[];
+  nowhere: number;
+}
+
+export function placements(sessions: readonly Pick<Session, 'workstream' | 'repo'>[]): Placements {
+  const perRepo = new Map<string, number>();
+  let attached = 0;
+  let nowhere = 0;
+  for (const { workstream, repo } of sessions) {
+    if (workstream !== null) {
+      attached += 1;
+    } else if (repo === null) {
+      nowhere += 1;
+    } else {
+      perRepo.set(repo, (perRepo.get(repo) ?? 0) + 1);
+    }
+  }
+  const inRepo = [...perRepo.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([repo, count]) => ({ repo, sessions: count }));
+  return { attached, inRepo, nowhere };
 }
 
 /** Every issue of a tree, the epic first. */

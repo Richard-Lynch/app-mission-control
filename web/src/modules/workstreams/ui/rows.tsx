@@ -191,11 +191,34 @@ export function PullRow({
 
 // Sessions (V2, V3).
 
+// The evidence that attached a session (D6), in its order: what the reader can check.
 const ATTACHED: Record<NonNullable<Session['attach_reason']>, string> = {
   explicit: 'by an attach rule',
-  branch: 'by its branch',
+  branch: 'by the pull request on its branch',
+  'branch-ref': 'by the number in its branch',
+  'name-ref': 'by the number in its name',
   lineage: 'through its parent',
 };
+
+/** Where a session works: its workstream and the evidence for it, else only what is known. */
+function placement(session: Session, inWorkstream: boolean): ReactNode {
+  if (session.workstream === null || session.attach_reason === null) {
+    // Weak evidence is not an attachment: the repo is said, the workstream is not guessed.
+    return session.repo === null
+      ? ', in no repo and no workstream'
+      : ': in this repo, workstream unknown';
+  }
+  if (inWorkstream) {
+    return `, attached ${ATTACHED[session.attach_reason]}`;
+  }
+  return (
+    <>
+      {', in '}
+      <a href={workstreamHref(session.workstream)}>{session.workstream}</a>{' '}
+      {ATTACHED[session.attach_reason]}
+    </>
+  );
+}
 
 function approvals(pending: number | null): ReactNode {
   if (pending === null) {
@@ -279,16 +302,7 @@ export function SessionRow({
       <p className="row-meta">
         {session.repo ?? `Directory ${session.repo_dir}`}
         {session.branch !== null && ` on ${session.branch}`}
-        {!inWorkstream &&
-          (session.workstream === null || session.attach_reason === null ? (
-            ', in no workstream'
-          ) : (
-            <>
-              {', in '}
-              <a href={workstreamHref(session.workstream)}>{session.workstream}</a>{' '}
-              {ATTACHED[session.attach_reason]}
-            </>
-          ))}
+        {placement(session, inWorkstream)}
       </p>
     </div>
   );

@@ -1,4 +1,4 @@
-// The one fold (W10): a button that shows or hides part of what is on the page, and nothing else.
+// The one fold (W11): a button that shows or hides part of what is on the page, and nothing else.
 // Its state is in the address (route.ts), so a reload, a link and the 30 s refresh all keep it.
 // Three things are built on it: a group of rows behind its count (every group of the attention
 // list), a group that shows its first rows and folds the rest (the pull requests' groups), and a
@@ -68,9 +68,10 @@ export function RestWords({
  * control that was pressed.
  *
  * Shown in full, a long group has the button above its rows too: the one under them can be a
- * hundred screens down. Folding the group back from either keeps focus on its button and, when
- * the group then starts above the screen, brings its heading to the top of it, so the reader is
- * not left looking at another group.
+ * hundred screens down, and opening the group puts focus on that upper button, so the keyboard
+ * goes on into the rows. Folding the group back from either keeps focus on its button, with the
+ * button on the screen, and when the group then starts above the screen brings its heading to
+ * the top of it first, so the reader is not left looking at another group.
  */
 export function FoldedRows<T>({
   id,
@@ -94,25 +95,37 @@ export function FoldedRows<T>({
   const shown = fold.open || !some ? items : items.slice(0, FOLD_FIRST);
   const group = useRef<HTMLDivElement>(null);
   const under = useRef<HTMLSpanElement>(null);
-  /** Set by a press that folds the group back: what the effect below then tidies up after. */
-  const folding = useRef(false);
+  /** Set by a press on one of the group's buttons: what the effect below then tidies up after. */
+  const pressing = useRef<'open' | 'shut' | null>(null);
   useEffect(() => {
-    if (!fold.open && folding.current) {
+    if (fold.open && pressing.current === 'open') {
+      // The press was on the button under the first rows, which is now under all of them. Focus
+      // goes to the same button above the rows, without moving the page (the new rows grow
+      // downwards from where the reader is): the next Tab walks into the rows from the top.
+      group.current?.querySelector('button')?.focus({ preventScroll: true });
+    }
+    if (!fold.open && pressing.current === 'shut') {
       // Only when the group now starts above the screen: its heading goes to the top of it.
-      // Pressed from the button above the rows, with the heading in view, nothing moves.
+      // Pressed from the button above the rows, with the heading in view, that moves nothing.
       const whole = group.current?.closest('section') ?? group.current;
       if (whole && whole.getBoundingClientRect().top < 0) {
         whole.scrollIntoView({ block: 'start' });
       }
+      // Focus is on the one button left, and that button is on the screen: where three rows
+      // are taller than a phone's screen, the page moves just far enough to show it (its
+      // margin in styles.css keeps it clear of the phone's navigation).
       under.current?.querySelector('button')?.focus({ preventScroll: true });
+      if (under.current && typeof Reflect.get(under.current, 'scrollIntoView') === 'function') {
+        under.current.scrollIntoView({ block: 'nearest' });
+      }
     }
-    folding.current = false;
+    pressing.current = null;
   }, [fold.open]);
   const button = some && (folds || !fold.open || fold.named);
   const pressed: FoldState = {
     ...fold,
     toggle: () => {
-      folding.current = fold.open;
+      pressing.current = fold.open ? 'shut' : 'open';
       fold.toggle();
     },
   };

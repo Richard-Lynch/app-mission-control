@@ -20,11 +20,13 @@ import {
   filterTeams,
   flattenTeams,
   groupPulls,
+  matching,
+  placements,
   plural,
 } from '../domain/rules.ts';
-import type { Milestone } from '../domain/schemas.ts';
+import type { Milestone, Session } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
-import { Choose, Filters, Matched } from './Filters.tsx';
+import { Choose, ClearLink, Filters, Matched } from './Filters.tsx';
 import { FoldedRows } from './Fold.tsx';
 import { Empty, Frame } from './Frame.tsx';
 import { sessionName } from './looks.ts';
@@ -88,6 +90,39 @@ function SetAside({ count, reported }: { count: number | null; reported: boolean
   );
 }
 
+/**
+ * D6: where the sessions that pass the filters are known to work. A session attaches to a
+ * workstream by evidence only; one known only to be in a repo is counted against that repo, its
+ * workstream unknown, and never attached by guess.
+ */
+function Placed({ sessions }: { sessions: readonly Session[] }) {
+  const { attached, inRepo, nowhere } = placements(sessions);
+  const unknown = inRepo.reduce((total, row) => total + row.sessions, 0);
+  if (sessions.length === 0) {
+    return null;
+  }
+  return (
+    <section className="placed" aria-label="Where sessions work">
+      <p>
+        {attached} of {plural(sessions.length, 'session')} attached to a workstream by evidence.
+      </p>
+      {unknown > 0 && (
+        <>
+          <p>In a repo, workstream unknown: {plural(unknown, 'session')}.</p>
+          <ul aria-label="In a repo, workstream unknown">
+            {inRepo.map((row) => (
+              <li key={row.repo}>
+                {row.repo}: {row.sessions}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {nowhere > 0 && <p>In no repo and no workstream: {plural(nowhere, 'session')}.</p>}
+    </section>
+  );
+}
+
 /** V3. The filters live in the URL, so a filtered view can be reloaded or bookmarked. */
 export function SessionsView({
   api,
@@ -117,7 +152,7 @@ export function SessionsView({
                   options={STATE_OPTIONS}
                   missing="no session has it"
                   onChoose={(value) => {
-                    // What the banner shows beside the list stays as it was (W12).
+                    // What the banner shows beside the list stays as it was (W13).
                     go(keepShown(window.location.hash, sessionsHref(value ?? 'all', account)));
                   }}
                 />
@@ -136,6 +171,7 @@ export function SessionsView({
                 Showing {countMatches(shown)} of {plural(all.length, 'session')}
               </p>
               <SetAside count={state_unknown} reported={freshness.sessions !== null} />
+              <Placed sessions={matching(shown)} />
               {all.length === 0 ? (
                 <Empty
                   // "None is live" only when the snapshot counted none in a state the tool does
@@ -181,7 +217,7 @@ function byRepo(milestones: readonly Milestone[]): { repo: string; milestones: M
 
 /**
  * V4: per repo, each milestone's progress and due date, under the filters the address holds
- * (W11): its repo, and open or closed.
+ * (W12): its repo, and open or closed.
  */
 export function MilestonesView({ api }: { api: WorkstreamsApi }) {
   const polled = usePolled(useCallback(() => api.milestones(), [api]));
@@ -222,7 +258,7 @@ export function MilestonesView({ api }: { api: WorkstreamsApi }) {
                   freshness={freshness}
                   sources={['github']}
                 >
-                  <a href={bareHref(hash)}>Show every milestone</a>
+                  <ClearLink>Show every milestone</ClearLink>
                 </Empty>
               )}
               {byRepo(shown).map(({ repo, milestones: ofRepo }) => (
@@ -244,9 +280,9 @@ export function MilestonesView({ api }: { api: WorkstreamsApi }) {
 
 /**
  * V5: every PR in the snapshot, grouped by what its checks and review say, under the filters the
- * address holds (W11). First the groups in one list, each with its count, so that the first
+ * address holds (W12). First the groups in one list, each with its count, so that the first
  * screen says what there is; then each group, a long one folded to its first rows and what is
- * merged or closed always (W10).
+ * merged or closed always (W11).
  */
 export function PullsView({ api }: { api: WorkstreamsApi }) {
   const polled = usePolled(useCallback(() => api.pulls(), [api]));
@@ -310,7 +346,7 @@ export function PullsView({ api }: { api: WorkstreamsApi }) {
                   freshness={freshness}
                   sources={['github']}
                 >
-                  <a href={bareHref(hash)}>Show every pull request</a>
+                  <ClearLink>Show every pull request</ClearLink>
                 </Empty>
               )}
               {groups.map(({ group, pulls: ofGroup }) => (
