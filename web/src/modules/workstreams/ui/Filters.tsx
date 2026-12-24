@@ -3,9 +3,10 @@
 // the domain (filters.ts); this is only what the reader chooses with, how many rows it leaves, and
 // the way back.
 import type { ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { Chosen, Filter, Option } from '../domain/filters.ts';
-import { TEXT_MAX, TEXT_PARAM } from '../domain/filters.ts';
+import { TEXT_MAX, TEXT_PARAM, isFiltered } from '../domain/filters.ts';
 import { plural } from '../domain/rules.ts';
 import { bareHref, filterHref, go, useHash } from './route.ts';
 
@@ -74,8 +75,20 @@ export function Filters<T>({
   search?: string;
   text?: string;
 }) {
+  const group = useRef<HTMLDivElement>(null);
+  const filtered = isFiltered(chosen, text);
+  const was = useRef(filtered);
+  useEffect(() => {
+    // The links that take the filters off ("Clear the filters", "Show every ...") leave the
+    // page as they are followed. Focus would fall to the top of the document: it goes to the
+    // first filter instead, where the reader would start again.
+    if (was.current && !filtered && document.activeElement === document.body) {
+      group.current?.querySelector('select')?.focus();
+    }
+    was.current = filtered;
+  }, [filtered]);
   return (
-    <div className="filters" role="group" aria-label="Filters">
+    <div ref={group} className="filters" role="group" aria-label="Filters">
       {filters.map((filter) => (
         <Choose
           key={filter.param}
@@ -99,7 +112,9 @@ export function Filters<T>({
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
-              go(filterHref(window.location.hash, TEXT_PARAM, event.target.value), true);
+              // Spaces alone are no search: they are not kept in the address.
+              const typed = event.target.value;
+              go(filterHref(window.location.hash, TEXT_PARAM, typed.trim() && typed), true);
             }}
           />
         </label>
@@ -108,7 +123,11 @@ export function Filters<T>({
   );
 }
 
-/** How many rows the filters leave, of how many, and the one control that takes them all off. */
+/**
+ * How many rows there are and, under filters, how many of them match, how many the filters hide
+ * and the one control that takes them all off. A count of what matches, not of what is on the
+ * page: a long group shows its first rows (W10).
+ */
 export function Matched({
   shown,
   total,
@@ -125,11 +144,13 @@ export function Matched({
   const hash = useHash();
   return (
     <p className="tally" role="status">
-      Showing {shown} of {plural(total, noun)}
-      {filtered && (
+      {filtered ? (
         <>
-          : the filters hide {total - shown}. <a href={bareHref(hash)}>Clear the filters</a>
+          {shown} of {plural(total, noun)} {shown === 1 ? 'matches' : 'match'} the filters, which
+          hide {total - shown}. <a href={bareHref(hash)}>Clear the filters</a>
         </>
+      ) : (
+        plural(total, noun)
       )}
       {children}
     </p>

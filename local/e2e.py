@@ -168,7 +168,7 @@ PULLS_FIRST_SCREEN = """
       JSON.stringify([...document.querySelectorAll('main .section > h2')].map(text)),
     rows: document.querySelectorAll('.rows .row').length,
     folds: document.querySelectorAll('button.fold--rest[aria-expanded="false"]').length,
-    total: Number(/of ([0-9]+) pull requests/.exec(
+    total: Number(/([0-9]+) pull requests/.exec(
       document.querySelector('p.tally[role="status"]').textContent)?.[1]),
     tall: document.documentElement.scrollHeight,
   };
@@ -1142,22 +1142,22 @@ def check_wide_address(browser: Browser) -> None:
         "the pull requests view filtered to a repo's merged ones": (
             f"pulls?repo={repo}&state=merged",
             row,
-            r"^Showing ([1-9][0-9]*) of [0-9]+ pull requests: the filters hide [1-9]",
+            r"^[1-9][0-9]* of [0-9]+ pull requests match(es)? the filters, which hide [1-9]",
         ),
         "the pull requests view filtered by words in a title": (
             "pulls?q=service+change+1&checks=passing&review=approved",
             row,
-            r"^Showing ([1-9][0-9]*) of [0-9]+ pull requests: the filters hide [1-9]",
+            r"^[1-9][0-9]* of [0-9]+ pull requests match(es)? the filters, which hide [1-9]",
         ),
         "the pull requests view with junk in its address": (
             "pulls?state=sleeping&open=nothing&shut=&%%=%&q=",
             row,
-            r"^Showing ([0-9]+) of \1 pull requests$",
+            r"^[1-9][0-9]* pull requests$",
         ),
         "the milestones view filtered to a repo's open ones": (
             f"milestones?repo={repo}&state=open",
             row,
-            r"^Showing ([1-9][0-9]*) of [0-9]+ milestones: the filters hide [1-9]",
+            r"^[1-9][0-9]* of [0-9]+ milestones match(es)? the filters, which hide [1-9]",
         ),
         "the overview filtered to one rule": (
             "?rule=pr-ready",
@@ -1209,13 +1209,85 @@ def check_wide_address(browser: Browser) -> None:
         f" least {WIDE_ENDED_PULLS}",
         isinstance(rows, int) and rows >= WIDE_ENDED_PULLS,
     )
+    check_wide_fold_back(browser)
+
+
+# The view's first group shown in full and scrolled to its end, as the reader who read it all
+# has it; then, after the button there is pressed, where the group is on the screen and where
+# focus is. The first group, with the others under it: the page stays far longer than the
+# screen when it folds, so nothing but the app brings the group back into view.
+FIRST_GROUP_ROWS = "document.querySelector('.folded').querySelectorAll('.row').length"
+TO_THE_GROUPS_END = """
+(() => {
+  const group = document.querySelector('.folded');
+  const under = group.querySelector('.folded-under button');
+  under.scrollIntoView({ block: 'center' });
+  under.focus({ preventScroll: true });
+  return {
+    buttons: group.querySelectorAll('button.fold--rest').length,
+    rows: group.querySelectorAll('.row').length,
+    scrolled: Math.round(scrollY),
+  };
+})()
+"""
+AFTER_FOLDING_BACK = """
+(() => {
+  const group = document.querySelector('.folded').closest('section').getBoundingClientRect();
+  const nav = document.querySelector('.top nav');
+  const fixed = getComputedStyle(nav).position === 'fixed';
+  const focused = document.activeElement;
+  return {
+    top: Math.round(group.top),
+    bottom: Math.round(group.bottom),
+    foot: Math.round(fixed ? nav.getBoundingClientRect().top : innerHeight),
+    scrolled: Math.round(scrollY),
+    focused: focused.matches('.folded button.fold--rest') ? focused.textContent : null,
+    rows: document.querySelector('.folded').querySelectorAll('.row').length,
+    tall: document.documentElement.scrollHeight,
+  };
+})()
+"""
+
+
+def check_wide_fold_back(browser: Browser) -> None:
+    """A long group folded back from its end (W10): the reader who scrolled through its rows
+    to the button under them, and pressed it, is left at that group's heading with focus on
+    its button, not at whatever else is that far down the page."""
+    browser.open(f"http://{ORIGIN}/#/pulls", "document.querySelector('.rows .row')")
+    browser.evaluate("document.querySelector('.folded button.fold--rest').click()")
+    browser.wait(f"{FIRST_GROUP_ROWS} > {FOLD_FIRST}")
+    before = browser.evaluate(TO_THE_GROUPS_END)
+    if not isinstance(before, dict):
+        raise SystemExit("e2e: the open group did not measure itself")
+    check(
+        f"shown in full, the first group has its button above its {before['rows']} rows and"
+        f" under them, and the one under them is {before['scrolled']} px down",
+        before["buttons"] == 2 and before["scrolled"] > 1600,
+    )
+    browser.evaluate("document.activeElement.click()")
+    browser.wait("location.hash.includes('shut=')")
+    browser.wait(f"{FIRST_GROUP_ROWS} === {FOLD_FIRST}")
+    after = browser.evaluate(AFTER_FOLDING_BACK)
+    if not isinstance(after, dict):
+        raise SystemExit("e2e: the folded group did not measure itself")
+    print(f"  folded back, the group measured: {json.dumps(after)}", flush=True)
+    check(
+        f"folded back from there, the group, now {after['rows']} rows, starts at the top of"
+        f" the screen ({after['top']} px down, the page scrolled to {after['scrolled']} px of"
+        f" its {after['tall']}), and focus is on {after['focused']!r}",
+        0 <= after["top"] <= 8
+        and after["rows"] == FOLD_FIRST
+        and after["tall"] > 1600
+        and isinstance(after["focused"], str)
+        and after["focused"].startswith("Show "),
+    )
 
 
 def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
     """The banner with a collection that could not read `WIDE_ERRORS` repos (W10), on a phone:
     the first `ERRORS_FIRST` are listed and the rest are behind one control that says how
-    many more, on every view; a press lists them all, and the page still does not scroll
-    sideways."""
+    many more, on every view; the pull requests view's first screen still holds its group
+    headings under it; a press lists them all, and the page still does not scroll sideways."""
     github = snapshots["github"]
     if not isinstance(github, dict):
         raise TypeError("the github snapshot is not a JSON object")
@@ -1244,6 +1316,17 @@ def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
             and said.startswith(f"Show {WIDE_ERRORS - ERRORS_FIRST} more"),
         )
         check_fits(browser, name)
+    # The banner is at its tallest here, folded: the list of the groups is still on the
+    # first screen (it stands above the filters).
+    found = browser.evaluate(PULLS_FIRST_SCREEN)
+    if not isinstance(found, dict):
+        raise SystemExit("e2e: the pull requests view did not measure itself")
+    check(
+        f"under that banner the first screen still holds the {found['groups']} group"
+        f" headings (the last ends {found['bottom']} px down, above the screen's foot at"
+        f" {found['foot']} px)",
+        found["groups"] >= 3 and 0 < found["bottom"] <= found["foot"] <= 800,
+    )
     browser.evaluate(f"{control}.click()")
     browser.wait(f"{listed_now} === {WIDE_ERRORS}")
     check(

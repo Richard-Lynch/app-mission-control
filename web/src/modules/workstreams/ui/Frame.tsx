@@ -158,7 +158,7 @@ export function Empty({
   return (
     <p className="empty">
       {emptyText(nothing, freshness, sources, refreshed)}
-      {children !== undefined && <> {children}</>}
+      {children !== undefined && children !== false && <> {children}</>}
     </p>
   );
 }

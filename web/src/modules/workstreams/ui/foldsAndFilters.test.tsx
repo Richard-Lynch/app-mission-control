@@ -1,7 +1,7 @@
 // W10 to W12: at a whole owner's volume every view opens on a readable first screen (long groups
 // fold, the banner folds its errors), every list can be narrowed with filters, and both live in
 // the address: a link, a reload and the 30 s refresh keep them.
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { FOLD_FIRST, FOLD_OVER } from '../domain/filters.ts';
@@ -136,17 +136,70 @@ describe('the pull requests view folds', () => {
 
     fireEvent.click(group.getByRole('button'));
     expect(rowsOf('Ready to merge')).toBe(20);
-    expect(group.getByRole('button')).toHaveTextContent('Show the first 3 only in Ready to merge');
-    expect(group.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
-    // The button names the list it lengthens.
-    expect(group.getByRole('button')).toHaveAttribute(
-      'aria-controls',
-      screen.getByRole('region', { name: 'Ready to merge' }).querySelector('ul.rows')?.id,
-    );
+    // Shown in full, the way back is above the rows as well as under them.
+    const list = screen.getByRole('region', { name: 'Ready to merge' }).querySelector('ul.rows');
+    const [above, below, ...more] = group.getAllByRole('button');
+    expect(more).toEqual([]);
+    for (const control of [above, below]) {
+      expect(control).toHaveTextContent('Show the first 3 only in Ready to merge');
+      expect(control).toHaveAttribute('aria-expanded', 'true');
+      // The button names the list it lengthens.
+      expect(control).toHaveAttribute('aria-controls', list?.id);
+    }
+    expect(above?.compareDocumentPosition(list ?? above)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(below?.compareDocumentPosition(list ?? below)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
 
-    fireEvent.click(group.getByRole('button'));
+    fireEvent.click(group.getAllByRole('button')[1] ?? list ?? document.body);
     expect(rowsOf('Ready to merge')).toBe(FOLD_FIRST);
   });
+
+  test.each([
+    // The button, where the group's section starts on the screen, and whether that moves it.
+    ['under the rows, the heading far above the screen', 1, -154000, true],
+    ['above the rows, the heading just out of sight', 0, -1, true],
+    ['above the rows, the heading in view', 0, 0, false],
+  ])(
+    'folding a long group back from the button %s keeps the reader at the group',
+    async (_where, which, top, moves) => {
+      const scrolled = vi.fn();
+      // jsdom lays nothing out, and has no scrollIntoView: one is put there to see the call,
+      // and the group's section is given a place on the screen.
+      Object.defineProperty(Element.prototype, 'scrollIntoView', {
+        value: scrolled,
+        configurable: true,
+      });
+      const placed = vi
+        .spyOn(Element.prototype, 'getBoundingClientRect')
+        .mockImplementation(() => new DOMRect(0, top, 360, 900));
+      try {
+        await open('#/pulls?open=done', pullsApi());
+        expect(rowsOf(DONE)).toBe(16);
+        const pressed = region(DONE).getAllByRole('button')[which];
+        pressed?.focus();
+        fireEvent.click(pressed ?? document.body);
+        expect(rowsOf(DONE)).toBe(FOLD_FIRST);
+        // Focus is on the group's one button: not on the document, and not on a button that
+        // is gone. A group that now starts above the screen is brought to the top of it,
+        // heading and all; one whose heading is in view is left where it is.
+        const [left, ...others] = region(DONE).getAllByRole('button');
+        expect(others).toEqual([]);
+        expect(left).toHaveTextContent('Show 13 more');
+        expect(left).toHaveFocus();
+        expect(scrolled).toHaveBeenCalledTimes(moves ? 1 : 0);
+        if (moves) {
+          expect(scrolled.mock.contexts[0]).toBe(screen.getByRole('region', { name: DONE }));
+          expect(scrolled).toHaveBeenCalledWith({ block: 'start' });
+        }
+        // Opening it scrolls nothing: the rows grow downwards from where the reader is.
+        scrolled.mockClear();
+        fireEvent.click(left ?? document.body);
+        expect(scrolled).not.toHaveBeenCalled();
+      } finally {
+        placed.mockRestore();
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      }
+    },
+  );
 
   test('a group at the threshold or under it is whole, with nothing to press', async () => {
     await open('#/pulls', pullsApi());
@@ -197,7 +250,7 @@ describe('fold state lives in the address', () => {
     expect(rowsOf('Ready to merge')).toBe(20);
     expect(rowsOf(DONE)).toBe(16);
 
-    fireEvent.click(region(DONE).getByRole('button'));
+    fireEvent.click(region(DONE).getAllByRole('button')[0] ?? document.body);
     expect(window.location.hash).toBe('#/pulls?open=ready&shut=done');
     expect(rowsOf(DONE)).toBe(FOLD_FIRST);
   });
@@ -205,9 +258,37 @@ describe('fold state lives in the address', () => {
   test('the address can shut a group that would start whole', async () => {
     await open('#/pulls?shut=draft', pullsApi());
     expect(rowsOf('Drafts')).toBe(FOLD_FIRST);
-    fireEvent.click(region('Drafts').getByRole('button', { name: /Show 2 more/ }));
+    const more = region('Drafts').getByRole('button', { name: /Show 2 more/ });
+    more.focus();
+    fireEvent.click(more);
     expect(rowsOf('Drafts')).toBe(5);
     expect(window.location.hash).toBe('#/pulls?open=draft');
+    // A group of five has nothing to fold by itself, but the address names this one: the
+    // button that was pressed stays, with focus on it, and folds the group back.
+    expect(more).toBeInTheDocument();
+    expect(more).toHaveFocus();
+    expect(more).toHaveTextContent('Show the first 3 only in Drafts');
+    fireEvent.click(more);
+    expect(rowsOf('Drafts')).toBe(FOLD_FIRST);
+    expect(window.location.hash).toBe('#/pulls?shut=draft');
+  });
+
+  test('a press on a fold and a choice of a filter are each one step of history: back undoes them', async () => {
+    const errors = Array.from({ length: 8 }, (_, index) => ({
+      target: `acme/service-${String(index)}`,
+      message: 'HTTP 502 from GitHub',
+    }));
+    await open(
+      '#/pulls',
+      pullsApi(manyPulls, { ...healthy, github: { ...current, complete: false, errors } }),
+    );
+    const steps = window.history.length;
+    fireEvent.click(region('Ready to merge').getByRole('button'));
+    expect(window.history.length).toBe(steps + 1);
+    choose('Checks', 'failing');
+    expect(window.history.length).toBe(steps + 2);
+    fireEvent.click(screen.getByRole('button', { name: /what GitHub could not read/ }));
+    expect(window.history.length).toBe(steps + 3);
   });
 
   test('the 30 s refresh keeps the folds and the filters', async () => {
@@ -225,13 +306,13 @@ describe('fold state lives in the address', () => {
     };
     await pass(0);
     expect(rowsOf('Ready to merge')).toBe(20);
-    expect(tally()).toContain('Showing 32 of 45 pull requests');
+    expect(tally()).toContain('32 of 45 pull requests match');
 
     await pass(30_000);
     expect(pulls).toHaveBeenCalledTimes(2);
     // The new answer, one pull request shorter, under the same filter with the same group open.
     expect(rowsOf('Ready to merge')).toBe(19);
-    expect(tally()).toContain('Showing 31 of 44 pull requests');
+    expect(tally()).toContain('31 of 44 pull requests match');
     expect(screen.getByRole('combobox', { name: 'Repo' })).toHaveValue('acme/rocket');
     expect(window.location.hash).toBe('#/pulls?repo=acme%2Frocket&open=ready');
   });
@@ -264,7 +345,7 @@ describe('fold state lives in the address', () => {
     await pass(30_000);
     // Drafts went from five to eight under the reader: still whole, now with the way to fold it.
     expect(rowsOf('Drafts')).toBe(8);
-    expect(region('Drafts').getByRole('button')).toHaveTextContent('Show the first 3 only');
+    expect(region('Drafts').getAllByRole('button')[0]).toHaveTextContent('Show the first 3 only');
     // Ready to merge went from 20 to 18: still folded.
     expect(rowsOf('Ready to merge')).toBe(FOLD_FIRST);
     expect(window.location.hash).toBe('#/pulls');
@@ -279,7 +360,7 @@ describe('fold state lives in the address', () => {
   ])('%j: what is unknown or malformed is ignored, without an error', async (hash) => {
     await open(hash, pullsApi());
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(tally()).toBe('Showing 45 of 45 pull requests');
+    expect(tally()).toBe('45 pull requests');
     expect(screen.getByRole('list', { name: 'Groups' }).children).toHaveLength(4);
     for (const box of screen.getAllByRole('combobox')) {
       expect(box).toHaveValue('');
@@ -323,12 +404,14 @@ describe('the pull requests view filters', () => {
 
   test('a choice writes the address and narrows the list; the tally says how many of how many', async () => {
     await open('#/pulls', pullsApi());
-    expect(tally()).toBe('Showing 45 of 45 pull requests');
+    expect(tally()).toBe('45 pull requests');
     expect(screen.queryByRole('link', { name: 'Clear the filters' })).toBeNull();
 
     choose('Checks', 'failing');
     expect(window.location.hash).toBe('#/pulls?checks=failing');
-    expect(tally()).toBe('Showing 4 of 45 pull requests: the filters hide 41. Clear the filters');
+    expect(tally()).toBe(
+      '4 of 45 pull requests match the filters, which hide 41. Clear the filters',
+    );
     expect(
       screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent),
     ).toEqual(['Checks failing 4']);
@@ -339,14 +422,14 @@ describe('the pull requests view filters', () => {
     choose('Repo', 'globex/orbit');
     choose('State', 'closed');
     expect(window.location.hash).toBe('#/pulls?repo=globex%2Forbit&state=closed');
-    expect(tally()).toContain('Showing 4 of 45 pull requests: the filters hide 41.');
+    expect(tally()).toContain('4 of 45 pull requests match the filters, which hide 41.');
 
     choose('Author', 'ada-example');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'idea 501' } });
     expect(window.location.hash).toBe(
       '#/pulls?repo=globex%2Forbit&state=closed&author=ada-example&q=idea+501',
     );
-    expect(tally()).toContain('Showing 1 of 45 pull requests: the filters hide 44.');
+    expect(tally()).toContain('1 of 45 pull requests matches the filters, which hide 44.');
     expect(screen.getByRole('link', { name: 'Dropped idea 501' })).toBeInTheDocument();
     expect(screen.getByRole('searchbox')).toHaveValue('idea 501');
 
@@ -357,21 +440,21 @@ describe('the pull requests view filters', () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'));
       await Promise.resolve();
     });
-    expect(tally()).toBe('Showing 45 of 45 pull requests');
+    expect(tally()).toBe('45 pull requests');
     expect(screen.getByRole('searchbox')).toHaveValue('');
   });
 
   test('a filtered view opens from its address alone, and again after a reload', async () => {
     const hash = '#/pulls?state=draft&author=renovate%5Bbot%5D&q=orbit';
     const first = await open(hash, pullsApi());
-    expect(tally()).toContain('Showing 5 of 45 pull requests');
+    expect(tally()).toContain('5 of 45 pull requests match');
     expect(screen.getByRole('combobox', { name: 'State' })).toHaveValue('draft');
     expect(screen.getByRole('combobox', { name: 'Author' })).toHaveValue('renovate[bot]');
     expect(screen.getByRole('searchbox')).toHaveValue('orbit');
     first.unmount();
     await open(window.location.hash, pullsApi());
     expect(window.location.hash).toBe(hash);
-    expect(tally()).toContain('Showing 5 of 45 pull requests');
+    expect(tally()).toContain('5 of 45 pull requests match');
   });
 
   test('typing does not move focus, and leaves one step of history however many keys', async () => {
@@ -385,7 +468,7 @@ describe('the pull requests view filters', () => {
     expect(window.location.hash).toBe('#/pulls?q=gan');
     expect(window.history.length).toBe(steps);
     expect(screen.getByRole('searchbox')).toHaveFocus();
-    expect(tally()).toContain('Showing 4 of 45 pull requests');
+    expect(tally()).toContain('4 of 45 pull requests match');
   });
 
   test('another filter is another list: the groups the reader opened start by their size again', async () => {
@@ -396,9 +479,83 @@ describe('the pull requests view filters', () => {
     expect(rowsOf('Ready to merge')).toBe(FOLD_FIRST);
   });
 
+  test('a group that is whole under one filter starts by its size under another', async () => {
+    // Four pull requests ready to merge by one author, twenty by another.
+    const four = manyPulls.slice(0, 4).map((pull, index) => ({
+      ...pull,
+      ref: `acme/launchpad#${String(900 + index)}`,
+      author: 'grace-example',
+    }));
+    await open('#/pulls?author=grace-example', pullsApi([...four, ...manyPulls]));
+    // Four of them: whole, with nothing to press. (The four with failing checks are hers too.)
+    expect(rowsOf('Ready to merge')).toBe(4);
+    expect(region('Ready to merge').queryByRole('button')).toBeNull();
+
+    choose('Author', 'ada-example');
+    // Twenty now, and nobody pressed anything: folded to its first rows, not left whole.
+    expect(region('Ready to merge').getByRole('heading', { level: 2 })).toHaveTextContent(
+      'Ready to merge 20',
+    );
+    expect(rowsOf('Ready to merge')).toBe(FOLD_FIRST);
+  });
+
+  test('spaces alone are no search: they are not kept in the address, and nothing is filtered', async () => {
+    await open('#/pulls?q=gantry', pullsApi());
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '   ' } });
+    expect(window.location.hash).toBe('#/pulls');
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    expect(tally()).toBe('45 pull requests');
+    // And from an address: read as no search.
+    cleanup();
+    await open('#/pulls?q=+++', pullsApi());
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    expect(screen.queryByRole('link', { name: 'Clear the filters' })).toBeNull();
+  });
+
+  test.each(['Clear the filters', 'Show every pull request'])(
+    'following %j, which then leaves the page, puts focus on the first filter',
+    async (name) => {
+      await open('#/pulls?state=draft&checks=failing', pullsApi());
+      const link = screen.getByRole('link', { name });
+      link.focus();
+      await act(async () => {
+        window.location.hash = link.getAttribute('href') ?? '';
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+        await Promise.resolve();
+      });
+      expect(link).not.toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: 'Repo' })).toHaveFocus();
+    },
+  );
+
+  test('a filter taken off by its own control leaves focus on that control', async () => {
+    await open('#/pulls?checks=failing', pullsApi());
+    const checks = screen.getByRole('combobox', { name: 'Checks' });
+    checks.focus();
+    choose('Checks', '');
+    expect(window.location.hash).toBe('#/pulls');
+    expect(checks).toHaveFocus();
+  });
+
+  test('with no pull requests at all, a filter in the address is not blamed for it', async () => {
+    await open('#/pulls?state=merged&q=guidance', pullsApi([]));
+    const empty = document.querySelector('.empty');
+    expect(empty).toHaveTextContent(
+      'No pull requests: none is open, and none was merged or closed in the last 14 days. Clear the filters',
+    );
+    expect(document.body).not.toHaveTextContent('matches these filters');
+    expect(document.body).not.toHaveTextContent('hide');
+    expect(screen.getByRole('link', { name: 'Clear the filters' })).toHaveAttribute(
+      'href',
+      '#/pulls',
+    );
+  });
+
   test('a filter that matches nothing says so, and says what is hidden', async () => {
     await open('#/pulls?state=draft&checks=failing', pullsApi());
-    expect(tally()).toBe('Showing 0 of 45 pull requests: the filters hide 45. Clear the filters');
+    expect(tally()).toBe(
+      '0 of 45 pull requests match the filters, which hide 45. Clear the filters',
+    );
     const empty = document.querySelector('.empty');
     expect(empty).toHaveTextContent(
       'No pull request matches these filters: they hide all 45 pull requests. Show every pull request',
@@ -433,7 +590,7 @@ describe('the pull requests view filters', () => {
     expect(
       within(repo).getByRole('option', { name: 'initech/depot (no pull request has it)' }),
     ).toBeInTheDocument();
-    expect(tally()).toContain('Showing 0 of 45 pull requests');
+    expect(tally()).toContain('0 of 45 pull requests match');
   });
 
   test('with no pull requests at all there is nothing to filter, and the view says only that', async () => {
@@ -457,7 +614,7 @@ describe('the milestones view filters', () => {
 
   test('by repo and by open or closed, together, from the controls and from the address', async () => {
     await open('#/milestones', api());
-    expect(tally()).toBe('Showing 3 of 3 milestones');
+    expect(tally()).toBe('3 milestones');
     expect(
       screen
         .getAllByRole('combobox')
@@ -472,21 +629,36 @@ describe('the milestones view filters', () => {
 
     choose('Repo', 'acme/rocket');
     expect(window.location.hash).toBe('#/milestones?repo=acme%2Frocket');
-    expect(tally()).toBe('Showing 2 of 3 milestones: the filters hide 1. Clear the filters');
+    expect(tally()).toBe('2 of 3 milestones match the filters, which hide 1. Clear the filters');
     choose('State', 'closed');
     expect(window.location.hash).toBe('#/milestones?repo=acme%2Frocket&state=closed');
-    expect(tally()).toContain('Showing 1 of 3 milestones');
+    expect(tally()).toContain('1 of 3 milestones matches');
     expect(screen.getByRole('link', { name: 'Second flight' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'First flight' })).toBeNull();
   });
 
   test('a filtered view survives a reload, and junk in the address is ignored', async () => {
     const view = await open('#/milestones?state=open&repo=acme/launchpad', api());
-    expect(tally()).toContain('Showing 1 of 3 milestones');
+    expect(tally()).toContain('1 of 3 milestones matches');
     view.unmount();
     await open('#/milestones?state=merged&repo=launchpad&open=x', api());
-    expect(tally()).toBe('Showing 3 of 3 milestones');
+    expect(tally()).toBe('3 milestones');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('with no milestones at all, a filter in the address is not blamed for it', async () => {
+    await open(
+      '#/milestones?state=closed',
+      fakeWorkstreamsApi({
+        milestones: () => Promise.resolve({ freshness: healthy, milestones: [] }),
+      }),
+    );
+    expect(document.querySelector('.empty')).toHaveTextContent('No milestones. Clear the filters');
+    expect(document.body).not.toHaveTextContent('matches these filters');
+    expect(screen.getByRole('link', { name: 'Clear the filters' })).toHaveAttribute(
+      'href',
+      '#/milestones',
+    );
   });
 
   test('no match says so, says what is hidden, and offers the way back', async () => {
@@ -562,7 +734,44 @@ describe("the overview's attention list", () => {
       'Showing 30 of 1200 items, under the rule Ready to merge. Show everything',
     );
     expect(attention.getByRole('heading', { level: 2 })).toHaveTextContent('Attention 30');
+    // The one group the filter leaves is what was asked for: it is open, all 30 rows of it.
+    expect(attention.getByRole('button', { name: 'Ready to merge 30' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(attentionRows()).toBe(30);
     expect(attention.getByRole('link', { name: 'Show everything' })).toHaveAttribute('href', '#/');
+  });
+
+  test('a group of what needs the reader, open under a small scope, is not left open when everything is shown', async () => {
+    // Two pull requests ready to merge under the scope, 32 without it.
+    const ready = bigOverview.attention.filter((item) => item.rule === 'pr-ready');
+    const depot = ready.slice(0, 2).map((item, index) => ({
+      ...item,
+      ref: `initech/depot#${String(700 + index)}`,
+    }));
+    const overview = { ...bigOverview, attention: [...depot, ...ready] };
+    await open(
+      '#/?repo=initech/depot',
+      fakeWorkstreamsApi({ overview: () => Promise.resolve(overview) }),
+    );
+    expect(screen.getByRole('button', { name: 'Ready to merge 2' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(attentionRows()).toBe(2);
+
+    await act(async () => {
+      window.location.hash = '#/';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await Promise.resolve();
+    });
+    // Another list: its group starts by its own size, folded.
+    expect(screen.getByRole('button', { name: 'Ready to merge 32' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(attentionRows()).toBe(0);
   });
 
   test('rule and repo combine: the scope is the filter by repo', async () => {
@@ -662,6 +871,21 @@ describe("the banner folds a source's errors", () => {
     fireEvent.click(banner.getByRole('button'));
     expect(errors().getAllByRole('listitem')).toHaveLength(ERRORS_FIRST);
     expect(window.location.hash).toBe('#/pulls?state=merged');
+  });
+
+  test("the sessions view's filters keep it open too", async () => {
+    const sessions = { ...examples.sessions, freshness: failingTo(84) };
+    await open(
+      '#/sessions?show=github-errors',
+      fakeWorkstreamsApi({ sessions: () => Promise.resolve(sessions) }),
+    );
+    choose('State', 'live');
+    expect(window.location.hash).toBe('#/sessions?state=live&show=github-errors');
+    expect(
+      within(screen.getByRole('list', { name: 'GitHub could not read' })).getAllByRole('listitem'),
+    ).toHaveLength(84);
+    choose('Account', 'a2');
+    expect(window.location.hash).toBe('#/sessions?state=live&account=a2&show=github-errors');
   });
 
   test('the fold is on every view, and opens from the address', async () => {

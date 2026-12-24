@@ -50,8 +50,10 @@ export interface ReadOnlyWatch<Api> {
    * combination of them when the page has at most `ALL_COMBINATIONS_UP_TO` selects, and with
    * more (five filters of five options are thousands of combinations) every option of each
    * select by itself and with every option of each select after it, the others as they were;
-   * then each of `TYPED` is typed into every `input`, the last of them leaving it empty. After
-   * each choice and each text the buttons then on the page are pressed as above. At the end the
+   * then each of `TYPED` is typed into every `input`, the last of them leaving it empty: once
+   * with the selects as the choosing left them, and again under every option of each select by
+   * itself, the other selects as they were. After each choice and each text the buttons then
+   * on the page are pressed as above. At the end the
    * address is put back to where it started. How many of each that was (filters: selects and
    * inputs; links: elements clicked).
    *
@@ -62,7 +64,10 @@ export interface ReadOnlyWatch<Api> {
    *   list, a later poll): a test renders that state and calls this there;
    * - combinations of the buttons: it clicks one at a time, so not every set of folds is open at
    *   once, and a button that leaves the page after its first click is clicked once only;
-   * - with more than `ALL_COMBINATIONS_UP_TO` selects, three or more filters set at once;
+   * - with more than `ALL_COMBINATIONS_UP_TO` selects, three or more selects set at once;
+   * - a text with two or more selects set at once (with at most `ALL_COMBINATIONS_UP_TO`
+   *   selects: with any combination but the last one chosen and those one select away from
+   *   it), a text that is none of `TYPED`, and two search boxes filled at once;
    * - any event but a click on a button or a link and a change of a `select` or an `input`: a
    *   handler for a key, a pointer, a focus or a hover is not run;
    * - any other control (a `textarea`, a form, an editable element, an `input` that is no text
@@ -209,9 +214,9 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         }
       };
       let inputs = 0;
-      const type = async () => {
-        const boxes = () => [...document.querySelectorAll('input')];
-        inputs = boxes().length;
+      const boxes = () => [...document.querySelectorAll('input')];
+      /** Each of `TYPED` into every box, with the selects as they are. */
+      const typeEach = async () => {
         for (let index = 0; index < inputs; index += 1) {
           for (const value of TYPED) {
             const box = boxes().at(index);
@@ -221,6 +226,22 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
               await pressButtons();
             }
           }
+        }
+      };
+      /** The texts with the selects as they are, then under every option of each select. */
+      const type = async () => {
+        inputs = boxes().length;
+        if (inputs === 0) {
+          return;
+        }
+        await typeEach();
+        const found = [...document.querySelectorAll('select')].map((select) => select.value);
+        for (const [index, first] of found.entries()) {
+          for (const value of optionsAt(index)) {
+            await set(index, value);
+            await typeEach();
+          }
+          await set(index, first);
         }
       };
 

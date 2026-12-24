@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { Scope, SessionFilter } from '../domain/rules.ts';
-import { EVERYTHING, isSessionFilter, refFromPath, refPath, scopeOf } from '../domain/rules.ts';
+import { isSessionFilter, refFromPath, refPath, scopeOf } from '../domain/rules.ts';
 
 export type Route =
   | { view: 'overview'; scope: Scope }
@@ -43,20 +43,8 @@ export const MILESTONES_HREF = '#/milestones';
 export const PULLS_HREF = '#/pulls';
 
 /**
- * The overview with its attention scoped to owners or repos (`#/?owner=acme&repo=acme%2Frocket`);
- * no scope leaves the URL bare.
- */
-export function overviewHref(scope: Scope = EVERYTHING): string {
-  const params = new URLSearchParams([
-    ...scope.owners.map((owner) => ['owner', owner]),
-    ...scope.repos.map((repo) => ['repo', repo]),
-  ]);
-  const query = params.toString();
-  return query === '' ? OVERVIEW_HREF : `${OVERVIEW_HREF}?${query}`;
-}
-
-/**
- * The overview at `hash` under another scope. The rule filter and what is shown beside the list
+ * The overview at `hash` under another scope (`#/?owner=acme&repo=acme%2Frocket`; no scope and
+ * nothing else leaves the URL bare). The rule filter and what is shown beside the list
  * stay; the groups the reader opened or shut do not (`filterHref` says why).
  */
 export function scopeHref(hash: string, scope: Scope): string {
@@ -170,6 +158,16 @@ export function filterHref(hash: string, name: string, value: string | null): st
       params.delete(fold);
     }
   });
+}
+
+/**
+ * `href`, an address written from a view's own filters, with what `hash` shows beside the list
+ * (`show`) carried over: a filter change keeps the banner's errors as they were.
+ */
+export function keepShown(hash: string, href: string): string {
+  return queryOf(hash)
+    .getAll('show')
+    .reduce((kept, id) => shownHref(kept, id, true), href);
 }
 
 /** The view of `hash` as it first opens: no filter, and every fold as it starts. */

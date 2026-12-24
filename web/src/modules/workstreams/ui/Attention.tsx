@@ -114,15 +114,18 @@ function Group({
   rule,
   items,
   inWorkstream,
+  asked,
 }: {
   rule: AttentionRule;
   items: readonly AttentionItem[];
   inWorkstream: boolean;
+  /** The list is filtered to this rule: its rows are what the reader asked for, so it starts open. */
+  asked: boolean;
 }) {
   // Decided once, by the group's size when it first appears (under each scope and rule: see its
   // key). After that only a press changes it, whatever the next poll counts: a group being read
   // never folds itself, and none springs open. The press is in the address (Fold.tsx).
-  const fold = useFold(rule, items.length <= OPEN_UP_TO);
+  const fold = useFold(rule, asked || items.length <= OPEN_UP_TO);
   return (
     <li className="group">
       <h4>
@@ -329,6 +332,7 @@ export function Attention({
                 rule={group.rule}
                 items={group.items}
                 inWorkstream={inWorkstream}
+                asked={rule === group.rule}
               />
             ))}
           </ul>
@@ -350,6 +354,7 @@ export function Attention({
                 rule={group.rule}
                 items={group.items}
                 inWorkstream={inWorkstream}
+                asked={rule === group.rule}
               />
             ))}
           </ul>

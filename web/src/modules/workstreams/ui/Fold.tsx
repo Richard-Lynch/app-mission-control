@@ -1,9 +1,10 @@
 // The one fold (W10): a button that shows or hides part of what is on the page, and nothing else.
 // Its state is in the address (route.ts), so a reload, a link and the 30 s refresh all keep it.
-// Three things are built on it: a group of rows behind its count (the attention list's groups of
-// what is only worth a look), a group that shows its first rows and folds the rest (the pull
-// requests' groups, the groups of what needs the reader), and a source's errors in the banner.
+// Three things are built on it: a group of rows behind its count (every group of the attention
+// list), a group that shows its first rows and folds the rest (the pull requests' groups), and a
+// source's errors in the banner.
 import type { ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { FOLD_FIRST, startsFolded } from '../domain/filters.ts';
 import type { FoldState } from './folds.ts';
@@ -63,7 +64,13 @@ export function RestWords({
  * A group's rows, folded to the first `FOLD_FIRST` when the group is long (`startsFolded`), with
  * one button under them that says how many more there are and shows them. `children` renders the
  * rows it is given, in an element with the id it is given. A group with nothing to put away has
- * no button.
+ * no button; one the address names keeps its button, so a press never takes away the very
+ * control that was pressed.
+ *
+ * Shown in full, a long group has the button above its rows too: the one under them can be a
+ * hundred screens down. Folding the group back from either keeps focus on its button and, when
+ * the group then starts above the screen, brings its heading to the top of it, so the reader is
+ * not left looking at another group.
  */
 export function FoldedRows<T>({
   id,
@@ -85,19 +92,48 @@ export function FoldedRows<T>({
   const fold = useFold(id, !folds);
   const some = items.length > FOLD_FIRST;
   const shown = fold.open || !some ? items : items.slice(0, FOLD_FIRST);
+  const group = useRef<HTMLDivElement>(null);
+  const under = useRef<HTMLSpanElement>(null);
+  /** Set by a press that folds the group back: what the effect below then tidies up after. */
+  const folding = useRef(false);
+  useEffect(() => {
+    if (!fold.open && folding.current) {
+      // Only when the group now starts above the screen: its heading goes to the top of it.
+      // Pressed from the button above the rows, with the heading in view, nothing moves.
+      const whole = group.current?.closest('section') ?? group.current;
+      if (whole && whole.getBoundingClientRect().top < 0) {
+        whole.scrollIntoView({ block: 'start' });
+      }
+      under.current?.querySelector('button')?.focus({ preventScroll: true });
+    }
+    folding.current = false;
+  }, [fold.open]);
+  const button = some && (folds || !fold.open || fold.named);
+  const pressed: FoldState = {
+    ...fold,
+    toggle: () => {
+      folding.current = fold.open;
+      fold.toggle();
+    },
+  };
+  const words = (
+    <RestWords open={fold.open} hidden={items.length - FOLD_FIRST} first={FOLD_FIRST} of={title} />
+  );
   return (
-    <>
-      {children(shown, fold.panel)}
-      {some && (folds || !fold.open) && (
-        <FoldButton fold={fold} rest always>
-          <RestWords
-            open={fold.open}
-            hidden={items.length - FOLD_FIRST}
-            first={FOLD_FIRST}
-            of={title}
-          />
+    <div ref={group} className="folded">
+      {button && fold.open && (
+        <FoldButton fold={pressed} rest always>
+          {words}
         </FoldButton>
       )}
-    </>
+      {children(shown, fold.panel)}
+      {button && (
+        <span ref={under} className="folded-under">
+          <FoldButton fold={pressed} rest always>
+            {words}
+          </FoldButton>
+        </span>
+      )}
+    </div>
   );
 }

@@ -10,7 +10,7 @@ import {
   filterHref,
   foldHref,
   foldIn,
-  overviewHref,
+  keepShown,
   parseRoute,
   queryOf,
   scopeHref,
@@ -70,11 +70,19 @@ test('the session filters are in the URL, and the defaults leave it bare', () =>
 });
 
 test('the attention scope is in the URL, and no scope leaves it bare', () => {
-  expect(overviewHref()).toBe('#/');
-  expect(overviewHref(EVERYTHING)).toBe('#/');
+  expect(scopeHref('', EVERYTHING)).toBe('#/');
+  expect(scopeHref('#/', EVERYTHING)).toBe('#/');
   const scope = { owners: ['acme'], repos: ['acme/rocket', 'globex/orbit'] };
-  expect(overviewHref(scope)).toBe('#/?owner=acme&repo=acme%2Frocket&repo=globex%2Forbit');
-  expect(parseRoute(overviewHref(scope))).toEqual({ view: 'overview', scope });
+  expect(scopeHref('#/', scope)).toBe('#/?owner=acme&repo=acme%2Frocket&repo=globex%2Forbit');
+  expect(parseRoute(scopeHref('#/', scope))).toEqual({ view: 'overview', scope });
+});
+
+test("a view's own address keeps what the current one shows beside the list", () => {
+  expect(keepShown('#/sessions?show=github-errors&open=x', sessionsHref('live'))).toBe(
+    '#/sessions?state=live&show=github-errors',
+  );
+  expect(keepShown('#/sessions?state=busy', sessionsHref())).toBe('#/sessions');
+  expect(keepShown('', sessionsHref('all', 'a1'))).toBe('#/sessions?account=a1');
 });
 
 // Filters and folds in the address (W12).

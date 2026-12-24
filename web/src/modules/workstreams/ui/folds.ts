@@ -5,6 +5,8 @@ import { foldHref, foldIn, go, shownHref, shownIn, useHash } from './route.ts';
 
 export interface FoldState {
   open: boolean;
+  /** Whether the address itself says open or shut: the reader pressed it, or a link did. */
+  named: boolean;
   toggle: () => void;
   /** The id for what the fold shows or hides, for `aria-controls`. */
   panel: string;
@@ -20,9 +22,11 @@ export function useFold(id: string, startsOpen: boolean): FoldState {
   const hash = useHash();
   const [started] = useState(startsOpen);
   const panel = useId();
-  const open = foldIn(hash, id) ?? started;
+  const said = foldIn(hash, id);
+  const open = said ?? started;
   return {
     open,
+    named: said !== null,
     panel,
     toggle: () => {
       // The address as it is at the press, not at the last render: two presses in one turn
@@ -39,6 +43,7 @@ export function useShown(id: string): FoldState {
   const open = shownIn(hash, id);
   return {
     open,
+    named: open,
     panel,
     toggle: () => {
       go(shownHref(window.location.hash, id, !open));

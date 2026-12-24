@@ -184,9 +184,13 @@ export function chosenFrom<T>(filters: readonly Filter<T>[], params: URLSearchPa
   );
 }
 
-/** The free text the address holds: as typed, up to `TEXT_MAX` characters. */
+/**
+ * The free text the address holds: as typed, up to `TEXT_MAX` characters. Spaces alone are no
+ * text: no row is narrowed by them, so the search box does not show them as a search.
+ */
 export function textFrom(params: URLSearchParams): string {
-  return (params.get(TEXT_PARAM) ?? '').slice(0, TEXT_MAX);
+  const text = (params.get(TEXT_PARAM) ?? '').slice(0, TEXT_MAX);
+  return text.trim() === '' ? '' : text;
 }
 
 /** The words of a free text: what is between its spaces, in lower case. */

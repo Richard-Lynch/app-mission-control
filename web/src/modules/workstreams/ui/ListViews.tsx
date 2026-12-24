@@ -29,7 +29,7 @@ import { FoldedRows } from './Fold.tsx';
 import { Empty, Frame } from './Frame.tsx';
 import { sessionName } from './looks.ts';
 import { Section } from './parts.tsx';
-import { bareHref, go, queryOf, sessionsHref, useHash } from './route.ts';
+import { bareHref, go, keepShown, queryOf, sessionsHref, useHash } from './route.ts';
 import { MilestoneRow, PullRow, SessionRow } from './rows.tsx';
 import { usePolled } from './usePolled.ts';
 
@@ -117,7 +117,8 @@ export function SessionsView({
                   options={STATE_OPTIONS}
                   missing="no session has it"
                   onChoose={(value) => {
-                    go(sessionsHref(value ?? 'all', account));
+                    // What the banner shows beside the list stays as it was (W12).
+                    go(keepShown(window.location.hash, sessionsHref(value ?? 'all', account)));
                   }}
                 />
                 <Choose
@@ -127,7 +128,7 @@ export function SessionsView({
                   options={accounts.map((name) => ({ value: name, word: name }))}
                   missing="no session has it"
                   onChoose={(value) => {
-                    go(sessionsHref(state, value));
+                    go(keepShown(window.location.hash, sessionsHref(state, value)));
                   }}
                 />
               </div>
@@ -192,8 +193,14 @@ export function MilestonesView({ api }: { api: WorkstreamsApi }) {
       <Frame polled={polled} what="milestones">
         {({ freshness, milestones }, time) => {
           const shown = filterRows(MILESTONE_FILTERS, milestones, chosen);
-          if (milestones.length === 0 && !isFiltered(chosen)) {
-            return <Empty nothing="No milestones." freshness={freshness} sources={['github']} />;
+          if (milestones.length === 0) {
+            // With nothing at all, a filter from the address hides nothing: the view says only
+            // that there is nothing, and offers the way to the address without the filter.
+            return (
+              <Empty nothing="No milestones." freshness={freshness} sources={['github']}>
+                {isFiltered(chosen) && <a href={bareHref(hash)}>Clear the filters</a>}
+              </Empty>
+            );
           }
           return (
             <>
@@ -257,17 +264,32 @@ export function PullsView({ api }: { api: WorkstreamsApi }) {
         {({ freshness, pulls }, time) => {
           const shown = filterRows(PULL_FILTERS, pulls, chosen, text, pullText);
           const groups = groupPulls(shown);
-          if (pulls.length === 0 && !filtered) {
+          if (pulls.length === 0) {
+            // With nothing at all, a filter from the address hides nothing: the view says only
+            // that there is nothing, and offers the way to the address without the filter.
             return (
               <Empty
                 nothing="No pull requests: none is open, and none was merged or closed in the last 14 days."
                 freshness={freshness}
                 sources={['github']}
-              />
+              >
+                {filtered && <a href={bareHref(hash)}>Clear the filters</a>}
+              </Empty>
             );
           }
           return (
             <>
+              {/* Above the filters: with a banner that lists a partial collection's errors, the
+                  filters alone would push it off a phone's first screen. */}
+              {shown.length > 0 && (
+                <ul className="summary" aria-label="Groups">
+                  {groups.map(({ group, pulls: ofGroup }) => (
+                    <li key={group}>
+                      {PULL_GROUP_TITLES[group]} <span className="count">{ofGroup.length}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <Filters
                 filters={PULL_FILTERS}
                 rows={pulls}
@@ -282,7 +304,7 @@ export function PullsView({ api }: { api: WorkstreamsApi }) {
                 noun="pull request"
                 filtered={filtered}
               />
-              {shown.length === 0 ? (
+              {shown.length === 0 && (
                 <Empty
                   nothing={noMatch(pulls.length, 'pull request')}
                   freshness={freshness}
@@ -290,14 +312,6 @@ export function PullsView({ api }: { api: WorkstreamsApi }) {
                 >
                   <a href={bareHref(hash)}>Show every pull request</a>
                 </Empty>
-              ) : (
-                <ul className="summary" aria-label="Groups">
-                  {groups.map(({ group, pulls: ofGroup }) => (
-                    <li key={group}>
-                      {PULL_GROUP_TITLES[group]} <span className="count">{ofGroup.length}</span>
-                    </li>
-                  ))}
-                </ul>
               )}
               {groups.map(({ group, pulls: ofGroup }) => (
                 <Section
