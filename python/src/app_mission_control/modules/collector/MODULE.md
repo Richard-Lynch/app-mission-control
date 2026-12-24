@@ -49,6 +49,11 @@ Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on 
   cannot be combined with; through `make collect` either is make's own error, exit 2. It is how a wider config is tried first (the README has the steps), and it spends what
   a real cycle spends.
 - `<app> collector config [--config FILE]`: check the config file and print it as read.
+- `<app> collector egress --allow HOST:PORT [--port 3128]`: the collector service's way out
+  (below): a proxy that answers `CONNECT` for a target on the list and refuses everything else.
+
+It also runs as the `collector` service of the local run (design D20): the same `run --watch
+--source github`, with GitHub's API called directly. "The collector service" below says how.
 
 ## What each source stream fills in
 
@@ -71,7 +76,8 @@ Its files: `adapters/github.py` (the source: one cycle, as D14 orders it), `adap
 (the GraphQL documents, every one a `query`), `adapters/github_wire.py` (what `gh` answers, and how
 each node becomes the contract's shape), `adapters/github_gh.py` (what a failed `gh` command means,
 in fixed words), `domain/github_config.py` (the config's `[github]`
-section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/modules/collector/`,
+section: `owners`, `repos`, `interval_s`, `rate_limit_floor`, and `tokens`, which only `make
+collector-tokens` reads) and, under `tests/modules/collector/`,
 `test_github.py`, `github_fake.py` (a `gh` double that answers by what is asked) and
 `github_responses.json` (answers in the live API's shape, with invented names).
 
@@ -178,6 +184,70 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
     failed, every cycle until that counter resets
     (`test_a_counter_the_look_did_not_see_below_the_floor_skips_the_cycle`).
 
+### The collector service (design D20)
+
+Its files: `adapters/github_api.py` (GitHub's API called directly), `adapters/github_tokens.py`
+(the token directory), `adapters/egress.py` (the proxy), `settings.py` (what turns it on) and,
+under `tests/modules/collector/`, `test_github_api.py`, `test_github_tokens.py` and
+`test_egress.py`. Outside the package: `local/compose.yaml` (the services), `local/collector.py`
+(`make collector-tokens`, and `make local-up`'s part) and `local/github_fake.py` (the end-to-end
+test's invented GitHub).
+
+- **One switch.** `APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR` names a directory: then
+  `module.py` (`build_runner`) gives the sources a `GithubApiRunner` in place of the host's
+  `SubprocessRunner`. Unset, as on the host, nothing here runs: `make collect` and `make
+  collect-watch` start the host's `gh` on its own sign-in, exactly as before.
+- **The source does not change.** `GithubSource` still asks for everything as a `gh api`
+  command. `GithubApiRunner` answers the three it sends (`graphql -f query=... -f/-F
+  name=value`, `--method GET rate_limit`, `--method GET repos/<owner>/<name>`) over HTTPS and
+  hands back what `gh` would: exit code 0 and the body for a 2xx, else exit code 1, no body,
+  and a text `github_gh.failure` reads. Any other `gh api` command is a `CommandError` and
+  nothing is sent; a command that is not `gh api` goes to the host runner it wraps.
+  `test_the_recorded_answers_build_the_contract_example_through_the_api_too` runs the source's
+  whole recorded cycle through it.
+- **A token per owner.** A fine-grained token reaches one owner, so each request is sent with
+  the token of the owner it asks about: a query's `owner` variable, the owner in a REST path.
+  The directory holds one file per owner, named after it in lower case. The look before a cycle
+  (`rate_limit`) is sent once with every token in the directory and answered with the fewest
+  GraphQL points any has left, so the floor (D14) is held against the tightest budget; a token
+  that fails there does not fail the look while another answers.
+- **Read again each cycle and after a 401.** A token is read from its file at the cycle's look
+  and kept for that cycle. An HTTP 401 makes the runner read the file again, and send the
+  request once more only if the file now holds another token. So a file replaced by a rename
+  (`make collector-tokens`, or a minter of short-lived tokens later) needs no restart.
+- **Failures, in fixed words** (`OWN_WORDS` in `github_gh.py`; `failure` tells them as they
+  are, and only a text that is exactly one of them):
+  - `no token for this owner: the token directory has no file named after it`;
+  - `the token file for this owner cannot be read, or holds no token` (unreadable, longer than
+    8 KiB, or not one run of printable ASCII);
+  - `GitHub refused the token for this owner (HTTP 401): it has expired or been revoked, or is
+    not a token`, also logged as `github_token_refused` with the owner;
+  - `the token directory holds no token, or cannot be read` (the look, with no file at all).
+  Each is that owner's entry in `errors` (`<owner>: repos: <words>`), and the snapshot is
+  partial with the other owners in it; when no token is accepted the look fails and the source
+  with it (`gh api rate_limit failed: <words>`), so nothing is sent.
+- **A token is never told.** It is read into memory and sent in `Authorization`. An answer's
+  body is handed back only for a 2xx; a failure carries the HTTP status and fixed words, an
+  HTTP client's own error text is replaced by `error connecting to GitHub`, and a token file's
+  error never carries the file's path or content
+  (`test_no_token_is_in_anything_handed_back_logged_or_raised`). When a token expires is
+  logged at each look (`github_token_expires`: the owner, and GitHub's
+  `github-authentication-token-expiration` header if it is a date and nothing else).
+- **What the client will not do.** Follow a redirect; read a proxy from the environment; send
+  a `POST` anywhere but `/graphql`; read more than 32 MiB of one answer (a `CommandError`).
+- **The app by another address.** `APP_MISSION_CONTROL_COLLECTOR_APP_VIA` is where to connect
+  (`http://app:8000` on the Compose network) when that is not the address the app answers to:
+  the sender still names `app_url`'s host as `Host`, the one origin the request guard allows
+  (D7). A config file whose own `app_url` is some other app is refused by this app (403), in
+  the report.
+- **The way out** (`adapters/egress.py`, the `egress` service): `GITHUB_PROXY` names it, and
+  the client reaches GitHub through it and the app without it. It reads one request head (at
+  most 8 KiB, within 10 s), answers `CONNECT <host>:<port>` only for a target on its
+  allowlist, by name and port exactly, then carries bytes both ways until either side ends.
+  Anything else is `403` and closed (`400` for a head that never ends, `502` when the target
+  does not answer). A refusal logs the target only when it is a host name and a port
+  (`egress_refused`). It holds no credential.
+
 ### sessions (stream S3)
 
 Its files: `adapters/sessions.py` (the source), `adapters/sessions_ccs.py` (what the `ccs` tool
@@ -282,7 +352,8 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
 - `ports/`: `inbound.py`, the use cases; `outbound.py`, `ConfigLoader`, `CommandRunner`,
   `SnapshotSource`, `SourceBuilder`, `SnapshotSender` and their errors.
 - `application/`: `service.py`. Framework-free.
-- `adapters/`: `cli.py`, `config.py`, `http.py`, `command.py`, and one file per source.
+- `adapters/`: `cli.py`, `config.py`, `http.py`, `command.py`, one file per source, and the
+  collector service's three (`github_api.py`, `github_tokens.py`, `egress.py`).
 - `module.py`: wires the service to its commands; `registry.py` lists it.
 
 ## Rules

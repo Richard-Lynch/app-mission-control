@@ -55,7 +55,7 @@ answers only to its own origin (`127.0.0.1:8642` and `localhost:8642`): a reques
 
 | It holds | It never holds |
 | --- | --- |
-| The latest snapshot of each source, and only the latest: a new one replaces the old one whole. No history. | Credentials. The container has no token and no access to GitHub or to the host: the collector on the host does the reading and pushes the result in. |
+| The latest snapshot of each source, and only the latest: a new one replaces the old one whole. No history. | Credentials. The app's container has no token and no access to GitHub or to the host: a collector does the reading and pushes the result in, on the host or, for GitHub, in a container of its own that alone holds read-only tokens ([below](#collect-github-without-the-host-the-collector-service)). |
 | Metadata only: repos, milestones, issues and pull requests (titles, states, labels, links, check and review state), and agent sessions (name, account, state, repo, branch, lineage, times). | Prompt text, replies or transcripts of any session, and host paths: a working directory is sent as its name only. |
 
 `make e2e` checks all of this against the built image with invented data (it runs with
@@ -69,17 +69,91 @@ the times in them fixed for the shot: the run fails when the two differ, and `ma
 refreshes the copy (look at what changed, then commit it; a dependency bump that moves a pixel
 needs the same, on its branch: `local/PURPOSE.md`).
 
+### Collect GitHub without the host: the collector service
+
+`make collect-watch` needs a terminal left open. The local run can do the GitHub half itself: a
+`collector` service beside the app that reads GitHub on the config's `[github] interval_s` and
+sends to the app, with a restart policy, so the dashboard refreshes with nothing running on the
+host. It needs one read-only token per owner; the app's own container still holds none.
+Sessions exist only on the host and still come from `make collect-watch ARGS="--source sessions"`.
+
+```bash
+make collector-tokens   # read each owner's token from 1Password into the token directory
+make local-up           # now also starts the collector; says "collector: on" or why it is off
+```
+
+| Step | What to do |
+| --- | --- |
+| 1. Make the tokens | On GitHub: Settings, Developer settings, Fine-grained tokens. One token **per owner** whose repos the config scans (your account, and each organisation: a fine-grained token reaches one owner only). Resource owner: that owner. Repository access: all repositories, or the ones you scan. Permissions: the table below, all **read-only**. Give it an expiry. |
+| 2. Store them | Put each in 1Password first, as the `password` of an item of its own. The token is then never typed or pasted anywhere else. |
+| 3. Name them | In `~/.config/app-mission-control/collector.toml`, a `[github.tokens]` table with one line per owner: the owner, and the reference `op read` takes (`op://<vault>/<item>/password`). [docs/collector.example.toml](docs/collector.example.toml) has an invented one. The file holds where a token is kept, never a token; `make collector-tokens` refuses a value that is not an `op://` reference, without repeating it. |
+| 4. `make collector-tokens` | Runs `op read` for each line and writes each token to a file named after its owner (lower case), `0600`, in `${XDG_STATE_HOME:-~/.local/state}/app-mission-control/github-tokens/` (`COLLECTOR_TOKENS_DIR` names another). It prints which owners were written, never a token and nothing `op` wrote; a token it cannot read is reported and its file left as it was. It needs the 1Password command line (`op`) signed in. |
+| 5. `make local-up` | Finds the token directory and the config, and starts the `collector` and `egress` services with the app. Without a token directory, a token in it or a config file, it starts the app alone and prints `collector: off` with the reason. |
+
+**Permissions of each token** (repository permissions, read-only; no account or organisation
+permission):
+
+| Permission | What the collector reads with it |
+| --- | --- |
+| Metadata | every request needs it: repos, their names and default branches |
+| Issues | issues, labels, assignees, milestones, sub-issues and blocked-by |
+| Pull requests | pull requests, their review state and the issues they close |
+| Contents | a pull request's head commit, which its checks hang from |
+| Commit statuses | the commit statuses in a pull request's check state |
+| Actions | the check runs of workflows in a pull request's check state |
+
+A complete cycle has been run with exactly these six. Which of the last three the check state
+needs has **not** been proved one by one: the end-to-end test's invented GitHub does not model
+permissions, and narrowing them needs a token per combination. It is tracked with the move to
+the organisation's App in
+[issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52). A token that lacks
+one shows up as entries in the snapshot's `errors` (the dashboard marks the source partial), in
+fixed words: `GitHub refused access`.
+
+**What the service is given.** The directory of your config file and the token directory, both
+mounted read-only, and nothing else of the host. So keep `collector.toml` in a directory of
+its own (the default is). A token is in its file, in the collector's memory and in the request
+header: not in the image, the Compose file, an environment variable, a log, an error or a
+snapshot. `make collect` on the host does not use the tokens at all: it runs on the host's `gh`
+sign-in as before.
+
+**Where it can connect.** The collector is on a Compose network with no route off the machine.
+Its only way out is the `egress` service, a small proxy that opens a tunnel to
+`api.github.com:443` and refuses everything else; it holds no credential and cannot read the
+TLS it carries. That limit is Docker's, inside this Compose project: it is not a firewall on
+the Mac, it trusts the machine's DNS for what `api.github.com` is, and a DNS lookup itself
+still leaves the collector's network (design D20 says what is and is not enforced).
+
+**Expiry and rotation.** A hand-made token expires silently on its date. The collector logs
+each token's expiry once a cycle (`github_token_expires`, from GitHub's own answer); see it
+with `docker compose --project-name app-mission-control-local logs collector`. When GitHub
+refuses a token (expired, revoked), that owner's repos drop out of the next snapshot, the
+dashboard shows GitHub as partial with `GitHub refused the token for this owner (HTTP 401): it
+has expired or been revoked, or is not a token` against the owner, and the log says
+`github_token_refused`; the other owners are still collected. To rotate:
+
+1. make a new token on GitHub with the same owner and permissions;
+2. replace the `password` of its 1Password item with it;
+3. `make collector-tokens`.
+
+The running collector reads the new file at its next cycle, and at once after a 401: no
+restart. Then delete the old token on GitHub. A token file that is missing or does not hold a
+token is said in the same place, in fixed words, and never repeated. To stop collecting in the
+container, delete the token directory and run `make local-up`: it removes the collector and
+says it is off.
+
 ## How it fits together
 
 A collector on the host builds one snapshot per source (GitHub through `gh`, agent sessions through
-`ccs`) and sends it to the app; the app holds no credentials, keeps the latest snapshot of each
+`ccs`) and sends it to the app (the GitHub one can run as a service of the local run instead,
+calling GitHub's API with a read-only token per owner); the app holds no credentials, keeps the latest snapshot of each
 source, and serves what it joins from them as REST, MCP tools and a web app.
 
 | Module (python)  | What it does                                                             |
 | ---------------- | ------------------------------------------------------------------------ |
 | `snapshots`      | the snapshot contract (schema 1), `PUT /api/snapshots/{source}`, `GET /api/snapshots`, the JSON-file store |
 | `workstreams`    | the read API's contract and its five routes and MCP tools (`/api/workstreams/...`) |
-| `collector`      | the host-side command line: config loader, sources, sender               |
+| `collector`      | the collector's command line, on the host or as the local run's service: config loader, sources, sender, the service's GitHub client and its egress proxy |
 
 The contract is code: the pydantic models of those two modules, with one invented example per
 snapshot source and per read endpoint in [contract/examples/](contract/PURPOSE.md) that the python
@@ -128,6 +202,7 @@ and every problem in it.
 | --- | --- | --- |
 | `app_url` | where snapshots are sent | `APP_MISSION_CONTROL_COLLECTOR_APP_URL` if you exported it, else the local run (`make collect` hands over `http://127.0.0.1:<LOCAL_PORT>`) |
 | `[github] owners`, `repos` | every repo of these owners, and these repos besides | none: the GitHub source then fails, saying so |
+| `[github.tokens]` | only for the [collector service](#collect-github-without-the-host-the-collector-service): per owner, where its read-only token is kept in the password manager (`op://<vault>/<item>/password`), for `make collector-tokens` | none: `make collector-tokens` then says so, and the host's `make collect` never reads it |
 | `[github] interval_s` | seconds between GitHub collections under `make collect-watch` | 900 |
 | `[github] rate_limit_floor` | rate-limit points left alone for everything else that uses `gh` | 1000 |
 | `[sessions] command` | the agent-sessions command line | `ccs` |

@@ -4,16 +4,24 @@
 # (project.mk), which hand over LOCAL_PORT. `make e2e` runs the same file under another name and
 # port, with compose.e2e.yaml laid over it (local/e2e.py).
 #
-# It holds no credential and needs none: the collector on the host sends it snapshots (D1).
+# The app holds no credential and needs none: a collector sends it snapshots (D1). Either the one
+# on the host (`make collect`), or the `collector` service below (D20), which `make local-up`
+# starts only when the host has a token directory for it (`make collector-tokens`): the tokens
+# are in that service alone, as files in a directory mounted read-only, never in this file, the
+# image or a variable.
 name: ${LOCAL_PROJECT:-app-mission-control-local}
 services:
   app:
-    build:
+    build: &image
       context: ..
       dockerfile: local/Dockerfile
       additional_contexts:
         # The image the `api` service below builds: local/Dockerfile starts FROM it.
         api: service:api
+    networks:
+      # default: where the loopback port is published from. collect: where the collector is.
+      - default
+      - collect
     environment:
       # The request guard (D7) answers to this origin and no other: the port is pinned, so a page
       # served from another loopback port cannot read the data or forge a snapshot.
@@ -53,6 +61,95 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+  # The GitHub collector (D20): the same image, running the collector's watch over the GitHub
+  # source alone. In the `collector` profile, which `make local-up` turns on when the host has a
+  # token directory (local/collector.py); without one the app runs alone and says so.
+  collector:
+    profiles:
+      - collector
+    build: *image
+    command:
+      - app-mission-control
+      - collector
+      - run
+      - --watch
+      - --source
+      - github
+    # The host user's ids, so the 0600 token files of that user can be read (on Linux a bind
+    # mount keeps its owner). It writes nothing: the root file system is read-only.
+    user: "${COLLECTOR_UID:-10001}:${COLLECTOR_GID:-10001}"
+    environment:
+      # The host's own config file (D10), in its directory, mounted below: nothing of it is
+      # copied into the image or this file.
+      APP_MISSION_CONTROL_COLLECTOR_CONFIG: /config/${COLLECTOR_CONFIG_NAME:-collector.toml}
+      # The app's one origin, which the request guard answers to (D7), for a config file that
+      # names no app_url; and where the app really is from here: the Compose network.
+      APP_MISSION_CONTROL_COLLECTOR_APP_URL: http://127.0.0.1:${LOCAL_PORT}
+      APP_MISSION_CONTROL_COLLECTOR_APP_VIA: http://app:8000
+      # A path, not a credential: the directory mounted below.
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR: /run/github-tokens
+      APP_MISSION_CONTROL_COLLECTOR_GITHUB_PROXY: http://egress:3128
+    volumes:
+      # Directories, not files: a file replaced by a rename is seen at once, with no restart.
+      # Read-only, and never created by Docker: `make local-up` starts this service only when
+      # both exist.
+      - type: bind
+        source: ${COLLECTOR_CONFIG_DIR:-/nonexistent/collector-config}
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COLLECTOR_TOKENS_DIR:-/nonexistent/collector-tokens}
+        target: /run/github-tokens
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      # No route off the machine: the app and the egress service are all it can reach.
+      - collect
+    depends_on:
+      app:
+        condition: service_healthy
+      egress:
+        condition: service_started
+    # The image's health check asks the app's port, which this service does not serve.
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+  # The collector's way out (D20): a proxy that opens a tunnel to GitHub's API and to nothing
+  # else. It holds no credential and reads none: the tunnel carries TLS from the collector to
+  # GitHub. On both networks; nothing of it is published.
+  egress:
+    profiles:
+      - collector
+    build: *image
+    command:
+      - app-mission-control
+      - collector
+      - egress
+      - --allow
+      - api.github.com:443
+    networks:
+      - default
+      - collect
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
   # Built, never started: the production image itself (python/Dockerfile, the template's), which
   # `app` builds on.
   api:
@@ -62,3 +159,8 @@ services:
       - build-only
 volumes:
   snapshots:
+networks:
+  # The collector's network: internal, so a container on it alone has no route to anything but
+  # the other containers on it.
+  collect:
+    internal: true

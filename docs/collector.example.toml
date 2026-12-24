@@ -42,6 +42,16 @@ repos = ["initech/tps-reports"]
 # snapshot. 1000 is the default.
 rate_limit_floor = 1000
 
+# Only for the collector service of the local run (README: "Collect without the host"): where
+# each owner's read-only token is kept in the password manager, as the reference `op read` takes.
+# One line per owner of a repo that is scanned, the owners of `repos` above included: a
+# fine-grained token reaches one owner. `make collector-tokens` reads each and writes it to the
+# token directory. A token itself never goes in this file, and `make collect` on the host ignores
+# this table: it runs on the host's `gh` sign-in. These two are invented.
+[github.tokens]
+acme = "op://Example-Vault/mission-control-read-acme/password"
+initech = "op://Example-Vault/mission-control-read-initech/password"
+
 # --- sessions: what the sessions source runs and what it does with what it finds.
 [sessions]
 # The agent-sessions command line. A name on PATH, or its full path when whatever schedules the

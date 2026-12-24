@@ -76,4 +76,8 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
 - **The local run** (`local/`, `make local-up`, `make local-down`) is this project's own Compose
   project: the production image plus the built web app, on loopback only, with no credential.
   `make e2e` tests it end to end and runs with `make smoke`, which CI requires. The collector
-  (`make collect`, `make collect-watch`) runs on the host and sends to it.
+  (`make collect`, `make collect-watch`) runs on the host and sends to it. Its GitHub half can
+  run as the local run's own `collector` service instead (design D20): `make collector-tokens`
+  writes one read-only token per owner from the password manager to a directory outside the
+  repo, and only that service mounts it. The app's container never holds a credential, and a
+  token never goes in the repo, the image, the Compose file, an environment variable or a log.

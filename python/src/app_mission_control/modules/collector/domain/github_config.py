@@ -16,6 +16,8 @@ from app_mission_control.modules.snapshots.ports.models import (
 )
 
 Owner = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+$")]
+SecretReference = Annotated[str, Field(pattern=r"^op://[^\s\x00-\x1f\x7f]{1,500}$")]
+"""Where a token is kept in the password manager: a reference `op read` takes, never a token."""
 
 WINDOW_DAYS = 14
 """Design section 4.1: closed issues, and merged or closed PRs, are sent for this long; a repo
@@ -27,6 +29,18 @@ class GithubConfig(Model):
 
     owners: tuple[Owner, ...] = Field(default=(), description="Every repo of these owners.")
     repos: tuple[RepoRef, ...] = Field(default=(), description="These repos, besides the owners'.")
+    tokens: dict[Owner, SecretReference] = Field(
+        default_factory=dict,
+        description=(
+            "For the collector service of the local run (design D20): per owner, where its "
+            "read-only token is kept in the password manager, as a reference `op read` takes "
+            "(`op://<vault>/<item>/password`). `make collector-tokens` reads each on the host "
+            "and writes it to the token directory, in a file named after the owner in lower "
+            "case; a fine-grained token reaches one owner, so there is one per owner of a repo "
+            "that is scanned. The collector itself never reads these references, and "
+            "`make collect` on the host does not use them: it runs on the host's `gh` sign-in."
+        ),
+    )
     interval_s: PositiveInt = Field(
         default=900,
         description=(

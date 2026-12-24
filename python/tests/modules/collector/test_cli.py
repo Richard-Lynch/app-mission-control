@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import typer
+from pydantic import HttpUrl
 from typer.testing import CliRunner, Result
 
 from app_mission_control.cli import (
@@ -27,6 +28,12 @@ from app_mission_control.modules.collector.adapters.cli import (
 )
 from app_mission_control.modules.collector.adapters.command import (
     SubprocessRunner,
+)
+from app_mission_control.modules.collector.adapters.egress import (
+    EgressProxy,
+)
+from app_mission_control.modules.collector.adapters.github_api import (
+    GithubApiRunner,
 )
 from app_mission_control.modules.collector.application.service import (
     CollectorService,
@@ -852,3 +859,79 @@ def test_the_app_mounts_the_collector_group() -> None:
     assert result.exit_code == 0
     for option in ("--config", "--source", "--watch"):
         assert option in result.output
+
+
+# --- the collector service's wiring and its way out (design D20)
+
+
+def test_with_a_token_directory_the_github_commands_go_to_the_api_and_the_rest_to_the_host(
+    tmp_path: Path, github: FakeSource, sessions: FakeSource
+) -> None:
+    built: list[CommandRunner] = []
+
+    def build(*, clock: Clock, runner: CommandRunner) -> SnapshotSource:
+        del clock
+        built.append(runner)
+        return github if len(built) == 1 else sessions
+
+    settings = CollectorSettings(
+        config=tmp_path / "collector.toml",
+        github_tokens_dir=tmp_path,
+        github_proxy=HttpUrl("http://egress:3128"),
+        app_via=HttpUrl("http://app:8000"),
+    )
+    build_module(settings, (build, build))
+    assert [type(runner) for runner in built] == [GithubApiRunner, GithubApiRunner]
+    host = asyncio.run(built[0].run([sys.executable, "-c", "print('the host ran it')"]))
+    assert host.stdout == "the host ran it\n"
+    look = ["gh", "api", "--hostname", "github.com", "--method", "GET", "rate_limit"]
+    no_token = asyncio.run(built[0].run(look))
+    assert no_token.stderr == "the token directory holds no token, or cannot be read"
+
+
+def test_the_settings_of_the_service_are_unset_on_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("APP_VIA", "GITHUB_TOKENS_DIR", "GITHUB_API_URL", "GITHUB_PROXY"):
+        monkeypatch.delenv(f"APP_MISSION_CONTROL_COLLECTOR_{name}", raising=False)
+    settings = CollectorSettings()
+    assert (settings.github_tokens_dir, settings.github_proxy, settings.app_via) == (
+        None,
+        None,
+        None,
+    )
+    assert str(settings.github_api_url) == "https://api.github.com/"
+    monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_GITHUB_TOKENS_DIR", "/run/github-tokens")
+    assert CollectorSettings().github_tokens_dir == Path("/run/github-tokens")
+
+
+def test_egress_refuses_an_allowlist_that_is_not_hosts_and_ports(
+    service: CollectorService,
+) -> None:
+    result = invoke(service, "egress", "--allow", "api.github.com")
+    assert result.exit_code == 2
+    assert "--allow takes a host name and a port" in result.output
+    assert invoke(service, "egress").exit_code == 2  # no allowlist at all
+
+
+def test_egress_serves_its_allowlist_until_stopped(
+    service: CollectorService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served: list[tuple[frozenset[str], str, int]] = []
+
+    async def serve(self: EgressProxy, host: str, port: int) -> None:
+        served.append((self._allow, host, port))
+
+    monkeypatch.setattr(EgressProxy, "serve", serve)
+    result = invoke(service, "egress", "--allow", "API.github.com:443", "--port", "3128")
+    assert result.exit_code == 0
+    assert served == [(frozenset({"api.github.com:443"}), "0.0.0.0", 3128)]  # ruff: ignore[hardcoded-bind-all-interfaces] the command's default, read back
+
+    async def stopped(self: EgressProxy, host: str, port: int) -> None:
+        del self, host, port
+        raise StoppedError(signal.SIGTERM)
+
+    monkeypatch.setattr(EgressProxy, "serve", stopped)
+    result = invoke(service, "egress", "--allow", "api.github.com:443")
+    assert result.exit_code == 128 + signal.SIGTERM
+    assert "stopped by SIGTERM" in result.output

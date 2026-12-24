@@ -1,0 +1,185 @@
+"""The egress proxy: a tunnel to a target on its allowlist, and a refusal for anything else."""
+
+import asyncio
+import socket
+from collections.abc import AsyncIterator
+
+import pytest
+from structlog.testing import capture_logs
+
+from app_mission_control.modules.collector.adapters import egress
+from app_mission_control.modules.collector.adapters.egress import (
+    EgressProxy,
+    allowed,
+)
+
+
+async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """The far side: says what it was sent, in capitals, until the near side is done."""
+    while data := await reader.read(1024):
+        writer.write(data.upper())
+        await writer.drain()
+    writer.close()
+
+
+def port_of(server: asyncio.Server) -> int:
+    port = server.sockets[0].getsockname()[1]
+    assert isinstance(port, int)
+    return port
+
+
+@pytest.fixture
+async def far() -> AsyncIterator[int]:
+    server = await asyncio.start_server(echo, "127.0.0.1", 0)
+    async with server:
+        yield port_of(server)
+
+
+@pytest.fixture
+async def proxy(far: int) -> AsyncIterator[int]:
+    """A proxy that allows the far side alone."""
+    targets = allowed([f"127.0.0.1:{far}"])
+    server = await asyncio.start_server(EgressProxy(targets).handle, "127.0.0.1", 0)
+    async with server:
+        yield port_of(server)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert isinstance(port, int)
+    return port
+
+
+async def ask(proxy: int, head: bytes) -> tuple[bytes, asyncio.StreamReader, asyncio.StreamWriter]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+    writer.write(head)
+    await writer.drain()
+    return await reader.readuntil(b"\r\n\r\n"), reader, writer
+
+
+@pytest.mark.anyio
+async def test_a_tunnel_to_an_allowed_target_carries_bytes_both_ways(proxy: int, far: int) -> None:
+    head = f"CONNECT 127.0.0.1:{far} HTTP/1.1\r\nHost: 127.0.0.1:{far}\r\n\r\n".encode()
+    answer, reader, writer = await ask(proxy, head)
+    assert answer == b"HTTP/1.1 200 Connection established\r\n\r\n"
+    writer.write(b"hello")
+    await writer.drain()
+    assert await reader.readexactly(5) == b"HELLO"
+    writer.write_eof()
+    assert await reader.read() == b""  # the far side ended, and so does the tunnel
+    writer.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"CONNECT example.com:443 HTTP/1.1\r\n\r\n",
+        b"CONNECT 127.0.0.1:1 HTTP/1.1\r\n\r\n",
+        b"GET http://127.0.0.1:{far}/ HTTP/1.1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1:{far}\r\n\r\n",
+        b"CONNECT 127.0.0.1:{far}/path HTTP/1.1\r\n\r\n",
+        b"CONNECT user@127.0.0.1:{far} HTTP/1.1\r\n\r\n",
+        b"CONNECT 127.0.0.1:{far} HTTP/1.1 extra\r\n\r\n",
+        b"connect 127.0.0.1:{far} HTTP/1.1\r\n\r\n",
+        b"CONNECT 127.0.0.1:{far} HTTP/1.1\r\nX-Pad: " + b"x" * 9000 + b"\r\n\r\n",
+        b"\r\n\r\n",
+    ],
+)
+async def test_anything_else_is_refused_and_closed(head: bytes, proxy: int, far: int) -> None:
+    with capture_logs() as logs:
+        answer, reader, writer = await ask(proxy, head.replace(b"{far}", str(far).encode()))
+        assert answer.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert await reader.read() == b""
+        writer.close()
+    (refusal,) = logs
+    assert refusal["event"] == "egress_refused"
+    assert "X-Pad" not in str(refusal)
+
+
+@pytest.mark.anyio
+async def test_a_target_is_matched_by_name_whatever_its_case(far: int) -> None:
+    targets = allowed([f"LocalHost:{far}"])
+    assert targets == {f"localhost:{far}"}
+    server = await asyncio.start_server(EgressProxy(targets).handle, "127.0.0.1", 0)
+    async with server:
+        answer, _, writer = await ask(
+            port_of(server), f"CONNECT LOCALHOST:{far} HTTP/1.1\r\n\r\n".encode()
+        )
+        assert answer.startswith(b"HTTP/1.1 200 ")
+        writer.close()
+
+
+@pytest.mark.anyio
+async def test_a_request_head_that_never_ends_is_a_bad_request(
+    proxy: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(egress, "HEAD_TIMEOUT_S", 0.2)
+    answer, reader, writer = await ask(proxy, b"CONNECT example.com:443 HTTP/1.1\r\n")
+    assert answer.startswith(b"HTTP/1.1 400 Bad Request\r\n")
+    assert await reader.read() == b""
+    writer.close()
+
+
+@pytest.mark.anyio
+async def test_a_connection_closed_before_its_head_is_dropped(proxy: int) -> None:
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy)
+    writer.write(b"CONNECT exam")
+    writer.write_eof()
+    assert (await reader.read()).startswith(b"HTTP/1.1 400 ")
+    writer.close()
+
+
+@pytest.mark.anyio
+async def test_an_allowed_target_that_does_not_answer_is_a_bad_gateway() -> None:
+    closed = free_port()  # nothing listens there
+    server = await asyncio.start_server(
+        EgressProxy(allowed([f"127.0.0.1:{closed}"])).handle, "127.0.0.1", 0
+    )
+    async with server:
+        with capture_logs() as logs:
+            head = f"CONNECT 127.0.0.1:{closed} HTTP/1.1\r\n\r\n".encode()
+            answer, _, writer = await ask(port_of(server), head)
+            assert answer.startswith(b"HTTP/1.1 502 Bad Gateway\r\n")
+            writer.close()
+    assert [entry["event"] for entry in logs] == ["egress_unreachable"]
+
+
+@pytest.mark.anyio
+async def test_a_near_side_that_goes_away_ends_the_tunnel(proxy: int, far: int) -> None:
+    answer, _, writer = await ask(proxy, f"CONNECT 127.0.0.1:{far} HTTP/1.1\r\n\r\n".encode())
+    assert answer.startswith(b"HTTP/1.1 200 ")
+    writer.transport.abort()
+    await asyncio.sleep(0.1)  # nothing is left running, and nothing was raised into the loop
+
+
+@pytest.mark.parametrize("targets", [[], ["api.github.com"], ["api.github.com:https"], ["a b:1"]])
+def test_an_allowlist_is_host_names_with_ports_and_never_empty(targets: list[str]) -> None:
+    with pytest.raises(ValueError, match="--allow takes a host name and a port"):
+        allowed(targets)
+
+
+@pytest.mark.anyio
+async def test_it_serves_until_cancelled(far: int) -> None:
+    port = free_port()
+    serving = asyncio.create_task(
+        EgressProxy(allowed([f"127.0.0.1:{far}"])).serve("127.0.0.1", port)
+    )
+    for _ in range(100):
+        try:
+            answer, _, writer = await ask(
+                port, f"CONNECT 127.0.0.1:{far} HTTP/1.1\r\n\r\n".encode()
+            )
+        except OSError:
+            await asyncio.sleep(0.05)
+            continue
+        assert answer.startswith(b"HTTP/1.1 200 ")
+        writer.close()
+        break
+    else:
+        pytest.fail("the proxy never listened")
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving

@@ -1,7 +1,9 @@
 """The ``github`` source: repos, milestones, issues and PRs through the host's ``gh`` CLI.
 
 It only reads: every command is ``gh api`` with a GraphQL ``query`` (``github_queries.py``) or a
-REST ``GET``, on the host's existing sign-in. No token is read, passed or logged.
+REST ``GET``, on the host's existing sign-in. No token is read, passed or logged here. In the
+local run's collector service the same commands are answered from GitHub's API by another
+runner, with a token per owner (``github_api.py``, design D20): this file is the same in both.
 
 One cycle follows design D14:
 

@@ -157,3 +157,32 @@ def test_a_file_that_cannot_be_read_is_a_clear_error_naming_it(file: Path) -> No
     file.write_bytes(b"\xff\xfe")
     with pytest.raises(ConfigError, match="cannot be read"):
         TomlConfigLoader(file).load()
+
+
+# --- [github.tokens]: where each owner's token is kept, for `make collector-tokens` (D20)
+
+
+def test_tokens_are_references_to_the_password_manager_by_owner(file: Path) -> None:
+    file.write_text(
+        MINIMAL + '[github.tokens]\nacme = "op://Example-Vault/acme-read-only/password"\n'
+    )
+    assert TomlConfigLoader(file).load().github.tokens == {
+        "acme": "op://Example-Vault/acme-read-only/password"
+    }
+    file.write_text(MINIMAL)
+    assert TomlConfigLoader(file).load().github.tokens == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'acme = "github_pat_0123456789"',  # a token itself never goes in the file
+        'acme = "op://Example-Vault/with space/password"',
+        'acme = "https://example.com/token"',
+        '"a/b" = "op://Example-Vault/item/password"',
+    ],
+)
+def test_a_token_table_that_holds_anything_else_is_refused(line: str, file: Path) -> None:
+    file.write_text(MINIMAL + f"[github.tokens]\n{line}\n")
+    with pytest.raises(ConfigError, match=r"github\.tokens"):
+        TomlConfigLoader(file).load()

@@ -27,14 +27,21 @@ LOCAL_COMPOSE := LOCAL_PORT="$(LOCAL_PORT)" docker compose --file local/compose.
 # devcontainer), and the containers are this machine's, not this checkout's: one local run, one
 # volume, whichever checkout starts it. Only the web app's build runs in the devcontainer, where
 # node is.
-HOST_TARGETS += local-up local-down
-.PHONY: local-up local-down
-local-up: ## host: build and start the local run (the API and the built web app, loopback only) and print its URL: [LOCAL_PORT=8642]
+#
+# The collector service (design D20) is part of the local run when the host has a token
+# directory for it: local/collector.py decides, starts the Compose project either way, and says
+# which. `make collector-tokens` writes that directory from the password manager: it runs `op`
+# as you, on the host, and the tokens never pass through make or the devcontainer.
+HOST_TARGETS += local-up local-down collector-tokens
+.PHONY: local-up local-down collector-tokens
+local-up: ## host: build and start the local run (the API and the built web app, loopback only; and the GitHub collector service when `make collector-tokens` has been run) and print its URL: [LOCAL_PORT=8642]
 	@python3 tools/dev.py run make web-build
-	@$(LOCAL_COMPOSE) up --build --detach --wait
+	@LOCAL_PORT="$(LOCAL_PORT)" python3 local/collector.py up
 	@echo "mission control: $(LOCAL_URL) (send it data with \`make collect\`; stop it with \`make local-down\`)"
-local-down: ## host: stop the local run; its volume, and so the last snapshots, are kept
-	@$(LOCAL_COMPOSE) down
+local-down: ## host: stop the local run, its collector service included; its volume, and so the last snapshots, are kept
+	@$(LOCAL_COMPOSE) --profile collector down
+collector-tokens: ## host: read each owner's read-only GitHub token from the password manager (`op read`, the references in the host's collector config) into the token directory the collector service mounts; run it again to rotate
+	@python3 local/collector.py tokens
 
 # The collector runs on the host (design section 2): its sources are the host's signed-in `gh` and
 # `ccs`. `uv run` gives it this package at python/uv.lock's versions, in an environment of its own
