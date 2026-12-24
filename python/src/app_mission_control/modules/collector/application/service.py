@@ -11,8 +11,10 @@ from app_mission_control.modules.collector.domain.models import (
     CollectorConfig,
     DryRunReport,
     RunReport,
+    Skipped,
     SourceResult,
     SourceTrial,
+    Usage,
 )
 from app_mission_control.modules.collector.ports.inbound import (
     CollectorUseCases,
@@ -36,9 +38,6 @@ from app_mission_control.modules.snapshots.ports.models import (
     Snapshot,
     SourceName,
 )
-
-SKIPPED = "the source sends nothing this cycle (github: the rate limit is below rate_limit_floor)"
-"""A dry run's word for a cycle its source skipped (D14): only the GitHub source skips one."""
 
 
 def where_raised(error: BaseException) -> str:
@@ -107,7 +106,9 @@ class CollectorService(CollectorUseCases):
         log = structlog.get_logger(__name__).bind(source=source.name)
         started = self._clock.now()
 
-        def trial(outcome: Literal["skipped", "failed"], detail: str) -> SourceTrial:
+        def trial(
+            outcome: Literal["skipped", "failed"], detail: str, usage: Usage | None = None
+        ) -> SourceTrial:
             return SourceTrial(
                 source=source.name,
                 outcome=outcome,
@@ -115,16 +116,17 @@ class CollectorService(CollectorUseCases):
                 complete=None,
                 counts={},
                 errors=(),
-                usage=None,
+                usage=usage,
                 snapshot_bytes=None,
                 duration_s=(self._clock.now() - started).total_seconds(),
             )
 
         try:
             collection = await source.collect(config)
-            if collection is None:
-                log.info("collection_skipped", dry_run=True)
-                return trial("skipped", SKIPPED)
+            if isinstance(collection, Skipped):
+                # The words a run reports for the same cycle: a dry run says what would be.
+                log.info("collection_skipped", detail=collection.reason, dry_run=True)
+                return trial("skipped", collection.reason, collection.usage)
             snapshot = self._snapshot(source.name, collection)
         except SourceError as error:
             log.error("collection_failed", detail=str(error), dry_run=True)  # ruff: ignore[logging-error-instead-of-exception]  (no traceback: told)
@@ -155,9 +157,9 @@ class CollectorService(CollectorUseCases):
         log = structlog.get_logger(__name__).bind(source=source.name)
         try:
             collection = await source.collect(config)
-            if collection is None:
-                log.info("collection_skipped")
-                return SourceResult(source=source.name, outcome="skipped", detail=None)
+            if isinstance(collection, Skipped):
+                log.info("collection_skipped", detail=collection.reason)
+                return SourceResult(source=source.name, outcome="skipped", detail=collection.reason)
             await self._sender.send(str(config.app_url), self._snapshot(source.name, collection))
         except (SourceError, SendError) as error:
             log.error("collection_failed", detail=str(error))  # ruff: ignore[logging-error-instead-of-exception]  (no traceback: told)

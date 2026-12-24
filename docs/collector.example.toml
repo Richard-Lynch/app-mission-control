@@ -37,7 +37,8 @@ owners = ["acme"]
 # ...and these repos besides.
 repos = ["initech/tps-reports"]
 # GraphQL rate-limit points to leave for everything else that uses `gh` on this host (design D14):
-# a cycle that starts below it sends nothing, and one that reaches it stops and sends a partial
+# a cycle that starts below it is skipped and sends nothing, and so is one that the last cycle's
+# cost would take below it (under the watch) or that reaches it part-way: the app keeps its last
 # snapshot. 1000 is the default.
 rate_limit_floor = 1000
 
@@ -52,8 +53,10 @@ command = "ccs"
 interval_s = 60
 
 # Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.
-# The first rule that matches wins; a session no rule matches is attached by its branch or its
-# crew lineage, or listed as unattached. Matchers, at least one per rule: name and branch
+# The first rule that matches wins; a session no rule matches is attached by the pull request on
+# its branch, by its branch or its name naming an issue of its repo (README: the forms), or by its
+# crew lineage, in that order; else it is shown against its repo with the workstream unknown.
+# A rule on a crew's first session attaches every session it started. Matchers, at least one per rule: name and branch
 # (case-sensitive globs), repo (owner/name in any case, from the git remote of the session's
 # working directory) and account (exact). The rules stay on this host: only the epic they pick is sent.
 [[sessions.attach]]

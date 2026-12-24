@@ -44,8 +44,9 @@ class GithubConfig(Model):
         default=1000,
         description=(
             "GraphQL points to leave for everything else that uses the host's gh sign-in (D14): "
-            "a cycle that starts below it sends nothing, and one that reaches it stops there and "
-            "sends what it has as partial. Inside a cycle it is held against the lowest number "
-            "any answer gave; the look before one sees a single counter (D19)."
+            "a cycle that starts below it, that the last completed cycle's cost would take below "
+            "it, or that reaches it part-way is skipped: nothing is sent and the app keeps its "
+            "last snapshot. Inside a cycle it is held against the lowest number any answer gave; "
+            "the look before one sees a single counter (D19)."
         ),
     )

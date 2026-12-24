@@ -8,7 +8,7 @@ says 2026-01-02T03:04:05Z, so the 14-day window opens at 2025-12-19T03:04:05Z.
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,7 @@ from app_mission_control.modules.collector.adapters.config import (
     TomlConfigLoader,
 )
 from app_mission_control.modules.collector.adapters.github import (
+    KEPT,
     MAX_PAGES,
     build_source,
 )
@@ -32,6 +33,7 @@ from app_mission_control.modules.collector.adapters.github_gh import (
     failure,
 )
 from app_mission_control.modules.collector.adapters.github_wire import (
+    MAX_RESET,
     PullNode,
 )
 from app_mission_control.modules.collector.application.service import (
@@ -41,23 +43,26 @@ from app_mission_control.modules.collector.domain.models import (
     Collection,
     CollectorConfig,
     CommandResult,
+    Skipped,
 )
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     ConfigError,
+    SnapshotSource,
     SourceError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
     GithubData,
     GithubSnapshot,
 )
-from tests.conftest import FixedClock, Json, example
+from tests.conftest import NOW, FixedClock, Json, example
 from tests.modules.collector.conftest import COLLECTOR, EXAMPLE_CONFIG, LOCAL_RUN, MINIMAL_CONFIG
 from tests.modules.collector.fakes import (
     RecordingSender,
     StaticLoader,
 )
 from tests.modules.collector.github_fake import (
+    RESET,
     Answer,
     FakeGh,
     InTurn,
@@ -74,6 +79,7 @@ from tests.modules.collector.github_fake import (
     pull_list,
     pull_node,
     pulls,
+    rate_limit,
     recorded,
     repo_node,
     status_context,
@@ -95,7 +101,7 @@ def config(
 
 async def collect(
     answers: Mapping[str, Answer], settings: CollectorConfig | None = None, *, remaining: int = 4760
-) -> tuple[Collection | None, FakeGh]:
+) -> tuple[Collection | Skipped, FakeGh]:
     gh = FakeGh(answers, remaining=remaining)
     source = build_source(clock=FixedClock(), runner=gh)
     return await source.collect(settings if settings is not None else config()), gh
@@ -105,7 +111,7 @@ async def collected(
     answers: Mapping[str, Answer], settings: CollectorConfig | None = None
 ) -> tuple[GithubData, Collection, FakeGh]:
     collection, gh = await collect(answers, settings)
-    assert collection is not None
+    assert isinstance(collection, Collection)
     assert isinstance(collection.data, GithubData)
     return collection.data, collection, gh
 
@@ -502,12 +508,244 @@ async def test_a_cycle_below_the_floor_is_skipped_and_sends_nothing(
     with capture_logs() as logs:
         collection, gh = await collect(answers, settings, remaining=remaining)
     if not skipped:
-        assert collection is not None
+        assert isinstance(collection, Collection)
         return
-    assert collection is None
+    assert isinstance(collection, Skipped)
     assert gh.keys == ["GET rate_limit"]  # the look costs nothing; nothing else was asked
-    [entry] = logs
-    assert (entry["event"], entry["rate_limit_remaining"]) == ("github_cycle_skipped", remaining)
+    limit = settings.github.rate_limit_floor
+    reason = f"rate limit: {remaining} points are left, below the floor of {limit}; {KEPT}"
+    assert collection.reason == reason
+    assert logs == [
+        {
+            "event": "github_cycle_skipped",
+            "log_level": "warning",
+            "source": "github",
+            "reason": reason,
+            "rate_limit_remaining": remaining,
+            "rate_limit_floor": limit,
+            "last_cycle_cost": None,
+            "queries": 0,
+            "rate_limit_cost": 0,
+            "repos_detailed": 0,
+        }
+    ]
+
+
+def watched(*looks: int | Json, costs: Sequence[int] = (400,)) -> FakeGh:
+    """A ``gh`` whose looks before each cycle say ``looks`` in turn.
+
+    A look is the points left, or a whole answer of ``rate_limit``. A cycle costs 400, or
+    ``costs`` in turn: five of its queries cost 1 each, the sixth the rest.
+    """
+    answers: dict[str, Answer] = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/rocket")),
+        "OpenIssues acme/rocket": InTurn(
+            [issues(issue_node("acme/rocket#1"), cost=cost - 5) for cost in costs]
+        ),
+    }
+    gh = FakeGh(answers)
+    gh.answers["GET rate_limit"] = InTurn(
+        [rate_limit(look) if isinstance(look, int) else look for look in looks]
+    )
+    return gh
+
+
+async def outcomes(source: SnapshotSource, cycles: int) -> list[str]:
+    """What each of ``cycles`` cycles of the watch did: its cost, or ``skipped``."""
+    said: list[str] = []
+    for _ in range(cycles):
+        result = await source.collect(config())
+        if isinstance(result, Skipped):
+            said.append("skipped")
+        else:
+            assert result.usage is not None
+            said.append(f"cost {result.usage.rate_limit_cost}")
+    return said
+
+
+@pytest.mark.anyio
+async def test_under_the_watch_a_cycle_the_last_ones_cost_fits_is_collected() -> None:
+    """1,400 left less the 400 the last cycle cost is 1,000: at the floor, not below it."""
+    gh = watched(4760, 1400)
+    source = build_source(clock=FixedClock(), runner=gh)
+    first = await source.collect(config())
+    assert isinstance(first, Collection)
+    assert first.usage is not None
+    assert first.usage.rate_limit_cost == 400
+    assert isinstance(await source.collect(config()), Collection)
+
+
+@pytest.mark.anyio
+async def test_under_the_watch_a_cycle_the_last_ones_cost_does_not_fit_is_skipped() -> None:
+    """1,399 left is above the floor, and a cycle of the last one's 400 would end below it."""
+    gh = watched(4760, 1399, 1399, 4760)
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert isinstance(await source.collect(config()), Collection)
+    asked = len(gh.keys)
+    with capture_logs() as logs:
+        second = await source.collect(config())
+    assert isinstance(second, Skipped)
+    reason = (
+        "rate limit: 1399 points are left and the last completed cycle cost 400, which would "
+        "leave 999, below the floor of 1000; a cycle is run again once 1400 points are left, "
+        f"or once the limit has reset (by 2026-01-02T04:00:00Z), whichever comes first; {KEPT}"
+    )
+    assert second.reason == reason
+    assert gh.keys[asked:] == ["GET rate_limit"]  # the look, which is free, and nothing else
+    assert logs == [
+        {
+            "event": "github_cycle_skipped",
+            "log_level": "warning",
+            "source": "github",
+            "reason": reason,
+            "rate_limit_remaining": 1399,
+            "rate_limit_floor": 1000,
+            "last_cycle_cost": 400,
+            "queries": 0,
+            "rate_limit_cost": 0,
+            "repos_detailed": 0,
+        }
+    ]
+    # A skipped cycle is not the one to predict from: the last completed one still is.
+    assert isinstance(await source.collect(config()), Skipped)
+    assert isinstance(await source.collect(config()), Collection)  # the points came back
+
+
+@pytest.mark.anyio
+async def test_a_cost_no_window_could_hold_is_not_predicted_from() -> None:
+    """A cycle that cost 4,305 completed all the same, and 5,000 less 4,305 is below the floor.
+
+    Held to that cost every later cycle would be skipped with every point left, for ever. No
+    look can make such a cost fit, so the cycle is run and the floor is what stops it.
+    """
+    gh = watched(5000, 5000, 5000, 5000, costs=[4305])
+    source = build_source(clock=FixedClock(), runner=gh)
+    with capture_logs() as logs:
+        assert await outcomes(source, 4) == ["cost 4305"] * 4
+    assert "github_cycle_skipped" not in {log["event"] for log in logs}
+
+
+@pytest.mark.anyio
+async def test_the_greatest_cost_a_window_can_hold_is_still_predicted_from() -> None:
+    """4,000 is the limit less the floor: with all 5,000 left it fits, with 4,999 it does not."""
+    gh = watched(5000, 5000, 4999, costs=[4000])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 3) == ["cost 4000", "cost 4000", "skipped"]
+
+
+@pytest.mark.anyio
+async def test_a_cost_is_forgotten_once_the_look_names_a_later_reset() -> None:
+    """A cost of 3,005, once: later cycles cost 10, and 3,900 left is never enough for 3,005.
+
+    Each skip says what ends it. The reset does: the cost was measured in an hour that is
+    over, so the next cycle is run on the floor alone, and its own cost is the one kept.
+    """
+    later = rate_limit(3900, reset=RESET + 3600)
+    gh = watched(4760, 3900, 3900, later, later, costs=[3005, 10])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 1) == ["cost 3005"]
+    for _ in range(2):
+        skipped = await source.collect(config())
+        assert isinstance(skipped, Skipped)
+        assert skipped.reason == (
+            "rate limit: 3900 points are left and the last completed cycle cost 3005, which "
+            "would leave 895, below the floor of 1000; a cycle is run again once 4005 points "
+            "are left, or once the limit has reset (by 2026-01-02T04:00:00Z), whichever comes "
+            f"first; {KEPT}"
+        )
+    assert await outcomes(source, 2) == ["cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_a_cost_is_forgotten_once_the_clock_passes_its_reset() -> None:
+    """The look can go on naming the same reset; the clock passing it ends the prediction too."""
+    gh = watched(4760, 3900, costs=[3005, 10])
+    clock = FixedClock()
+    source = build_source(clock=clock, runner=gh)
+    assert await outcomes(source, 2) == ["cost 3005", "skipped"]
+    clock.at = datetime.fromtimestamp(RESET, UTC) - timedelta(seconds=1)
+    assert await outcomes(source, 1) == ["skipped"]
+    clock.at = datetime.fromtimestamp(RESET, UTC)
+    assert await outcomes(source, 2) == ["cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_a_reset_later_than_an_hour_and_the_slack_is_not_kept() -> None:
+    """A look that names a reset years away would hold the cost past every real reset.
+
+    The cost is kept to an hour and five minutes after the look, and the skip names that time,
+    which is the one that ends it.
+    """
+    far = rate_limit(4760, reset=MAX_RESET)
+    gh = watched(far, rate_limit(3900, reset=RESET), costs=[3005, 10])
+    clock = FixedClock()
+    source = build_source(clock=clock, runner=gh)
+    assert await outcomes(source, 1) == ["cost 3005"]
+    skipped = await source.collect(config())
+    assert isinstance(skipped, Skipped)
+    assert "or once the limit has reset (by 2026-01-02T04:09:05Z), whichever" in skipped.reason
+    clock.at = NOW + timedelta(hours=1, minutes=5)
+    assert await outcomes(source, 1) == ["cost 10"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reset", "problem"),
+    [
+        (10**18, "Input should be less than or equal to 32503680000"),
+        (MAX_RESET + 1, "Input should be less than or equal to 32503680000"),
+        (-1, "Input should be greater than or equal to 0"),
+    ],
+)
+async def test_a_reset_that_is_no_time_fails_the_source_in_fixed_words(
+    reset: int, problem: str
+) -> None:
+    """Not a date that can be written, and not one to hold a cost to: the look is refused."""
+    gh = watched(rate_limit(4760, reset=reset))
+    source = build_source(clock=FixedClock(), runner=gh)
+    with pytest.raises(SourceError) as raised:
+        await source.collect(config())
+    assert str(raised.value) == (
+        f"gh api rate_limit answered something else: resources.graphql.reset: {problem}"
+    )
+    assert gh.keys == ["GET rate_limit"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reset", [0, MAX_RESET])
+async def test_a_reset_at_either_bound_is_read(reset: int) -> None:
+    source = build_source(clock=FixedClock(), runner=watched(rate_limit(4760, reset=reset)))
+    assert await outcomes(source, 1) == ["cost 400"]
+
+
+@pytest.mark.anyio
+async def test_a_stale_cost_ends_as_soon_as_the_points_are_enough_for_it() -> None:
+    gh = watched(4760, 3900, 4005, 3900, costs=[3005, 10])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 4) == ["cost 3005", "skipped", "cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_with_no_earlier_cycle_to_predict_from_the_floor_alone_decides() -> None:
+    """A single run, a dry run and the watch's first cycle: 1,001 left, whatever it will cost."""
+    gh = watched(1001)
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert isinstance(await source.collect(config()), Collection)
+
+
+@pytest.mark.anyio
+async def test_a_stopped_cycle_is_not_a_completed_one_to_predict_from() -> None:
+    """Only a cycle that ran to its end says what a cycle costs."""
+    gh = watched(4760, 1399)
+    gh.answers["OpenIssues acme/rocket"] = InTurn(
+        [
+            issues(issue_node("acme/rocket#1"), remaining=990, cost=395),
+            issues(issue_node("acme/rocket#1"), cost=395),
+        ]
+    )
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert isinstance(await source.collect(config()), Skipped)  # stopped part-way
+    assert isinstance(await source.collect(config()), Collection)  # no cost to hold 1,399 to
 
 
 @pytest.mark.anyio
@@ -520,9 +758,37 @@ async def test_a_skipped_cycle_is_reported_as_skipped(
         loader=loader, sources=(source,), sender=sender, clock=FixedClock(), collector=COLLECTOR
     )
     report = await service.run()
-    assert [(result.outcome, result.detail) for result in report.results] == [("skipped", None)]
+    reason = f"rate limit: 12 points are left, below the floor of 1000; {KEPT}"
+    assert [(result.outcome, result.detail) for result in report.results] == [("skipped", reason)]
     assert report.ok
     assert sender.sent == []
+    # A dry run says it would skip, in the same words, with what is left.
+    [trial] = (await service.dry_run()).results
+    assert (trial.outcome, trial.detail, trial.complete) == ("skipped", reason, None)
+    assert trial.usage is not None
+    assert (trial.usage.rate_limit_cost, trial.usage.rate_limit_remaining) == (0, 12)
+
+
+@pytest.mark.anyio
+async def test_a_cycle_stopped_while_reading_epics_says_every_repo_was_read() -> None:
+    """Every repo was read, and the cycle is skipped all the same: the reason must not read
+    as a cycle that finished."""
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1", total=2)),
+        "SubIssues acme/rocket#1": body(
+            remaining=997, cost=1, repository={"issue": {"subIssues": page([])}}
+        ),
+    }
+    with capture_logs() as logs:
+        collection, _ = await collect(answers)
+    assert isinstance(collection, Skipped)
+    assert collection.reason == (
+        "rate limit: 997 points are left, below the floor of 1000, after all 2 repos had been "
+        f"read in detail, while the sub-issues of open epics were being read; {KEPT}"
+    )
+    [log] = logs
+    assert (log["event"], log["repos_detailed"]) == ("github_cycle_skipped", 2)
 
 
 @pytest.mark.anyio
@@ -584,7 +850,7 @@ async def test_a_period_the_hourly_budget_cannot_sustain_is_said_and_the_cycle_s
     source = build_source(clock=CycleClock(duration_s), runner=FakeGh(answers))
     with capture_logs() as logs:
         collection = await source.collect(settings)
-    assert collection is not None
+    assert isinstance(collection, Collection)
     assert isinstance(collection.data, GithubData)
     assert collection.complete  # said, not acted on: the floor is what stops a cycle
     assert [issue.ref for issue in collection.data.issues] == ["acme/rocket#1"]
@@ -612,50 +878,110 @@ async def test_a_period_the_hourly_budget_cannot_sustain_is_said_and_the_cycle_s
 
 
 @pytest.mark.anyio
-async def test_a_counter_lower_than_the_one_the_cycle_started_on_still_stops_it() -> None:
-    """The look before the cycle said 4,760; one answer's counter is below the floor."""
+async def test_a_counter_the_look_did_not_see_below_the_floor_skips_the_cycle(
+    loader: StaticLoader, sender: RecordingSender
+) -> None:
+    """Two counters: the look before the cycle said 4,760; the listing's own is below the floor.
+
+    Stopped before any repo was read in detail, so it is a skipped cycle: nothing is sent, and
+    the source is not reported as failed.
+    """
+    answers = {
+        "OwnerRepos acme": body(
+            remaining=990,
+            repositoryOwner={
+                "repositories": page([busy_repo("acme/rocket"), busy_repo("acme/silo")])
+            },
+        ),
+        # were a later answer asked for, its higher counter would not start the cycle again
+        "OpenIssues acme/rocket": issues(remaining=4700),
+    }
+    loader.config = config()
+    gh = FakeGh(answers)
+    service = CollectorService(
+        loader=loader,
+        sources=(build_source(clock=FixedClock(), runner=gh),),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    with capture_logs() as logs:
+        report = await service.run()
+    reason = (
+        "rate limit: 990 points are left, below the floor of 1000, "
+        f"before any repo had been read in detail; {KEPT}"
+    )
+    assert [(result.outcome, result.detail) for result in report.results] == [("skipped", reason)]
+    assert report.ok
+    assert sender.sent == []
+    assert gh.keys == ["GET rate_limit", "OwnerRepos acme"]  # no query after the floor
+    [entry] = [log for log in logs if log["event"] == "github_cycle_skipped"]
+    assert (entry["reason"], entry["rate_limit_remaining"], entry["rate_limit_cost"]) == (
+        reason,
+        990,
+        1,
+    )
+    assert not [log for log in logs if log["event"] == "collection_failed"]
+
+
+@pytest.mark.anyio
+async def test_a_cycle_stopped_inside_its_first_repo_has_read_none_in_detail() -> None:
     answers = {
         "OwnerRepos acme": owner_repos(busy_repo("acme/rocket"), busy_repo("acme/silo")),
         "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), remaining=990),
-        # were a later answer asked for, its higher counter would not start the cycle again
-        "ClosedIssues acme/rocket": issues(remaining=4700),
     }
-    _, collection, gh = await collected(answers)
+    skipped, gh = await collect(answers)
+    assert isinstance(skipped, Skipped)
     assert gh.keys[-1] == "OpenIssues acme/rocket"
-    assert not collection.complete
-    assert collection.usage is not None
-    assert collection.usage.rate_limit_remaining == 990
-    assert problems(collection)[-1] == (
-        "acme/silo",
-        "rate limit: 990 points are left, below the floor of 1000; not collected this cycle",
+    assert skipped.reason == (
+        "rate limit: 990 points are left, below the floor of 1000, "
+        f"before any repo had been read in detail; {KEPT}"
     )
 
 
 @pytest.mark.anyio
-async def test_a_cycle_that_reaches_the_floor_stops_there_and_is_sent_as_partial() -> None:
+async def test_a_cycle_that_reaches_the_floor_part_way_is_skipped_and_sends_nothing(
+    loader: StaticLoader, sender: RecordingSender
+) -> None:
+    """D14: what was read would replace the last whole snapshot (D2), so none of it is sent."""
     answers = {
         "OwnerRepos acme": owner_repos(
-            repo_node("acme/launchpad", open_issues=1, open_pulls=1, issue_updated_at=IN_WINDOW)
-            | {"latestPull": {"nodes": [{"updatedAt": IN_WINDOW}]}},
-            busy_repo("acme/rocket"),
-            busy_repo("acme/silo"),
+            busy_repo("acme/launchpad"), busy_repo("acme/rocket"), busy_repo("acme/silo")
         ),
-        "OpenIssues acme/launchpad": issues(issue_node("acme/launchpad#1"), remaining=998, cost=3),
+        "OpenIssues acme/launchpad": issues(issue_node("acme/launchpad#1")),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), remaining=998, cost=3),
     }
-    data, collection, gh = await collected(answers)
-    reason = "rate limit: 998 points are left, below the floor of 1000; not collected this cycle"
-    assert problems(collection) == [
-        ("acme/launchpad", f"closed issues: {reason}"),
-        ("acme/launchpad", f"open PRs: {reason}"),
-        ("acme/launchpad", f"merged and closed PRs: {reason}"),
-        ("acme/rocket", reason),
-        ("acme/silo", reason),
-    ]
-    assert not collection.complete
-    assert gh.keys[-1] == "OpenIssues acme/launchpad"  # no query after the floor was reached
-    # What was read is still sent, and every repo is still listed.
-    assert [issue.ref for issue in data.issues] == ["acme/launchpad#1"]
-    assert len(data.repos) == 3
+    loader.config = config()
+    gh = FakeGh(answers)
+    service = CollectorService(
+        loader=loader,
+        sources=(build_source(clock=FixedClock(), runner=gh),),
+        sender=sender,
+        clock=FixedClock(),
+        collector=COLLECTOR,
+    )
+    reason = (
+        "rate limit: 998 points are left, below the floor of 1000, "
+        f"after 1 of 3 repos had been read in detail; {KEPT}"
+    )
+    with capture_logs() as logs:
+        report = await service.run()
+    assert [(result.outcome, result.detail) for result in report.results] == [("skipped", reason)]
+    assert report.ok
+    assert sender.sent == []
+    assert gh.keys[-1] == "OpenIssues acme/rocket"  # no query after the floor was reached
+    [entry] = [log for log in logs if log["event"] == "github_cycle_skipped"]
+    assert (entry["reason"], entry["repos_detailed"], entry["rate_limit_remaining"]) == (
+        reason,
+        1,
+        998,
+    )
+    assert not [log for log in logs if log["event"] == "github_collected"]
+    # A dry run of the same cycle says it would skip in the same words, and what it spent.
+    [trial] = (await service.dry_run()).results
+    assert (trial.outcome, trial.detail) == ("skipped", reason)
+    assert trial.usage is not None
+    assert (trial.usage.queries, trial.usage.rate_limit_cost) == (8, 10)
 
 
 # --- never a short list presented as whole (D3)
@@ -1121,7 +1447,7 @@ async def test_a_list_that_never_ends_stops_after_a_fixed_number_of_pages() -> N
     gh = Endless(one_repo())
     source = build_source(clock=FixedClock(), runner=gh)
     collection = await source.collect(config())
-    assert collection is not None
+    assert isinstance(collection, Collection)
     assert isinstance(collection.data, GithubData)
     assert problems(collection) == [
         ("acme/rocket", f"open issues: stopped after {MAX_PAGES} pages, with more to read")
@@ -1277,11 +1603,12 @@ async def test_a_rate_limit_error_stops_the_cycle_in_fixed_words(error: Json) ->
         "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
         "RecentPulls acme/launchpad": graphql_errors(error),
     }
-    _, collection, gh = await collected(answers)
-    assert problems(collection) == [
-        ("acme/launchpad", "merged and closed PRs: GitHub's rate limit was reached"),
-        ("acme/rocket", "rate limit: GitHub refused a query; not collected this cycle"),
-    ]
+    skipped, gh = await collect(answers)
+    assert isinstance(skipped, Skipped)
+    # Fixed words: nothing of GitHub's message is in the reason.
+    assert skipped.reason == (
+        f"rate limit: GitHub refused a query, before any repo had been read in detail; {KEPT}"
+    )
     assert gh.keys[-1] == "RecentPulls acme/launchpad"
 
 
@@ -1522,7 +1849,7 @@ async def test_an_epic_whose_children_cannot_be_read_is_an_error() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> None:
+async def test_a_rate_limited_query_stops_the_cycle_and_it_is_skipped() -> None:
     limited = failed(
         "gh: API rate limit exceeded for user ID 1.",
         {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]},
@@ -1531,12 +1858,11 @@ async def test_a_rate_limited_query_stops_the_cycle_and_is_sent_as_partial() -> 
         "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
         "RecentPulls acme/launchpad": limited,
     }
-    _, collection, gh = await collected(answers)
-    assert not collection.complete
-    assert problems(collection) == [
-        ("acme/launchpad", "merged and closed PRs: GitHub's rate limit was reached"),
-        ("acme/rocket", "rate limit: GitHub refused a query; not collected this cycle"),
-    ]
+    skipped, gh = await collect(answers)
+    assert isinstance(skipped, Skipped)
+    assert skipped.reason == (
+        f"rate limit: GitHub refused a query, before any repo had been read in detail; {KEPT}"
+    )
     assert gh.keys[-1] == "RecentPulls acme/launchpad"
 
 
@@ -1550,14 +1876,14 @@ async def test_an_exhausted_budget_is_reported_with_the_points_left() -> None:
         },
     )
     answers = one_repo() | {"OpenIssues acme/rocket": exhausted}
-    _, collection, _ = await collected(answers)
-    reason = "rate limit: 0 points are left, below the floor of 1000; not collected this cycle"
-    assert problems(collection) == [
-        ("acme/rocket", "open issues: GitHub's rate limit was reached"),
-        ("acme/rocket", f"closed issues: {reason}"),
-        ("acme/rocket", f"open PRs: {reason}"),
-        ("acme/rocket", f"merged and closed PRs: {reason}"),
-    ]
+    skipped, _ = await collect(answers)
+    assert isinstance(skipped, Skipped)
+    assert skipped.reason == (
+        "rate limit: 0 points are left, below the floor of 1000, "
+        f"before any repo had been read in detail; {KEPT}"
+    )
+    assert skipped.usage is not None
+    assert skipped.usage.rate_limit_remaining == 0
 
 
 @pytest.mark.anyio

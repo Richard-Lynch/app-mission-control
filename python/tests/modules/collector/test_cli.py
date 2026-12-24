@@ -71,6 +71,7 @@ from tests.modules.collector.fakes import (
     RecordingUseCases,
     StaticLoader,
     report,
+    skipped,
 )
 
 SENT = report(("github", "sent", None), ("sessions", "skipped", None))
@@ -334,7 +335,7 @@ class CrashingSource:
     def __init__(self) -> None:
         self.asked = 0
 
-    async def collect(self, config: CollectorConfig) -> Collection | None:
+    async def collect(self, config: CollectorConfig) -> Collection:
         del config
         self.asked += 1
         token = SECRET  # a local variable of the frame that raises, and in its message
@@ -756,7 +757,7 @@ def test_a_watch_prints_reports_alone_to_stdout_and_the_logs_to_stderr() -> None
 def test_watch_does_not_start_without_a_config(tmp_path: Path) -> None:
     service = CollectorService(
         loader=StaticLoader(None),
-        sources=(FakeSource("github", None),),
+        sources=(FakeSource("github", skipped()),),
         sender=RecordingSender(),
         clock=FixedClock(),
         collector=COLLECTOR,
@@ -779,7 +780,7 @@ def test_a_missing_config_exits_2_naming_the_file(command: str, tmp_path: Path) 
     missing = tmp_path / "nowhere.toml"
     service = CollectorService(
         loader=StaticLoader(None),
-        sources=(FakeSource("github", None),),
+        sources=(FakeSource("github", skipped()),),
         sender=RecordingSender(),
         clock=FixedClock(),
         collector=COLLECTOR,
