@@ -17,7 +17,7 @@ none, and the next step is tried.
 """
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from app_mission_control.modules.snapshots.ports.models import (
@@ -151,44 +151,65 @@ def _own_evidence(
     return None
 
 
-# G12: how a branch or a name names an issue or PR of the session's repo. A number alone is not
-# a reference ("v2", "review-12", a date): it is one only where a convention writes it as one.
+# G12: how a branch or a name names an issue or PR of the session's own repo. A number is a
+# reference only in a form that is unambiguous: every form below is matched against a whole
+# branch, or a whole word of a name, never found inside one. A number alone ("v2", "review-12"),
+# a version ("2-0-stable", "release/2"), a date ("2026-12-24-notes"), a count ("attempt #2") and
+# another repo's item ("launchpad#2", "initech/api#2") are none of them.
 _NUMBER = r"([1-9][0-9]{0,9})"
 """An issue or PR number: no leading zero, 10 digits at most (the contract's own bound)."""
-_HASH = re.compile(rf"#{_NUMBER}(?![0-9])")
-"""``#12``, as GitHub writes a reference."""
-_LEADING = re.compile(rf"(?:[^/]+/)?(?:issue[-_])?{_NUMBER}(?=[-_]|$)")
-"""A branch that starts with the number, as GitHub names a branch made from an issue
-(``12-fix-the-loop``), also after one prefix (``feat/12-fix-the-loop``) or ``issue-``."""
+_PREFIX = r"(?:[^/]+/)?"
+"""At most one segment before the form in a branch (``feat/``); a deeper branch is none."""
+_WORDS = r"(?:[-_][A-Za-z][^/]*)?"
+"""What may follow a form in a branch: nothing, or ``-`` or ``_`` and text that starts with a
+letter. So ``#2-0`` and ``issue-2.1`` are versions, not references."""
+_TAG = r"(?:issue|gh)"
+"""The two words taken before a number, in any case: ``issue-12``, ``GH-12``."""
+_BRANCH_FORMS = (
+    # As GitHub names a branch made from an issue: the number, then ``-`` or ``_`` and a word of
+    # two letters at least (``2-x`` and ``2-0`` are versions).
+    re.compile(rf"{_PREFIX}{_NUMBER}[-_][A-Za-z]{{2}}[^/]*"),
+    re.compile(rf"{_PREFIX}{_TAG}[-_]{_NUMBER}{_WORDS}", re.IGNORECASE),
+    re.compile(rf"{_PREFIX}#{_NUMBER}{_WORDS}"),
+)
+_NAME_TAGGED = re.compile(rf"{_TAG}[-_]{_NUMBER}", re.IGNORECASE)
+_NAME_HASH = re.compile(rf"#{_NUMBER}")
 
 
-def _after_repo_name(repo: str) -> re.Pattern[str]:
-    """``rocket-12`` or ``rocket#12`` for ``acme/rocket``: the repo's own name, then the number."""
-    name = re.escape(repo.rsplit("/", 1)[-1])
-    return re.compile(rf"(?<![A-Za-z0-9]){name}[-_#]{_NUMBER}(?![0-9A-Za-z])", re.IGNORECASE)
+def _own_repo_form(repo: str, *, owner: bool) -> re.Pattern[str]:
+    """``rocket-12``, ``rocket_12`` or ``rocket#12`` for ``acme/rocket``, in any case.
 
-
-def _numbers(patterns: Sequence[re.Pattern[str]], text: str) -> Iterator[str]:
-    for pattern in patterns:
-        for match in pattern.finditer(text):
-            yield match.group(1)
+    With ``owner`` also ``acme/rocket#12``: a branch can hold the slash, a name cannot.
+    """
+    owner_name, _, name = repo.rpartition("/")
+    lead = rf"(?:{re.escape(owner_name)}/)?" if owner else ""
+    return re.compile(rf"{lead}{re.escape(name)}[-_#]{_NUMBER}", re.IGNORECASE)
 
 
 def branch_numbers(branch: str, repo: str) -> list[str]:
-    """The numbers ``branch`` names as issues or PRs of ``repo`` (G12), each once, as digits."""
-    leading = _LEADING.match(branch)
-    found = [] if leading is None else [leading.group(1)]
-    return list(dict.fromkeys([*found, *_numbers((_HASH, _after_repo_name(repo)), branch)]))
+    """The numbers ``branch`` names as issues or PRs of ``repo`` (G12), each once, as digits.
+
+    The whole branch must be one of the forms: a form found inside a longer branch is none.
+    """
+    forms = (*_BRANCH_FORMS, _own_repo_form(repo, owner=True))
+    found = (form.fullmatch(branch) for form in forms)
+    return list(dict.fromkeys(match.group(1) for match in found if match is not None))
 
 
 def name_numbers(name: str, repo: str) -> list[str]:
     """The numbers a session's ``name`` names as issues or PRs of ``repo`` (G12), as digits.
 
-    A name is a label a person or a tool gave: only ``#12`` and the repo's own name followed by
-    the number count. A leading number does not, as it does in a branch: nothing makes a name
-    from an issue.
+    A name is a label a person or a tool gave, and can be prose. A whole word of it (words are
+    split at spaces) counts when it is ``issue-12`` or ``gh-12``, or the repo's own name and the
+    number. ``#12`` counts only when it is the whole name: in "attempt #2" it is a count. A
+    leading number does not count, as it does in a branch: nothing makes a name from an issue.
     """
-    return list(dict.fromkeys(_numbers((_HASH, _after_repo_name(repo)), name)))
+    words = name.split(" ")
+    forms = (_NAME_TAGGED, _own_repo_form(repo, owner=False))
+    found = [form.fullmatch(word) for word in words for form in forms]
+    if len(words) == 1:
+        found.append(_NAME_HASH.fullmatch(name))
+    return list(dict.fromkeys(match.group(1) for match in found if match is not None))
 
 
 def _one_workstream(

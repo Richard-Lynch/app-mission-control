@@ -237,47 +237,98 @@ def test_a_pull_lists_every_session_on_its_head_branch_by_start() -> None:
 
 # --- step 3: the branch names an issue or a PR of its repo (G12)
 
+BRANCH_REFERENCES = [
+    "2-fix-the-loop",  # as GitHub names a branch made from an issue
+    "2_fix",
+    "feat/2-fix-the-loop",  # after one prefix
+    "10-follow-up",  # the number of a PR that is in the workstream
+    "issue-2",
+    "Issue-2",  # the two words before a number are taken in any case
+    "ISSUE_2",
+    "gh-2",
+    "GH-2-loop",
+    "fix/issue_2-loop",
+    "#2",
+    "#2-fix",
+    "fix/#2",
+    "rocket-2",  # the repo's own name, then the number: the whole branch
+    "Rocket_2",
+    "rocket#2",
+    "acme/rocket#2",  # its owner/name too
+    "ACME/Rocket#2",
+]
+NO_BRANCH_REFERENCE = [
+    # a number alone, or one that is no item in a workstream
+    "fix-2",
+    "v2",
+    "2",
+    "02-fix",  # no issue has a leading zero
+    "2fast",
+    "20-fix",  # another number: nothing is #20
+    "3-fix",  # an issue of the repo, in no workstream
+    "404-fix",  # no such issue
+    "main",
+    # versions, counters and dates
+    "release-2.0",
+    "release/2-0",
+    "release/2",
+    "2-0-stable",
+    "renovate/2-x",
+    "hotfix/1-2",
+    "user/2",
+    "v/2",
+    "issues/2",
+    "issue/2",
+    "issue-2.1",
+    "issue-2-0",
+    "#2.5",
+    "#2-0",
+    "2026-12-24-notes",
+    "rocket-2-0",
+    "rocket-2.1",
+    "rocket-2-upgrade",  # the repo-name form is the whole branch, or it is a version of it
+    # a form inside a longer branch
+    "feat/deep/2-fix",  # only one prefix
+    "fix-#2",
+    "fix-issue-2",
+    "wip/rocket-2",
+    # another repo's item is not this repo's
+    "launchpad-2",
+    "launchpad#2",
+    "initech/api#2",
+    "initech/rocket#2",
+    "sprocket-2",  # not the repo's name, only its end
+    "sprocket#2",
+    "other-rocket-2",
+]
 
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "2-fix-the-loop",  # as GitHub names a branch made from an issue
-        "2",
-        "2_fix",
-        "feat/2-fix-the-loop",  # after one prefix
-        "issue-2",
-        "fix/issue_2-loop",
-        "fix-#2",
-        "rocket-2",  # the repo's own name, then the number
-        "wip/Rocket-2-loop",
-        "10-follow-up",  # the number of a PR that is in the workstream
-    ],
-)
+
+@pytest.mark.parametrize("branch", BRANCH_REFERENCES)
 def test_a_branch_that_names_an_issue_or_pull_of_its_repo_in_a_workstream_attaches(
     branch: str,
 ) -> None:
     assert placed([session("s1", repo="acme/rocket", branch=branch)])["s1"] == (EPIC, "branch-ref")
 
 
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "fix-2",  # a number alone is not a reference
-        "v2",
-        "release-2.0",
-        "02-fix",  # no issue has a leading zero
-        "feat/deep/2-fix",  # only one prefix
-        "2fast",
-        "20-fix",  # another number: nothing is #20
-        "3-fix",  # an issue of the repo, in no workstream
-        "404-fix",  # no such issue
-        "launchpad-2",  # another repo's name: the number is read in the session's own repo
-        "sprocket-2",  # not the repo's name, only its end
-        "main",
-    ],
-)
+@pytest.mark.parametrize("branch", NO_BRANCH_REFERENCE)
 def test_a_branch_that_names_nothing_in_a_workstream_is_no_evidence(branch: str) -> None:
     assert placed([session("s1", repo="acme/rocket", branch=branch)])["s1"] == (None, None)
+
+
+def test_a_version_of_the_repos_own_name_is_no_reference() -> None:
+    """``python-3-upgrade`` in ``acme/python`` names Python 3, not the repo's issue 3."""
+    issues = [
+        issue("acme/python#1", sub_issues_total=1),
+        issue("acme/python#3", parent="acme/python#1"),
+    ]
+    sessions = [
+        session("upgrade", repo="acme/python", branch="python-3-upgrade", name="python-3-upgrade"),
+        session("issue", repo="acme/python", branch="python-3"),
+    ]
+    assert placed(sessions, pulls=[], issues=issues) == {
+        "upgrade": (None, None),
+        "issue": ("acme/python#1", "branch-ref"),
+    }
 
 
 def test_a_number_is_read_in_the_sessions_own_repo_and_needs_one() -> None:
@@ -300,36 +351,63 @@ def test_numbers_that_name_two_workstreams_are_no_evidence_and_nothing_is_picked
         issue("acme/rocket#5", parent="acme/rocket#4"),
     ]
     sessions = [
-        session("two", repo="acme/rocket", branch="2-and-#5"),
-        session("same", repo="acme/rocket", branch="2-and-#1"),  # both in one workstream
-        session("one-known", repo="acme/rocket", branch="2-and-#404"),  # the other names nothing
+        session("two", repo="acme/rocket", name="rocket-2 rocket-5"),
+        session("same", repo="acme/rocket", name="rocket-2 issue-1"),  # both in one workstream
+        session("one-known", repo="acme/rocket", name="rocket-2 gh-404"),  # the other names nothing
     ]
     assert placed(sessions, issues=issues) == {
         "two": (None, None),
-        "same": (EPIC, "branch-ref"),
-        "one-known": (EPIC, "branch-ref"),
+        "same": (EPIC, "name-ref"),
+        "one-known": (EPIC, "name-ref"),
     }
 
 
 # --- step 4: the name names an issue or a PR of its repo (G12)
 
+NAME_REFERENCES = [
+    "#2",  # the whole name
+    "rocket-2",
+    "Rocket#2 loop",  # a whole word of the name
+    "review rocket_10",
+    "issue-2",
+    "fix Issue-2 again",
+    "GH-2",
+]
+NO_NAME_REFERENCE = [
+    "2-fix-the-loop",  # a leading number is a branch's convention, not a name's
+    "review-2",
+    "#3",  # in no workstream
+    # prose: a count, a colour, a version
+    "fix #2",
+    "attempt #2",
+    "take #2 of the fix",
+    "#2.5",
+    "colour #2a2b2c",
+    "a#2b",
+    "#2 #2",
+    "rocket-2b",
+    "rocket-v2",
+    "rocket-2-0",
+    "rocket-2.1",
+    "rocket-2-upgrade",
+    "issue-2-0",
+    "issues-2",
+    "fix-issue-2",
+    # another repo's item is not this repo's
+    "launchpad-2",
+    "launchpad#2",
+    "see api#2",
+    "sprocket#2",
+    "other-rocket-2",
+]
 
-@pytest.mark.parametrize("name", ["fix #2", "#2", "rocket-2", "Rocket#2 loop", "review rocket_10"])
+
+@pytest.mark.parametrize("name", NAME_REFERENCES)
 def test_a_name_that_names_an_issue_or_pull_of_its_repo_in_a_workstream_attaches(name: str) -> None:
     assert placed([session("s1", name=name, repo="acme/rocket")])["s1"] == (EPIC, "name-ref")
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "2-fix-the-loop",  # a leading number is a branch's convention, not a name's
-        "review-2",
-        "rocket-2b",
-        "rocket-v2",
-        "#3",  # in no workstream
-        "launchpad-2",
-    ],
-)
+@pytest.mark.parametrize("name", NO_NAME_REFERENCE)
 def test_a_name_that_names_nothing_in_a_workstream_is_no_evidence(name: str) -> None:
     assert placed([session("s1", name=name, repo="acme/rocket")])["s1"] == (None, None)
 
