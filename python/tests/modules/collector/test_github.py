@@ -8,7 +8,7 @@ says 2026-01-02T03:04:05Z, so the 14-day window opens at 2025-12-19T03:04:05Z.
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -47,6 +47,7 @@ from app_mission_control.modules.collector.domain.models import (
 from app_mission_control.modules.collector.ports.outbound import (
     CommandError,
     ConfigError,
+    SnapshotSource,
     SourceError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
@@ -60,6 +61,7 @@ from tests.modules.collector.fakes import (
     StaticLoader,
 )
 from tests.modules.collector.github_fake import (
+    RESET,
     Answer,
     FakeGh,
     InTurn,
@@ -528,15 +530,36 @@ async def test_a_cycle_below_the_floor_is_skipped_and_sends_nothing(
     ]
 
 
-def watched(*looks: int) -> FakeGh:
-    """A ``gh`` whose looks before each cycle say ``looks`` in turn; a cycle costs 400."""
+def watched(*looks: int | Json, costs: Sequence[int] = (400,)) -> FakeGh:
+    """A ``gh`` whose looks before each cycle say ``looks`` in turn.
+
+    A look is the points left, or a whole answer of ``rate_limit``. A cycle costs 400, or
+    ``costs`` in turn: five of its queries cost 1 each, the sixth the rest.
+    """
     answers: dict[str, Answer] = {
         "OwnerRepos acme": owner_repos(busy_repo("acme/rocket")),
-        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1"), cost=395),
+        "OpenIssues acme/rocket": InTurn(
+            [issues(issue_node("acme/rocket#1"), cost=cost - 5) for cost in costs]
+        ),
     }
     gh = FakeGh(answers)
-    gh.answers["GET rate_limit"] = InTurn([rate_limit(look) for look in looks])
+    gh.answers["GET rate_limit"] = InTurn(
+        [rate_limit(look) if isinstance(look, int) else look for look in looks]
+    )
     return gh
+
+
+async def outcomes(source: SnapshotSource, cycles: int) -> list[str]:
+    """What each of ``cycles`` cycles of the watch did: its cost, or ``skipped``."""
+    said: list[str] = []
+    for _ in range(cycles):
+        result = await source.collect(config())
+        if isinstance(result, Skipped):
+            said.append("skipped")
+        else:
+            assert result.usage is not None
+            said.append(f"cost {result.usage.rate_limit_cost}")
+    return said
 
 
 @pytest.mark.anyio
@@ -563,7 +586,8 @@ async def test_under_the_watch_a_cycle_the_last_ones_cost_does_not_fit_is_skippe
     assert isinstance(second, Skipped)
     reason = (
         "rate limit: 1399 points are left and the last completed cycle cost 400, which would "
-        f"leave 999, below the floor of 1000; {KEPT}"
+        "leave 999, below the floor of 1000; a cycle is run again once 1400 points are left, "
+        f"or once the limit has reset (at 2026-01-02T04:00:00Z), whichever comes first; {KEPT}"
     )
     assert second.reason == reason
     assert gh.keys[asked:] == ["GET rate_limit"]  # the look, which is free, and nothing else
@@ -584,6 +608,71 @@ async def test_under_the_watch_a_cycle_the_last_ones_cost_does_not_fit_is_skippe
     # A skipped cycle is not the one to predict from: the last completed one still is.
     assert isinstance(await source.collect(config()), Skipped)
     assert isinstance(await source.collect(config()), Collection)  # the points came back
+
+
+@pytest.mark.anyio
+async def test_a_cost_no_window_could_hold_is_not_predicted_from() -> None:
+    """A cycle that cost 4,305 completed all the same, and 5,000 less 4,305 is below the floor.
+
+    Held to that cost every later cycle would be skipped with every point left, for ever. No
+    look can make such a cost fit, so the cycle is run and the floor is what stops it.
+    """
+    gh = watched(5000, 5000, 5000, 5000, costs=[4305])
+    source = build_source(clock=FixedClock(), runner=gh)
+    with capture_logs() as logs:
+        assert await outcomes(source, 4) == ["cost 4305"] * 4
+    assert "github_cycle_skipped" not in {log["event"] for log in logs}
+
+
+@pytest.mark.anyio
+async def test_the_greatest_cost_a_window_can_hold_is_still_predicted_from() -> None:
+    """4,000 is the limit less the floor: with all 5,000 left it fits, with 4,999 it does not."""
+    gh = watched(5000, 5000, 4999, costs=[4000])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 3) == ["cost 4000", "cost 4000", "skipped"]
+
+
+@pytest.mark.anyio
+async def test_a_cost_is_forgotten_once_the_look_names_a_later_reset() -> None:
+    """A cost of 3,005, once: later cycles cost 10, and 3,900 left is never enough for 3,005.
+
+    Each skip says what ends it. The reset does: the cost was measured in an hour that is
+    over, so the next cycle is run on the floor alone, and its own cost is the one kept.
+    """
+    later = rate_limit(3900, reset=RESET + 3600)
+    gh = watched(4760, 3900, 3900, later, later, costs=[3005, 10])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 1) == ["cost 3005"]
+    for _ in range(2):
+        skipped = await source.collect(config())
+        assert isinstance(skipped, Skipped)
+        assert skipped.reason == (
+            "rate limit: 3900 points are left and the last completed cycle cost 3005, which "
+            "would leave 895, below the floor of 1000; a cycle is run again once 4005 points "
+            "are left, or once the limit has reset (at 2026-01-02T04:00:00Z), whichever comes "
+            f"first; {KEPT}"
+        )
+    assert await outcomes(source, 2) == ["cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_a_cost_is_forgotten_once_the_clock_passes_its_reset() -> None:
+    """The look can go on naming the same reset; the clock passing it ends the prediction too."""
+    gh = watched(4760, 3900, costs=[3005, 10])
+    clock = FixedClock()
+    source = build_source(clock=clock, runner=gh)
+    assert await outcomes(source, 2) == ["cost 3005", "skipped"]
+    clock.at = datetime.fromtimestamp(RESET, UTC) - timedelta(seconds=1)
+    assert await outcomes(source, 1) == ["skipped"]
+    clock.at = datetime.fromtimestamp(RESET, UTC)
+    assert await outcomes(source, 2) == ["cost 10", "cost 10"]
+
+
+@pytest.mark.anyio
+async def test_a_stale_cost_ends_as_soon_as_the_points_are_enough_for_it() -> None:
+    gh = watched(4760, 3900, 4005, 3900, costs=[3005, 10])
+    source = build_source(clock=FixedClock(), runner=gh)
+    assert await outcomes(source, 4) == ["cost 3005", "skipped", "cost 10", "cost 10"]
 
 
 @pytest.mark.anyio
@@ -628,6 +717,28 @@ async def test_a_skipped_cycle_is_reported_as_skipped(
     assert (trial.outcome, trial.detail, trial.complete) == ("skipped", reason, None)
     assert trial.usage is not None
     assert (trial.usage.rate_limit_cost, trial.usage.rate_limit_remaining) == (0, 12)
+
+
+@pytest.mark.anyio
+async def test_a_cycle_stopped_while_reading_epics_says_every_repo_was_read() -> None:
+    """Every repo was read, and the cycle is skipped all the same: the reason must not read
+    as a cycle that finished."""
+    answers = {
+        "OwnerRepos acme": owner_repos(busy_repo("acme/launchpad"), busy_repo("acme/rocket")),
+        "OpenIssues acme/rocket": issues(issue_node("acme/rocket#1", total=2)),
+        "SubIssues acme/rocket#1": body(
+            remaining=997, cost=1, repository={"issue": {"subIssues": page([])}}
+        ),
+    }
+    with capture_logs() as logs:
+        collection, _ = await collect(answers)
+    assert isinstance(collection, Skipped)
+    assert collection.reason == (
+        "rate limit: 997 points are left, below the floor of 1000, after all 2 repos had been "
+        f"read in detail, while the sub-issues of open epics were being read; {KEPT}"
+    )
+    [log] = logs
+    assert (log["event"], log["repos_detailed"]) == ("github_cycle_skipped", 2)
 
 
 @pytest.mark.anyio

@@ -32,7 +32,7 @@ words (``github_gh.py``).
 import dataclasses
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import structlog
@@ -163,6 +163,18 @@ class _Read:
     issues: dict[str, GithubIssue] = dataclasses.field(default_factory=dict)
     pulls: dict[str, GithubPull] = dataclasses.field(default_factory=dict)
     detailed: int = 0
+    every_repo: bool = False
+    """Every repo was read to its end, so what was left to read is the sub-issues of epics."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Expected:
+    """What a cycle is expected to cost under the watch: what the last completed one did."""
+
+    cost: int
+    reset: int
+    """When the points it was spent from come back, as the look before that cycle said. From
+    then on the cost says nothing about whether a cycle fits, and it is forgotten."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -183,9 +195,10 @@ class GithubSource:
     def __init__(self, *, clock: Clock, runner: CommandRunner) -> None:
         self._clock = clock
         self._runner = runner
-        self._last_cost: int | None = None
+        self._expected: _Expected | None = None
         """What the last cycle this source ran to its end cost: under the watch, the cost the
-        next one is expected to have. None until a cycle has ended without being stopped."""
+        next one is expected to have. None until a cycle has ended without being stopped, and
+        again once the limit has reset since that cycle (``_current``)."""
 
     async def collect(self, config: CollectorConfig) -> Collection | Skipped:
         """One cycle: counts first, then the detail of each active repo, one after another.
@@ -193,8 +206,9 @@ class GithubSource:
         Returns:
             What was gathered, partial when ``errors`` is not empty; ``Skipped``, to send
             nothing, when the cycle cannot fit the rate limit (D14): the points left are below
-            the floor before it starts, the last completed cycle's cost would take them below
-            it, or an answer inside the cycle shows them below it.
+            the floor before it starts, the cost of the last cycle completed since the limit
+            last reset would take them below it, or an answer inside the cycle shows them
+            below it.
 
         Raises:
             SourceError: Nothing is configured to scan, ``gh`` cannot be run or is not signed in,
@@ -206,10 +220,11 @@ class GithubSource:
             raise SourceError(msg)
         budget = await self._budget()
         cycle = _Cycle(floor=settings.rate_limit_floor, remaining=budget.remaining)
-        unfit = _unfit(budget.remaining, settings.rate_limit_floor, self._last_cost)
+        started = self._clock.now()
+        self._expected = _current(self._expected, budget, started)
+        unfit = _unfit(budget, settings.rate_limit_floor, self._expected)
         if unfit is not None:
             return self._skipped(cycle, budget, unfit)
-        started = self._clock.now()
         since = (started - timedelta(days=WINDOW_DAYS)).replace(microsecond=0)
 
         listed = await self._listed(cycle, settings)
@@ -221,16 +236,20 @@ class GithubSource:
             # A snapshot replaces the last one whole (D2), so what was read would stand in
             # for everything that was not.
             active = sum(1 for node in listed.values() if node.active(since))
-            progress = (
-                f"after {read.detailed} of {active} repos had been read in detail"
-                if read.detailed
-                else "before any repo had been read in detail"
-            )
+            if read.every_repo:
+                progress = (
+                    f"after all {active} repos had been read in detail, "
+                    "while the sub-issues of open epics were being read"
+                )
+            elif read.detailed:
+                progress = f"after {read.detailed} of {active} repos had been read in detail"
+            else:
+                progress = "before any repo had been read in detail"
             return self._skipped(cycle, budget, f"{cycle.halted}, {progress}", read.detailed)
 
         duration_s = max(0, round((self._clock.now() - started).total_seconds()))
         usage = _usage(cycle, budget, settings, duration_s)
-        self._last_cost = cycle.spent
+        self._expected = _Expected(cost=cycle.spent, reset=budget.reset)
         structlog.get_logger(__name__).info(
             "github_collected",
             source=self.name,
@@ -269,7 +288,7 @@ class GithubSource:
             reason=reason,
             rate_limit_remaining=cycle.remaining,
             rate_limit_floor=cycle.floor,
-            last_cycle_cost=self._last_cost,
+            last_cycle_cost=None if self._expected is None else self._expected.cost,
             queries=cycle.queries,
             rate_limit_cost=cycle.spent,
             repos_detailed=detailed,
@@ -315,6 +334,7 @@ class GithubSource:
             if cycle.halted is None:
                 read.detailed += 1
         if cycle.halted is None:
+            read.every_repo = True
             await self._descendants(cycle, read.issues)
         return read
 
@@ -710,20 +730,53 @@ class _Item:
     node: ItemNode
 
 
-def _unfit(remaining: int, floor: int, last_cost: int | None) -> str | None:
-    """Why a cycle cannot start on ``remaining`` points, in fixed words; None when it can.
+def _current(
+    expected: _Expected | None, budget: RestRateLimit.Resources.Budget, now: datetime
+) -> _Expected | None:
+    """The cost to predict the next cycle from, or None when there is none to trust.
+
+    A cost is forgotten once the limit has reset since the cycle that measured it: the look
+    names a later reset than that cycle's look did, or the clock has passed that reset. What a
+    cycle cost in an hour that is over does not show that one cannot fit now, and a cost that
+    was true once (a first cycle that read every repo, a config since narrowed) would hold
+    every later cycle back. So a prediction ends at the next reset at the latest.
+    """
+    if expected is None:
+        return None
+    if budget.reset > expected.reset or now.timestamp() >= expected.reset:
+        return None
+    return expected
+
+
+def _unfit(
+    budget: RestRateLimit.Resources.Budget, floor: int, expected: _Expected | None
+) -> str | None:
+    """Why a cycle cannot start on the points the look found, in fixed words; None when it can.
 
     Below the floor it cannot. Nor can it when the last cycle this process ran to its end cost
     more than the points above the floor: a cycle of that cost would be stopped part-way, its
-    points spent for a snapshot that is not sent. With no such cycle (a single run, a dry run,
-    the watch's first) there is nothing to predict from, and the floor alone decides.
+    points spent for a snapshot that is not sent. That reason says what ends it: the points
+    that are enough, or the reset, when the cost is forgotten (``_current``).
+
+    With no such cycle (a single run, a dry run, the watch's first, the first after a reset)
+    there is nothing to predict from, and the floor alone decides. So it does when that cycle
+    cost more than the whole limit less the floor: it completed all the same (its points came
+    from more than one counter, or from both sides of a reset), a cycle of that cost can never
+    be predicted to fit, and holding to it would skip every cycle for ever. The cycle is run,
+    and the floor stops it if it must.
     """
+    remaining = budget.remaining
     if remaining < floor:
         return f"rate limit: {remaining} points are left, below the floor of {floor}"
-    if last_cost is not None and remaining - last_cost < floor:
+    if expected is None or expected.cost > budget.limit - floor:
+        return None
+    if remaining - expected.cost < floor:
+        reset = datetime.fromtimestamp(budget.reset, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         return (
             f"rate limit: {remaining} points are left and the last completed cycle cost "
-            f"{last_cost}, which would leave {remaining - last_cost}, below the floor of {floor}"
+            f"{expected.cost}, which would leave {remaining - expected.cost}, below the floor "
+            f"of {floor}; a cycle is run again once {floor + expected.cost} points are left, "
+            f"or once the limit has reset (at {reset}), whichever comes first"
         )
     return None
 

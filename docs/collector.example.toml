@@ -54,7 +54,7 @@ interval_s = 60
 
 # Attach rules (design D6): a session matching every matcher of a rule is attached to its epic.
 # The first rule that matches wins; a session no rule matches is attached by the pull request on
-# its branch, by a number in its branch or its name that names an issue of its repo, or by its
+# its branch, by its branch or its name naming an issue of its repo (README: the forms), or by its
 # crew lineage, in that order; else it is shown against its repo with the workstream unknown.
 # A rule on a crew's first session attaches every session it started. Matchers, at least one per rule: name and branch
 # (case-sensitive globs), repo (owner/name in any case, from the git remote of the session's

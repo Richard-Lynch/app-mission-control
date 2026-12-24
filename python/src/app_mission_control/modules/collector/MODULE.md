@@ -138,13 +138,24 @@ section: `owners`, `repos`, `interval_s`, `rate_limit_floor`) and, under `tests/
   - the points left less the cost of the last cycle this source ran to its end (kept in the
     source, so only a watch has one; a stopped or skipped cycle is not one) would be below
     the floor: `rate limit: <n> points are left and the last completed cycle cost <cost>,
-    which would leave <n - cost>, below the floor of <floor>`;
+    which would leave <n - cost>, below the floor of <floor>; a cycle is run again once
+    <floor + cost> points are left, or once the limit has reset (at <time, UTC>), whichever
+    comes first`. The cost is kept with the reset the look before its cycle named
+    (`rate_limit`'s `reset`), and forgotten once a look names a later reset or the clock
+    passes that one: the cycle after is run on the floor alone. A cost of more than the limit
+    less the floor is not predicted from at all, since no points left could fit it and every
+    cycle would be skipped for ever: the cycle is run, and the next case stops it if it must
+    (`test_a_cost_no_window_could_hold_is_not_predicted_from`,
+    `test_a_cost_is_forgotten_once_the_look_names_a_later_reset`,
+    `test_a_cost_is_forgotten_once_the_clock_passes_its_reset`);
   - an answer inside the cycle shows the points below the floor, or GitHub refuses a query
     for the rate limit: no further query is sent and nothing of the cycle is, `rate limit:
     <n> points are left, below the floor of <floor>, before any repo had been read in
-    detail` or `..., after <k> of <m> repos had been read in detail` (`rate limit: GitHub
-    refused a query, ...` for a refusal). A repo counts as read in detail when all its lists
-    were read before the stop.
+    detail`, `..., after <k> of <m> repos had been read in detail` or, when every repo was
+    read and the stop came after, `..., after all <m> repos had been read in detail, while
+    the sub-issues of open epics were being read` (`rate limit: GitHub refused a query, ...`
+    for a refusal). A repo counts as read in detail when all its lists were read before the
+    stop.
 - The budget (D19; the README has the measured costs).
   - `rate_limit_per_hour` is `cost * 3600 // (interval_s + the cycle's own seconds)`: the
     watch runs a cycle and then waits `interval_s` (`_watch_source` in `adapters/cli.py`), so

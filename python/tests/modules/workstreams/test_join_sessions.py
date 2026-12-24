@@ -256,6 +256,8 @@ BRANCH_REFERENCES = [
     "rocket#2",
     "acme/rocket#2",  # its owner/name too
     "ACME/Rocket#2",
+    "acme/rocket-2",
+    "2-way-merge",  # taken on trust: it has the form GitHub gives an issue's branch
 ]
 NO_BRANCH_REFERENCE = [
     # a number alone, or one that is no item in a workstream
@@ -279,6 +281,9 @@ NO_BRANCH_REFERENCE = [
     "v/2",
     "issues/2",
     "issue/2",
+    "issues-2",
+    "GH2",
+    "github.com/acme/rocket/issues/2",
     "issue-2.1",
     "issue-2-0",
     "#2.5",
@@ -369,6 +374,7 @@ NAME_REFERENCES = [
     "rocket-2",
     "Rocket#2 loop",  # a whole word of the name
     "review rocket_10",
+    "review Rocket#2 loop",
     "issue-2",
     "fix Issue-2 again",
     "GH-2",
@@ -392,6 +398,8 @@ NO_NAME_REFERENCE = [
     "rocket-2-upgrade",
     "issue-2-0",
     "issues-2",
+    "issue 2",
+    "GH2",
     "fix-issue-2",
     # another repo's item is not this repo's
     "launchpad-2",

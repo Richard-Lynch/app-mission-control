@@ -42,6 +42,47 @@ known: the views show it against that repo with the workstream unknown, and noth
 by guess. All of it is worked out from the two stored snapshots as they are: no evidence needs a
 field the collector does not already send.
 
+### A number that names an issue or PR (G12)
+
+Steps 3 and 4 read a number only in the session's own `repo`, which must be set, and only in
+these forms (`branch_numbers` and `name_numbers` in `domain/sessions.py`; the two tables are the
+design's, and `tests/modules/workstreams/test_join_sessions.py` holds every example of both).
+A number is 1 to 10 digits with no leading zero, written `N` here. A form is matched against
+the whole branch, or a whole word of the name (words are split at spaces): one found inside a
+longer branch or word is none. Letters in `issue`, `gh` and the repo's name are taken in any
+case. These are a reference, for a session in `acme/rocket`:
+
+| In       | Form                                                                                                         | Examples                              |
+| -------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| A branch | `N`, then `-` or `_`, then two letters at least, then anything but `/` (as GitHub names an issue's branch)   | `12-fix-the-loop`, `12_fix`           |
+| A branch | `issue-N`, `issue_N`, `gh-N` or `gh_N`, which ends there or goes on with `-` or `_` and a letter             | `issue-12`, `GH-12-loop`              |
+| A branch | `#N`, which ends there or goes on with `-` or `_` and a letter                                                | `#12`, `#12-fix`                      |
+| A branch | Any of those three after one prefix that ends in `/`                                                          | `feat/12-fix-the-loop`, `fix/#12`     |
+| A branch | The whole branch is the repo's name, or its `owner/name`, then `-`, `_` or `#`, then `N`                      | `rocket-12`, `acme/rocket#12`         |
+| A name   | The whole name is `#N`                                                                                        | `#12`                                 |
+| A name   | A word of it is `issue-N`, `issue_N`, `gh-N` or `gh_N`                                                        | `issue-12`, `fix Issue-12 again`      |
+| A name   | A word of it is the repo's name, then `-`, `_` or `#`, then `N`                                               | `rocket-12`, `review Rocket#12 loop`  |
+
+Everything else is not a reference, and these in particular:
+
+| Not a reference                                   | Examples                                                                                                                                             |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A number alone, or elsewhere in a word            | `12`, `fix-12`, `review-12`, `v2`, `2fast`, `02-fix`                                                                                                  |
+| A version or a counter                            | `release/2`, `release/2-0`, `2-0-stable`, `renovate/2-x`, `hotfix/1-2`, `user/2`, `#2.5`, `#2-0`, `issue-2-0`, `rocket-2-0`, `rocket-2.1`             |
+| The repo's name and a number, then more           | `rocket-2-upgrade` (and so `python-3-upgrade` in `acme/python`), `wip/rocket-12`                                                                      |
+| A date                                            | `2026-12-24-notes`                                                                                                                                    |
+| `#N` in a name that holds anything else           | `fix #12`, `attempt #2`, `take #2 of the fix`, `colour #2a2b2c`, `a#2b`                                                                               |
+| A leading number in a name                        | `12-fix-the-loop` as a name: nothing makes a session's name from an issue                                                                             |
+| Another repo's item                               | `launchpad#12`, `initech/api#12`, `initech/rocket#12`, `see api#12`, `sprocket#12`, `other-rocket-12`                                                 |
+| A form inside a longer branch, or a deeper one    | `fix-#12`, `fix-issue-12`, `feat/deep/12-fix`                                                                                                         |
+| Other ways to write an issue                      | `issues/12`, `issue/12`, `issues-12`, `issue 12` (two words), `GH12`, an issue's URL                                                                  |
+
+What is still taken on trust: a branch such as `3-way-merge` or `2026-plans` has the form
+GitHub gives an issue's branch, and is read as issue 3 or 2026 when the repo has that issue or PR
+in a workstream; and a name such as `rocket-2` is read as issue 2 where it may be the second
+session of a crew. Both attach only when the number names an item in a workstream, and an attach
+rule (step 1) comes first.
+
 ## The contract and the join
 
 `domain/models.py` is the read API's contract: every shape of section 5. One invented example per
@@ -68,7 +109,7 @@ Where the design leaves a case open, this is what the join does:
 | An epic whose children the snapshot lacks                                 | Still a workstream; progress counts what the snapshot has, and `missing` is the sub-issues GitHub counts that it lacks (G10), so 0 of 0 is flagged |
 | `attached_to` names an issue inside a workstream's tree                   | Attached to that workstream, reason `explicit`                                  |
 | `attached_to` names nothing in a workstream (or GitHub never reported)    | No evidence: the next kinds are tried in D6's order, then it is unattached      |
-| A session's branch or name holds a number (G12)                           | Evidence only in a form a convention writes as a reference (a branch that starts with it, `#12`, the repo's name then the number), only in the session's own repo, and only when `repo#n` is an issue or a PR in a workstream. A bare number is none |
+| A session's branch or name holds a number (G12)                           | Evidence only in one of G12's forms (above), matched against the whole branch or a whole word of the name, only in the session's own repo, and only when `repo#n` is an issue or a PR in a workstream. A bare number, a version, a date, a count in prose and another repo's item are none |
 | The numbers in a branch, or in a name, name two workstreams               | No evidence: nothing is picked, and the next kind is tried                      |
 | A session known only to be in a repo (its default branch, say)            | In no workstream, `attach_reason` null, also where the repo has one workstream: it keeps its `repo`, the views say "in this repo, workstream unknown", and a live one is counted in its repo's `unattached` row |
 | An issue's milestone is not in the snapshot                               | The node's `milestone` is null (there is no title to show)                      |

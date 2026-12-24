@@ -291,6 +291,8 @@ class RestRateLimit(Wire):
         class Budget(Wire):
             limit: int
             remaining: int
+            reset: int
+            """When the points come back, in seconds since 1970 (UTC)."""
 
         graphql: Budget
 
