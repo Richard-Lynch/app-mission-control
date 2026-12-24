@@ -10,9 +10,11 @@ import {
   filterTeams,
   flattenTeams,
   groupPulls,
+  matching,
+  placements,
   plural,
 } from '../domain/rules.ts';
-import type { Milestone } from '../domain/schemas.ts';
+import type { Milestone, Session } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { Empty, Frame } from './Frame.tsx';
 import { sessionName } from './looks.ts';
@@ -67,6 +69,39 @@ function SetAside({ count, reported }: { count: number | null; reported: boolean
       Not shown: {plural(count, 'session')} that the sessions tool lists in a state it does not
       know. {count === 1 ? 'It' : 'Each'} may be live.
     </p>
+  );
+}
+
+/**
+ * D6: where the sessions that pass the filters are known to work. A session attaches to a
+ * workstream by evidence only; one known only to be in a repo is counted against that repo, its
+ * workstream unknown, and never attached by guess.
+ */
+function Placed({ sessions }: { sessions: readonly Session[] }) {
+  const { attached, inRepo, nowhere } = placements(sessions);
+  const unknown = inRepo.reduce((total, row) => total + row.sessions, 0);
+  if (sessions.length === 0) {
+    return null;
+  }
+  return (
+    <section className="placed" aria-label="Where sessions work">
+      <p>
+        {attached} of {plural(sessions.length, 'session')} attached to a workstream by evidence.
+      </p>
+      {unknown > 0 && (
+        <>
+          <p>In a repo, workstream unknown: {plural(unknown, 'session')}.</p>
+          <ul aria-label="In a repo, workstream unknown">
+            {inRepo.map((row) => (
+              <li key={row.repo}>
+                {row.repo}: {row.sessions}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {nowhere > 0 && <p>In no repo and no workstream: {plural(nowhere, 'session')}.</p>}
+    </section>
   );
 }
 
@@ -133,6 +168,7 @@ export function SessionsView({
                 Showing {countMatches(shown)} of {plural(all.length, 'session')}
               </p>
               <SetAside count={state_unknown} reported={freshness.sessions !== null} />
+              <Placed sessions={matching(shown)} />
               {all.length === 0 ? (
                 <Empty
                   // "None is live" only when the snapshot counted none in a state the tool does

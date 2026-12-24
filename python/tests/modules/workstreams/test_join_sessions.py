@@ -1,5 +1,7 @@
 """Sessions attach by evidence only, first match wins (design D6, G5, G8), on invented data."""
 
+import pytest
+
 from app_mission_control.modules.snapshots.ports.models import (
     GithubIssue,
     GithubPull,
@@ -233,7 +235,217 @@ def test_a_pull_lists_every_session_on_its_head_branch_by_start() -> None:
     ]
 
 
-# --- step 3: crew lineage
+# --- step 3: the branch names an issue or a PR of its repo (G12)
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "2-fix-the-loop",  # as GitHub names a branch made from an issue
+        "2",
+        "2_fix",
+        "feat/2-fix-the-loop",  # after one prefix
+        "issue-2",
+        "fix/issue_2-loop",
+        "fix-#2",
+        "rocket-2",  # the repo's own name, then the number
+        "wip/Rocket-2-loop",
+        "10-follow-up",  # the number of a PR that is in the workstream
+    ],
+)
+def test_a_branch_that_names_an_issue_or_pull_of_its_repo_in_a_workstream_attaches(
+    branch: str,
+) -> None:
+    assert placed([session("s1", repo="acme/rocket", branch=branch)])["s1"] == (EPIC, "branch-ref")
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "fix-2",  # a number alone is not a reference
+        "v2",
+        "release-2.0",
+        "02-fix",  # no issue has a leading zero
+        "feat/deep/2-fix",  # only one prefix
+        "2fast",
+        "20-fix",  # another number: nothing is #20
+        "3-fix",  # an issue of the repo, in no workstream
+        "404-fix",  # no such issue
+        "launchpad-2",  # another repo's name: the number is read in the session's own repo
+        "sprocket-2",  # not the repo's name, only its end
+        "main",
+    ],
+)
+def test_a_branch_that_names_nothing_in_a_workstream_is_no_evidence(branch: str) -> None:
+    assert placed([session("s1", repo="acme/rocket", branch=branch)])["s1"] == (None, None)
+
+
+def test_a_number_is_read_in_the_sessions_own_repo_and_needs_one() -> None:
+    sessions = [
+        session("pad", repo="acme/launchpad", branch="2-fix"),
+        session("no-repo", branch="2-fix"),
+        session("elsewhere", repo="acme/zeppelin", branch="2-fix"),
+    ]
+    assert placed(sessions) == {
+        "pad": (OTHER, "branch-ref"),
+        "no-repo": (None, None),
+        "elsewhere": (None, None),
+    }
+
+
+def test_numbers_that_name_two_workstreams_are_no_evidence_and_nothing_is_picked() -> None:
+    issues = [
+        *ISSUES,
+        issue("acme/rocket#4", sub_issues_total=1),
+        issue("acme/rocket#5", parent="acme/rocket#4"),
+    ]
+    sessions = [
+        session("two", repo="acme/rocket", branch="2-and-#5"),
+        session("same", repo="acme/rocket", branch="2-and-#1"),  # both in one workstream
+        session("one-known", repo="acme/rocket", branch="2-and-#404"),  # the other names nothing
+    ]
+    assert placed(sessions, issues=issues) == {
+        "two": (None, None),
+        "same": (EPIC, "branch-ref"),
+        "one-known": (EPIC, "branch-ref"),
+    }
+
+
+# --- step 4: the name names an issue or a PR of its repo (G12)
+
+
+@pytest.mark.parametrize("name", ["fix #2", "#2", "rocket-2", "Rocket#2 loop", "review rocket_10"])
+def test_a_name_that_names_an_issue_or_pull_of_its_repo_in_a_workstream_attaches(name: str) -> None:
+    assert placed([session("s1", name=name, repo="acme/rocket")])["s1"] == (EPIC, "name-ref")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "2-fix-the-loop",  # a leading number is a branch's convention, not a name's
+        "review-2",
+        "rocket-2b",
+        "rocket-v2",
+        "#3",  # in no workstream
+        "launchpad-2",
+    ],
+)
+def test_a_name_that_names_nothing_in_a_workstream_is_no_evidence(name: str) -> None:
+    assert placed([session("s1", name=name, repo="acme/rocket")])["s1"] == (None, None)
+
+
+def test_a_name_names_nothing_without_a_repo() -> None:
+    assert placed([session("s1", name="#2")])["s1"] == (None, None)
+
+
+# --- the order of evidence (D6): first match wins
+
+
+def test_each_kind_of_evidence_wins_over_every_one_after_it() -> None:
+    """Explicit, then the PR's head branch, then the branch's number, then the name's, then
+    lineage: each session carries every kind from its own down, each pointing somewhere else."""
+    issues = [
+        *ISSUES,
+        *(
+            node
+            for number in (20, 30, 40)
+            for node in (
+                issue(f"acme/rocket#{number}", sub_issues_total=1),
+                issue(f"acme/rocket#{number + 1}", parent=f"acme/rocket#{number}"),
+            )
+        ),
+    ]
+    # The head branch of a PR in workstream #20 names an issue of #30; the names name #40.
+    head = pull("acme/rocket#12", head_ref="31-on-a-pull", closes=["acme/rocket#21"])
+    sessions = [
+        session("root", attached_to=OTHER),
+        session(
+            "explicit",
+            attached_to=EPIC,
+            repo="acme/rocket",
+            branch="31-on-a-pull",
+            name="#41",
+            parent_session_id="root",
+        ),
+        session(
+            "branch",
+            repo="acme/rocket",
+            branch="31-on-a-pull",
+            name="#41",
+            parent_session_id="root",
+        ),
+        session(
+            "branch-ref",
+            repo="acme/rocket",
+            branch="31-loose",
+            name="#41",
+            parent_session_id="root",
+        ),
+        session(
+            "name-ref", repo="acme/rocket", branch="main", name="#41", parent_session_id="root"
+        ),
+        session(
+            "lineage", repo="acme/rocket", branch="main", name="tidy", parent_session_id="root"
+        ),
+    ]
+    assert placed(sessions, pulls=[head], issues=issues) == {
+        "root": (OTHER, "explicit"),
+        "explicit": (EPIC, "explicit"),
+        "branch": ("acme/rocket#20", "branch"),
+        "branch-ref": ("acme/rocket#30", "branch-ref"),
+        "name-ref": ("acme/rocket#40", "name-ref"),
+        "lineage": (OTHER, "lineage"),
+    }
+
+
+def test_explicit_evidence_that_names_no_workstream_falls_through_to_the_next_kinds() -> None:
+    sessions = [
+        session("s1", attached_to="acme/rocket#3", repo="acme/rocket", branch="2-fix"),
+        session("s2", attached_to="acme/rocket#404", repo="acme/rocket", name="#2"),
+    ]
+    assert placed(sessions) == {"s1": (EPIC, "branch-ref"), "s2": (EPIC, "name-ref")}
+
+
+# --- weak evidence: in a repo, workstream unknown
+
+
+def test_a_session_known_only_to_be_in_a_repo_is_in_no_workstream_and_counted_in_its_repo() -> None:
+    """On the default branch of a repo that has workstreams: nothing says which it works on, so
+    it is not attached to one, even where the repo has only one. It keeps its repo."""
+    issues = ISSUES[:2]  # acme/rocket has exactly one workstream
+    sessions = [
+        session("on-main", repo="acme/rocket", branch="main", name="tidy-up"),
+        session("ended", repo="acme/rocket", branch="main", state="stopped"),
+        session("nowhere"),
+    ]
+    model = model_of(sessions, pulls=[], issues=issues)
+    assert {s.session_id: (s.repo, s.workstream, s.attach_reason) for s in model.sessions} == {
+        "on-main": ("acme/rocket", None, None),
+        "ended": ("acme/rocket", None, None),
+        "nowhere": (None, None, None),
+    }
+    assert [row.model_dump() for row in model.unattached] == [
+        {"repo": "acme/rocket", "open_issues": 0, "open_pulls": 0, "live_sessions": 1},
+        {"repo": None, "open_issues": 0, "open_pulls": 0, "live_sessions": 1},
+    ]
+
+
+# --- step 5: crew lineage
+
+
+def test_lineage_follows_an_ancestor_attached_by_its_branch_or_its_name() -> None:
+    sessions = [
+        session("lead", repo="acme/rocket", branch="2-fix"),
+        session("worker", parent_session_id="lead"),
+        session("named", repo="acme/launchpad", name="launchpad-2"),
+        session("helper", parent_session_id="named"),
+    ]
+    assert placed(sessions) == {
+        "lead": (EPIC, "branch-ref"),
+        "worker": (EPIC, "lineage"),
+        "named": (OTHER, "name-ref"),
+        "helper": (OTHER, "lineage"),
+    }
 
 
 def test_a_session_takes_the_workstream_of_its_nearest_attached_ancestor() -> None:

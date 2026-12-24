@@ -24,6 +24,24 @@ commands (`<app> workstreams ...`).
 | A4  | `/milestones`                    | `workstreams_milestones` | `MilestonesResponse` |
 | A5  | `/pulls`                         | `workstreams_pulls`      | `PullsResponse`      |
 
+## The order of evidence (D6)
+
+A session is attached to a workstream by the first of these that holds, and its `attach_reason`
+says which (`domain/sessions.py`):
+
+| Order | `attach_reason` | The evidence                                                                         |
+| ----- | --------------- | ------------------------------------------------------------------------------------ |
+| 1     | `explicit`      | The host's attach rules set `attached_to`, and it names an issue in a workstream     |
+| 2     | `branch`        | It is on the head branch, in the head repo, of a PR that belongs to a workstream (G5) |
+| 3     | `branch-ref`    | Its branch names an issue or PR of its own repo that is in a workstream (G12)        |
+| 4     | `name-ref`      | Its name does (G12)                                                                  |
+| 5     | `lineage`       | Its nearest ancestor attached by one of 1 to 4                                       |
+
+With none of them the session is in no workstream. Its `repo`, when set, is then all that is
+known: the views show it against that repo with the workstream unknown, and nothing attaches it
+by guess. All of it is worked out from the two stored snapshots as they are: no evidence needs a
+field the collector does not already send.
+
 ## The contract and the join
 
 `domain/models.py` is the read API's contract: every shape of section 5. One invented example per
@@ -49,7 +67,10 @@ Where the design leaves a case open, this is what the join does:
 | Has sub-issues (D5)                                                       | `sub_issues_total` above 0, or an issue in the snapshot names it as its parent  |
 | An epic whose children the snapshot lacks                                 | Still a workstream; progress counts what the snapshot has, and `missing` is the sub-issues GitHub counts that it lacks (G10), so 0 of 0 is flagged |
 | `attached_to` names an issue inside a workstream's tree                   | Attached to that workstream, reason `explicit`                                  |
-| `attached_to` names nothing in a workstream (or GitHub never reported)    | No evidence: the branch is tried, then lineage, then it is unattached           |
+| `attached_to` names nothing in a workstream (or GitHub never reported)    | No evidence: the next kinds are tried in D6's order, then it is unattached      |
+| A session's branch or name holds a number (G12)                           | Evidence only in a form a convention writes as a reference (a branch that starts with it, `#12`, the repo's name then the number), only in the session's own repo, and only when `repo#n` is an issue or a PR in a workstream. A bare number is none |
+| The numbers in a branch, or in a name, name two workstreams               | No evidence: nothing is picked, and the next kind is tried                      |
+| A session known only to be in a repo (its default branch, say)            | In no workstream, `attach_reason` null, also where the repo has one workstream: it keeps its `repo`, the views say "in this repo, workstream unknown", and a live one is counted in its repo's `unattached` row |
 | An issue's milestone is not in the snapshot                               | The node's `milestone` is null (there is no title to show)                      |
 | Two attention items with the same severity, title and ref                 | In the rules' order, R1 to R8                                                   |
 | Sessions whose parents form a cycle                                       | The earliest is listed as a root, so every session appears exactly once         |

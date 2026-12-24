@@ -232,6 +232,10 @@ class Pull(GithubPull):
     )
 
 
+type AttachReason = Literal["explicit", "branch", "branch-ref", "name-ref", "lineage"]
+"""The kinds of evidence that attach a session, strongest first (D6)."""
+
+
 class Session(SessionFields):
     """A session (section 4.2 without ``attached_to``), placed in its workstream (D6)."""
 
@@ -239,8 +243,15 @@ class Session(SessionFields):
         description="The later of last_agent_at and last_user_at; started_at when both are null."
     )
     workstream: WorkstreamId | None
-    attach_reason: Literal["explicit", "branch", "lineage"] | None = Field(
-        description="The evidence that attached it; null when it is unattached."
+    attach_reason: AttachReason | None = Field(
+        description=(
+            "The evidence that attached it, the first of these that holds (D6): explicit (the "
+            "host's attach rules), branch (it is on the head branch of a pull request in the "
+            "workstream), branch-ref (its branch names an issue or pull request of its repo "
+            "that is in the workstream), name-ref (its name does), lineage (its nearest "
+            "attached ancestor). Null when it is in no workstream: its repo, when it has one, "
+            "is then all that is known of where it works."
+        )
     )
 
 

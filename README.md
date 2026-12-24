@@ -205,7 +205,16 @@ The collector's command exits 1 when a source failed, and `make collect` then re
   the GitHub repo and branch that git reports in each session's working directory. Only metadata
   leaves the host: no prompt or reply text and no path (a directory is sent as its name). The
   `[sessions]` attach rules of the config pick a session's epic by its name, repo, account or
-  branch. When an account, some sessions or the approvals cannot be read, what was read is still
+  branch. A session is attached to a workstream by evidence only, the first of these that
+  holds, and the sessions view says which: (1) an attach rule; (2) it is on the head branch of
+  a pull request that closes an issue of the workstream; (3) its branch names an issue or
+  pull request of its repo that is in the workstream (`12-fix-the-loop`, `feat/12-fix`,
+  `issue-12`, `#12`, or the repo's name then the number); (4) its name does (`#12`, or the
+  repo's name then the number); (5) the session that started it is attached. A session with
+  none of these is not attached by guess: when it is in a repo it is shown against that repo
+  as "in this repo, workstream unknown". Most real sessions sit on a default branch, so an
+  attach rule is the way to say what a long-running session or a whole crew works on: one
+  rule on a crew's first session attaches every session it started. When an account, some sessions or the approvals cannot be read, what was read is still
   sent, marked partial, with the reason in its `errors`. A session `ccs` lists in its state
   `unknown` (it may be live, but its status word is one `ccs` does not recognise) is not sent as
   a session and does not make the snapshot partial: the snapshot says how many there are, and the

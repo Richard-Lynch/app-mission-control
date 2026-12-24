@@ -1,21 +1,31 @@
-"""Sessions placed in workstreams by evidence only (design D6, G5), and the forest by lineage.
+"""Sessions placed in workstreams by evidence only (design D6, G5, G12), and the forest by lineage.
 
-First match wins: an explicit ``attached_to``, then the session's branch (the head branch, in the
-PR's head repo, of a PR that belongs to a workstream), then crew lineage (the nearest ancestor
-attached by either of those). Anything else is unattached. An ``attached_to`` that names an issue
-in a workstream's tree attaches to that workstream; one that names nothing in a workstream is no
-evidence, and the next step is tried.
+First match wins, strongest evidence first:
+
+1. ``explicit``: an ``attached_to`` set by the host's attach rules.
+2. ``branch``: the session is on the head branch, in the PR's head repo, of a PR that belongs
+   to a workstream (G5).
+3. ``branch-ref``: its branch names an issue or PR of its own repo that is in a workstream
+   (G12).
+4. ``name-ref``: its name does (G12).
+5. ``lineage``: the nearest ancestor attached by one of those four.
+
+Anything else is in no workstream: a session whose repo is known is then in that repo with its
+workstream unknown, and nothing guesses further. An ``attached_to`` that names an issue in a
+workstream's tree attaches to that workstream; evidence that names nothing in a workstream is
+none, and the next step is tried.
 """
 
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
-from typing import Literal
 
 from app_mission_control.modules.snapshots.ports.models import (
     GithubPull,
     SessionRecord,
 )
 from app_mission_control.modules.workstreams.domain.models import (
+    AttachReason,
     Pull,
     Session,
     SessionNode,
@@ -27,7 +37,6 @@ from app_mission_control.modules.workstreams.domain.order import (
     session_key,
 )
 
-type AttachReason = Literal["explicit", "branch", "lineage"]
 type Attachment = tuple[str, AttachReason]
 type Branch = tuple[str, str]
 """A repo and a branch in it."""
@@ -103,16 +112,95 @@ def _attach_directly(
         if pull.workstream is not None and branch is not None:
             by_branch.setdefault(branch, pull.workstream)
 
+    # What a number in a repo is in: an issue's workstream, else that of the PR with the number.
+    placed_refs = {pull.ref: pull.workstream for pull in pulls if pull.workstream is not None}
+    placed_refs.update(workstream_of)
+
     direct: dict[str, Attachment] = {}
     for record in records:
-        explicit = None if record.attached_to is None else workstream_of.get(record.attached_to)
-        if explicit is not None:
-            direct[record.session_id] = (explicit, "explicit")
-        elif record.repo is not None and record.branch is not None:
-            workstream = by_branch.get((record.repo, record.branch))
-            if workstream is not None:
-                direct[record.session_id] = (workstream, "branch")
+        found = _own_evidence(record, by_branch, workstream_of, placed_refs)
+        if found is not None:
+            direct[record.session_id] = found
     return direct
+
+
+def _own_evidence(
+    record: SessionRecord,
+    by_branch: Mapping[Branch, str],
+    workstream_of: Mapping[str, str],
+    placed_refs: Mapping[str, str],
+) -> Attachment | None:
+    """The strongest evidence the session itself carries, in D6's order; None when it has none."""
+    if record.attached_to is not None and record.attached_to in workstream_of:
+        return workstream_of[record.attached_to], "explicit"
+    if record.repo is None:
+        return None  # a number names nothing without the repo it is in
+    if record.branch is not None:
+        on_head = by_branch.get((record.repo, record.branch))
+        if on_head is not None:
+            return on_head, "branch"
+        named = _one_workstream(
+            record.repo, branch_numbers(record.branch, record.repo), placed_refs
+        )
+        if named is not None:
+            return named, "branch-ref"
+    if record.name is not None:
+        named = _one_workstream(record.repo, name_numbers(record.name, record.repo), placed_refs)
+        if named is not None:
+            return named, "name-ref"
+    return None
+
+
+# G12: how a branch or a name names an issue or PR of the session's repo. A number alone is not
+# a reference ("v2", "review-12", a date): it is one only where a convention writes it as one.
+_NUMBER = r"([1-9][0-9]{0,9})"
+"""An issue or PR number: no leading zero, 10 digits at most (the contract's own bound)."""
+_HASH = re.compile(rf"#{_NUMBER}(?![0-9])")
+"""``#12``, as GitHub writes a reference."""
+_LEADING = re.compile(rf"(?:[^/]+/)?(?:issue[-_])?{_NUMBER}(?=[-_]|$)")
+"""A branch that starts with the number, as GitHub names a branch made from an issue
+(``12-fix-the-loop``), also after one prefix (``feat/12-fix-the-loop``) or ``issue-``."""
+
+
+def _after_repo_name(repo: str) -> re.Pattern[str]:
+    """``rocket-12`` or ``rocket#12`` for ``acme/rocket``: the repo's own name, then the number."""
+    name = re.escape(repo.rsplit("/", 1)[-1])
+    return re.compile(rf"(?<![A-Za-z0-9]){name}[-_#]{_NUMBER}(?![0-9A-Za-z])", re.IGNORECASE)
+
+
+def _numbers(patterns: Sequence[re.Pattern[str]], text: str) -> Iterator[str]:
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            yield match.group(1)
+
+
+def branch_numbers(branch: str, repo: str) -> list[str]:
+    """The numbers ``branch`` names as issues or PRs of ``repo`` (G12), each once, as digits."""
+    leading = _LEADING.match(branch)
+    found = [] if leading is None else [leading.group(1)]
+    return list(dict.fromkeys([*found, *_numbers((_HASH, _after_repo_name(repo)), branch)]))
+
+
+def name_numbers(name: str, repo: str) -> list[str]:
+    """The numbers a session's ``name`` names as issues or PRs of ``repo`` (G12), as digits.
+
+    A name is a label a person or a tool gave: only ``#12`` and the repo's own name followed by
+    the number count. A leading number does not, as it does in a branch: nothing makes a name
+    from an issue.
+    """
+    return list(dict.fromkeys(_numbers((_HASH, _after_repo_name(repo)), name)))
+
+
+def _one_workstream(
+    repo: str, numbers: Sequence[str], placed_refs: Mapping[str, str]
+) -> str | None:
+    """The one workstream the numbers name in ``repo``; None when they name none, or several.
+
+    A number that is no issue or PR of the repo in a workstream names nothing. Numbers that name
+    two workstreams do not say which the session works on: that is no evidence, never a pick.
+    """
+    named = {placed_refs[ref] for number in numbers if (ref := f"{repo}#{number}") in placed_refs}
+    return next(iter(named)) if len(named) == 1 else None
 
 
 def place_sessions(

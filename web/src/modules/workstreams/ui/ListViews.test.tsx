@@ -86,7 +86,7 @@ describe('sessions and teams', () => {
     expect(lead).toHaveTextContent('Busy');
     expect(lead).toHaveTextContent('Last active 3 min ago, account a1, background');
     expect(lead).toHaveTextContent(
-      'acme/rocket on feat/guidance-loop, in acme/rocket#1 by its branch',
+      'acme/rocket on feat/guidance-loop, in acme/rocket#1 by the pull request on its branch',
     );
     expect(lead).toHaveTextContent('1 approval pending');
     expect(lead).toHaveClass('row--act');
@@ -109,8 +109,77 @@ describe('sessions and teams', () => {
     expect(survey).toHaveTextContent('Approvals unknown');
 
     const unnamed = row('Unnamed 33333333');
-    expect(unnamed).toHaveTextContent('acme/launchpad on main, in no workstream');
+    // Weak evidence: it is in a repo, and no workstream is guessed for it.
+    expect(unnamed).toHaveTextContent('acme/launchpad on main: in this repo, workstream unknown');
     expect(unnamed).toHaveTextContent('Remote control down');
+  });
+
+  test('each kind of evidence that attaches a session is said in its row', async () => {
+    const lead = exampleItem(examples.sessions.teams, '22222222-2222-4222-8222-222222222222');
+    const by = (attach_reason: SessionNode['attach_reason'], name: string): SessionNode => ({
+      ...lead,
+      session_id: name,
+      name,
+      attach_reason,
+      children: [],
+    });
+    await sessions('all', null, [
+      by('explicit', 'ruled'),
+      by('branch', 'on-a-pull'),
+      by('branch-ref', 'numbered-branch'),
+      by('name-ref', 'numbered-name'),
+      by('lineage', 'child'),
+    ]);
+    const said = (name: string) => screen.getByText(name).closest('.row');
+    expect(said('ruled')).toHaveTextContent('in acme/rocket#1 by an attach rule');
+    expect(said('on-a-pull')).toHaveTextContent(
+      'in acme/rocket#1 by the pull request on its branch',
+    );
+    expect(said('numbered-branch')).toHaveTextContent(
+      'in acme/rocket#1 by the number in its branch',
+    );
+    expect(said('numbered-name')).toHaveTextContent('in acme/rocket#1 by the number in its name');
+    expect(said('child')).toHaveTextContent('in acme/rocket#1 through its parent');
+  });
+
+  test('sessions known only to be in a repo are a group of their own, per repo', async () => {
+    const unnamed = exampleItem(examples.sessions.teams, '33333333-3333-4333-8333-333333333333');
+    const loose = (session_id: string, repo: string | null): SessionNode => ({
+      ...unnamed,
+      session_id,
+      repo,
+      repo_dir: 'scratch',
+      branch: repo === null ? null : 'main',
+    });
+    await sessions('all', null, [
+      ...examples.sessions.teams,
+      loose('a', 'acme/rocket'),
+      loose('b', 'acme/launchpad'),
+      loose('c', null),
+      loose('d', null),
+    ]);
+    const placed = region('Where sessions work');
+    expect(placed.getByText('3 of 8 sessions attached to a workstream by evidence.')).toBeVisible();
+    expect(placed.getByText('In a repo, workstream unknown: 3 sessions.')).toBeVisible();
+    const repos = within(placed.getByRole('list', { name: 'In a repo, workstream unknown' }));
+    expect(repos.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'acme/launchpad: 2',
+      'acme/rocket: 1',
+    ]);
+    expect(placed.getByText('In no repo and no workstream: 2 sessions.')).toBeVisible();
+    // A session in no repo says so in its row, and is attached to nothing.
+    const nowhere = [...document.querySelectorAll('.tree .row')].at(-1);
+    expect(nowhere).toHaveTextContent('Directory scratch, in no repo and no workstream');
+  });
+
+  test('the group counts the sessions the filters show, and is absent with none', async () => {
+    await sessions('busy');
+    const placed = region('Where sessions work');
+    expect(placed.getByText('1 of 1 session attached to a workstream by evidence.')).toBeVisible();
+    expect(placed.queryByRole('list')).toBeNull();
+    cleanup();
+    await sessions('all', null, []);
+    expect(screen.queryByRole('region', { name: 'Where sessions work' })).toBeNull();
   });
 
   test('a session waiting on the reader says so', async () => {

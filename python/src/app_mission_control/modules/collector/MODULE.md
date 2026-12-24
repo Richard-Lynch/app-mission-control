@@ -202,6 +202,14 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
   partial. It has no end time: `ended_at` is the last update
   of a session that is not live. Its remote-control dash and `?` are `none`. A name that is empty
   or only the session's id is null. Lineage is a row's `crew.parent`.
+- Evidence for attaching a session (D6) and what of it this source sends. The app attaches by,
+  in order: the host's attach rules (`attached_to`, worked out here and sent as their result
+  alone), the PR on the session's branch, a number in its branch, a number in its name, then
+  crew lineage. For those the app reads five fields this source already sent before that
+  order existed: `attached_to`, `repo`, `branch`, `name` and `parent_session_id`. Nothing was
+  added to the snapshot for it, and nothing else of a session is read for it: not the working
+  directory's path (a session whose directory is gone has no `repo`, even where its path
+  shows which checkout it was in), not a prompt, not a transcript.
 - `repo` and `branch` come from git in the working directory (`remote get-url origin`, then
   `symbolic-ref`), once per directory and only for sessions that are sent; a directory that is
   gone, is not a checkout or has no GitHub `origin` gives nulls, a detached head no branch.

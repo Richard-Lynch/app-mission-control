@@ -237,7 +237,8 @@ const sessionFields = {
   ended_at: Timestamp.nullable(),
   last_activity_at: Timestamp,
   workstream: ItemRef.nullable(),
-  attach_reason: z.enum(['explicit', 'branch', 'lineage']).nullable(),
+  /** The evidence that attached it, strongest first (D6); null when it is in no workstream. */
+  attach_reason: z.enum(['explicit', 'branch', 'branch-ref', 'name-ref', 'lineage']).nullable(),
 };
 /** A session (section 4.2 without `attached_to`), placed in its workstream (D6). */
 export const Session = z.strictObject(sessionFields);
