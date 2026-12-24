@@ -92,6 +92,13 @@ def references(file: Path) -> dict[str, str]:
                 f"collector-tokens: [github.tokens] of {file}: the value for {owner} is "
                 "not an op:// reference (a token itself never goes in this file)"
             )
+        if reference.removeprefix("op://").count("/") not in (2, 3):
+            raise SystemExit(
+                f"collector-tokens: [github.tokens] of {file}: the reference for {owner} "
+                "is not one `op read` takes: after op:// it is vault/item/field, or "
+                "vault/item/section/field. A vault or item whose name holds a `/` is named "
+                "by its id (`op item get <name> --format json` shows it)"
+            )
         found[owner.lower()] = reference
     return found
 
@@ -151,7 +158,8 @@ def tokens() -> int:
             failed += 1
             print(
                 f"collector-tokens: FAILED for {owner}: `op read` gave no token (is `op` "
-                "installed and signed in, and is the reference in the config right?); "
+                "installed and signed in, and is the reference in the config one `op read` "
+                "takes? A vault or item whose name holds a `/` is named by its id); "
                 "its file is left as it was",
                 file=sys.stderr,
             )

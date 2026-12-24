@@ -384,6 +384,11 @@ def test_collector_tokens_without_op_fails_for_every_owner(
         ("[github.tokens]\n", "names no token: add a [github.tokens] table"),
         (f'[github.tokens]\nacme = "{ACME_TOKEN}"\n', "is not an op:// reference"),
         ("[github.tokens]\nacme = 5\n", "every value a reference in quotes"),
+        (
+            '[github.tokens]\nacme = "op://Example-Vault/folder/of/acme-read-only/password"\n',
+            "is not one `op read` takes: after op:// it is vault/item/field",
+        ),
+        ('[github.tokens]\nacme = "op://Example-Vault/acme-read-only"\n', "is not one `op read`"),
         (f'[github.tokens]\n"a/b" = "{ACME_REF}"\n', "every key is an owner"),
     ],
 )

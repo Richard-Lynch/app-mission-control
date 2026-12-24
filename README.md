@@ -86,29 +86,29 @@ make local-up           # now also starts the collector; says "collector: on" or
 | --- | --- |
 | 1. Make the tokens | On GitHub: Settings, Developer settings, Fine-grained tokens. One token **per owner** whose repos the config scans (your account, and each organisation: a fine-grained token reaches one owner only). Resource owner: that owner. Repository access: all repositories, or the ones you scan. Permissions: the table below, all **read-only**. Give it an expiry. |
 | 2. Store them | Put each in 1Password first, as the `password` of an item of its own. The token is then never typed or pasted anywhere else. |
-| 3. Name them | In `~/.config/app-mission-control/collector.toml`, a `[github.tokens]` table with one line per owner: the owner, and the reference `op read` takes (`op://<vault>/<item>/password`). [docs/collector.example.toml](docs/collector.example.toml) has an invented one. The file holds where a token is kept, never a token; `make collector-tokens` refuses a value that is not an `op://` reference, without repeating it. |
+| 3. Name them | In `~/.config/app-mission-control/collector.toml`, a `[github.tokens]` table with one line per owner: the owner, and the reference `op read` takes (`op://<vault>/<item>/password`). [docs/collector.example.toml](docs/collector.example.toml) has an invented one. `op` takes exactly three or four parts after `op://` (vault, item, an optional section, field): a vault or item whose name holds a `/` is named by its id instead (`op item get <name> --format json` shows it). The file holds where a token is kept, never a token; `make collector-tokens` refuses a value that is not an `op://` reference, without repeating it. |
 | 4. `make collector-tokens` | Runs `op read` for each line and writes each token to a file named after its owner (lower case), `0600`, in `${XDG_STATE_HOME:-~/.local/state}/app-mission-control/github-tokens/` (`COLLECTOR_TOKENS_DIR` names another). It prints which owners were written, never a token and nothing `op` wrote; a token it cannot read is reported and its file left as it was. It needs the 1Password command line (`op`) signed in. |
 | 5. `make local-up` | Finds the token directory and the config, and starts the `collector` and `egress` services with the app. Without a token directory, a token in it or a config file, it starts the app alone and prints `collector: off` with the reason. |
 
-**Permissions of each token** (repository permissions, read-only; no account or organisation
-permission):
+**Permissions of each token** (repository permissions, all read-only; no account or
+organisation permission):
 
-| Permission | What the collector reads with it |
+| Permission | Why it is on the list |
 | --- | --- |
-| Metadata | every request needs it: repos, their names and default branches |
+| Metadata | GitHub requires it of every fine-grained token: repos, their names and default branches |
 | Issues | issues, labels, assignees, milestones, sub-issues and blocked-by |
 | Pull requests | pull requests, their review state and the issues they close |
-| Contents | a pull request's head commit, which its checks hang from |
-| Commit statuses | the commit statuses in a pull request's check state |
-| Actions | the check runs of workflows in a pull request's check state |
+| Contents, Commit statuses, Actions | for a pull request's check state (`statusCheckRollup`: the commit statuses and check runs on its head commit) |
 
-A complete cycle has been run with exactly these six. Which of the last three the check state
-needs has **not** been proved one by one: the end-to-end test's invented GitHub does not model
-permissions, and narrowing them needs a token per combination. It is tracked with the move to
-the organisation's App in
+**Not proved yet:** that a cycle with exactly these is complete, and which of the last three the
+check state needs. The end-to-end test's invented GitHub does not model permissions, GitHub's
+documentation does not list what each GraphQL field needs of a fine-grained token, and no cycle
+has been run with real tokens. The first real run settles the first; narrowing the last three
+needs a token per combination, and is a criterion of
 [issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52). A token that lacks
-one shows up as entries in the snapshot's `errors` (the dashboard marks the source partial), in
-fixed words: `GitHub refused access`.
+a permission the collector needs shows as entries in the snapshot's `errors` (the dashboard
+marks GitHub partial), in fixed words such as `GitHub refused access`; a pull request whose
+checks could not be read is never shown as passing.
 
 **What the service is given.** The directory of your config file and the token directory, both
 mounted read-only, and nothing else of the host. So keep `collector.toml` in a directory of
