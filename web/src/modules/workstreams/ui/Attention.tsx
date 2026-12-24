@@ -1,14 +1,18 @@
-// The attention list (U2): what needs the reader, in full, above what is only worth a look, which
-// is folded into one group per rule so that a long backlog never stands between the reader and
-// what needs them. On the overview it can be scoped to chosen owners or repos; the scope is in the
-// URL (route.ts), so a scoped overview can be reloaded or bookmarked.
+// The attention list (U2): what needs the reader above what is only worth a look, each grouped per
+// rule. A long group of what needs the reader shows its first rows and folds the rest; a long
+// group of what is only worth a look is one line behind its count, so that a backlog never stands
+// between the reader and what needs them, nor between them and the workstreams (W1, W10). On the
+// overview the list can be scoped to chosen owners or repos and filtered by rule; both are in the
+// URL (route.ts), with the folds, so the overview as the reader left it can be reloaded or linked.
 //
-// Nothing here changes data. A group's button only shows or hides its rows, and a scope choice is
-// a link to the same view under another scope.
-import { useContext, useId, useState } from 'react';
+// Nothing here changes data. A group's button only shows or hides its rows, a scope choice is
+// a link to the same view under another scope, and the rule filter writes the address.
+import { useContext } from 'react';
 
+import { FOLD_OVER, RULE_FILTER, chosenFrom, filterRows } from '../domain/filters.ts';
 import type { Scope, ScopeChoice } from '../domain/rules.ts';
 import {
+  RULE_TITLES,
   attentionRepo,
   emptyText,
   groupByRule,
@@ -19,22 +23,25 @@ import {
   toggleScope,
 } from '../domain/rules.ts';
 import type { AttentionItem, AttentionRule, Freshness, Severity } from '../domain/schemas.ts';
-import { SOURCES } from '../domain/schemas.ts';
+import { AttentionRule as AttentionRules, SOURCES } from '../domain/schemas.ts';
+import { Choose } from './Filters.tsx';
+import { FoldButton, FoldedRows } from './Fold.tsx';
+import { useFold, useShown } from './folds.ts';
 import type { Shape } from './parts.tsx';
 import { Mark, Out, Section } from './parts.tsx';
 import { Refreshed } from './refreshed.ts';
-import { OVERVIEW_HREF, overviewHref, sessionsHref, workstreamHref } from './route.ts';
+import {
+  OVERVIEW_HREF,
+  filterHref,
+  go,
+  queryOf,
+  scopeHref,
+  sessionsHref,
+  useHash,
+  workstreamHref,
+} from './route.ts';
 
-const RULES: Record<AttentionRule, string> = {
-  'stale-source': 'No fresh data',
-  'partial-source': 'Partial data',
-  'pr-failing': 'Checks failing',
-  'pr-ready': 'Ready to merge',
-  'session-waiting': 'Waiting on you',
-  'session-failed': 'Session failed',
-  'issue-ready': 'Ready to start',
-  'issue-orphan': 'In no workstream',
-};
+const RULES = RULE_TITLES;
 
 const SEVERITIES: Record<Severity, { title: string; shape: Shape }> = {
   act: { title: 'Needs you', shape: 'alert' },
@@ -42,10 +49,11 @@ const SEVERITIES: Record<Severity, { title: string; shape: Shape }> = {
 };
 
 /**
- * A watch-level group that first appears with at most this many items starts open: folding two
- * rows away saves no room and costs a press. A longer one starts folded, behind its count.
+ * A group that first appears with at most this many items starts open: folding two rows away
+ * saves no room and costs a press. A longer one starts folded: behind its count when it is only
+ * worth a look, to its first rows when it needs the reader.
  */
-export const OPEN_UP_TO = 5;
+export const OPEN_UP_TO = FOLD_OVER;
 
 function AttentionSubject({ item }: { item: AttentionItem }) {
   if (item.url !== null) {
@@ -112,27 +120,47 @@ function Group({
   items: readonly AttentionItem[];
   inWorkstream: boolean;
 }) {
-  // Decided once, by the group's size when it first appears (under each scope: see its key).
-  // After that only a press changes it, whatever the next poll counts: a group being read never
-  // folds itself, and none springs open.
-  const [open, setOpen] = useState(() => items.length <= OPEN_UP_TO);
-  const id = useId();
+  // Decided once, by the group's size when it first appears (under each scope and rule: see its
+  // key). After that only a press changes it, whatever the next poll counts: a group being read
+  // never folds itself, and none springs open. The press is in the address (Fold.tsx).
+  const fold = useFold(rule, items.length <= OPEN_UP_TO);
   return (
     <li className="group">
       <h4>
-        <button
-          type="button"
-          className="fold"
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
+        <FoldButton fold={fold}>
           {RULES[rule]} <span className="count">{items.length}</span>
-        </button>
+        </FoldButton>
       </h4>
-      {open && <Rows id={id} label={RULES[rule]} items={items} inWorkstream={inWorkstream} />}
+      {fold.open && (
+        <Rows id={fold.panel} label={RULES[rule]} items={items} inWorkstream={inWorkstream} />
+      )}
+    </li>
+  );
+}
+
+/**
+ * One rule's items that need the reader: all of a short group, the first rows of a long one with
+ * the rest behind one button that counts them (W10).
+ */
+function ActGroup({
+  rule,
+  items,
+  inWorkstream,
+}: {
+  rule: AttentionRule;
+  items: readonly AttentionItem[];
+  inWorkstream: boolean;
+}) {
+  return (
+    <li className="group">
+      <h4>
+        {RULES[rule]} <span className="count">{items.length}</span>
+      </h4>
+      <FoldedRows id={rule} title={RULES[rule]} items={items}>
+        {(shown, panel) => (
+          <Rows id={panel} label={RULES[rule]} items={shown} inWorkstream={inWorkstream} />
+        )}
+      </FoldedRows>
     </li>
   );
 }
@@ -148,6 +176,7 @@ function Choices({
   choices: readonly ScopeChoice[];
   scope: Scope;
 }) {
+  const hash = useHash();
   return (
     choices.length > 0 && (
       <ul className="picks" aria-label={title}>
@@ -156,7 +185,7 @@ function Choices({
             {/* A link, not a checkbox: choosing is going to the same view under another scope. */}
             <a
               className="pick"
-              href={overviewHref(toggleScope(scope, kind, name))}
+              href={scopeHref(hash, toggleScope(scope, kind, name))}
               aria-current={chosen ? 'true' : undefined}
             >
               {chosen && <Mark shape="check" />}
@@ -174,36 +203,50 @@ function needsReader(items: readonly AttentionItem[]): number {
 }
 
 /**
- * What the list is scoped to, in words, with how many items that need the reader the scope leaves
- * out, and the owners and repos to scope it to, on demand.
+ * What the list is narrowed to, in words: the scope, with how many items that need the reader it
+ * leaves out, and the rule; then the rule to filter by, and the owners and repos to scope it to,
+ * on demand.
  */
 function ScopeBar({
   items,
+  inScope: scopedItems,
   shown,
   scope,
+  rule,
 }: {
   items: readonly AttentionItem[];
+  /** The items under the scope, before the rule filter. */
+  inScope: readonly AttentionItem[];
   shown: readonly AttentionItem[];
   scope: Scope;
+  /** The rule the list is filtered by, or null. */
+  rule: string | null;
 }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
+  const fold = useShown('scope');
   const scoped = isScoped(scope);
   const { owners, repos } = scopeChoices(items, scope);
-  if (owners.length === 0 && repos.length === 0) {
-    // No item names a repo and none is chosen: there is nothing to scope to.
+  const rules = RULE_FILTER.options(items);
+  const placed = owners.length > 0 || repos.length > 0;
+  if (!placed && rule === null && rules.length < 2) {
+    // No item names a repo and none is chosen, and there are no two rules to tell apart: there
+    // is nothing to narrow the list to.
     return null;
   }
   const unplaced = shown.filter((item) => attentionRepo(item) === null).length;
-  // What needs the reader and is not shown: a scope narrows the list, never what is known of it.
-  const outside = needsReader(items) - needsReader(shown);
+  // What needs the reader and the scope leaves out: a scope narrows the list, never what is
+  // known of it.
+  const outside = needsReader(items) - needsReader(scopedItems);
+  const named = AttentionRules.options.find((option) => option === rule);
+  const ruleWords = named === undefined ? '' : `under the rule ${RULES[named]}`;
   return (
     <div className="scope">
       <p className="tally" role="status">
-        {scoped ? (
+        {scoped || rule !== null ? (
           <>
-            Showing {shown.length} of {plural(items.length, 'item')}, scoped to{' '}
-            {[...scope.owners, ...scope.repos].join(', ')}.
+            Showing {shown.length} of {plural(items.length, 'item')},{' '}
+            {scoped && `scoped to ${[...scope.owners, ...scope.repos].join(', ')}`}
+            {scoped && rule !== null && ', '}
+            {ruleWords}.
             {outside > 0 && (
               <>
                 {' '}
@@ -223,22 +266,30 @@ function ScopeBar({
           <>Showing all {plural(items.length, 'item')}, from every owner and repo.</>
         )}
       </p>
-      <button
-        type="button"
-        className="fold"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => {
-          setOpen(!open);
-        }}
-      >
-        Scope to owners or repos
-      </button>
-      {open && (
-        <div id={id} className="scope-picks">
-          <Choices title="Owners" kind="owners" choices={owners} scope={scope} />
-          <Choices title="Repos" kind="repos" choices={repos} scope={scope} />
+      {(rules.length > 1 || rule !== null) && (
+        <div className="filters" role="group" aria-label="Filters">
+          <Choose
+            label={RULE_FILTER.label}
+            any={RULE_FILTER.any}
+            value={rule}
+            options={rules}
+            missing="no item has it"
+            onChoose={(value) => {
+              go(filterHref(window.location.hash, RULE_FILTER.param, value));
+            }}
+          />
         </div>
+      )}
+      {placed && (
+        <>
+          <FoldButton fold={fold}>Scope to owners or repos</FoldButton>
+          {fold.open && (
+            <div id={fold.panel} className="scope-picks">
+              <Choices title="Owners" kind="owners" choices={owners} scope={scope} />
+              <Choices title="Repos" kind="repos" choices={repos} scope={scope} />
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -246,8 +297,8 @@ function ScopeBar({
 
 /**
  * The attention list: what needs the reader (`act`) always above what is only worth a look
- * (`watch`), whatever order the items arrive in. Every `act` item is listed; the `watch` items are
- * grouped per rule, each group behind its count.
+ * (`watch`), whatever order the items arrive in, each grouped per rule. A group of `act` items
+ * shows its first rows at least; a group of `watch` items is behind its count.
  */
 export function Attention({
   items,
@@ -263,19 +314,30 @@ export function Attention({
   scope?: Scope | undefined;
 }) {
   const refreshed = useContext(Refreshed);
-  const shown = scope === undefined ? items : items.filter((item) => inScope(item, scope));
-  const act = shown.filter((item) => item.severity === 'act');
+  const hash = useHash();
+  const scoped = scope === undefined ? items : items.filter((item) => inScope(item, scope));
+  // The rule filter is the overview's, with the scope: a workstream's own list is short.
+  const chosen = scope === undefined ? {} : chosenFrom([RULE_FILTER], queryOf(hash));
+  const rule = chosen[RULE_FILTER.param] ?? null;
+  const shown = filterRows([RULE_FILTER], scoped, chosen);
+  const act = groupByRule(shown.filter((item) => item.severity === 'act'));
   const watch = groupByRule(shown.filter((item) => item.severity === 'watch'));
-  const scopeKey = scope === undefined ? '' : [...scope.owners, '', ...scope.repos].join(' ');
+  const acts = act.reduce((total, group) => total + group.items.length, 0);
+  const scopeKey =
+    scope === undefined ? '' : [...scope.owners, '', ...scope.repos, '', rule ?? ''].join(' ');
   return (
     <Section title="Attention" count={shown.length}>
-      {scope !== undefined && <ScopeBar items={items} shown={shown} scope={scope} />}
+      {scope !== undefined && (
+        <ScopeBar items={items} inScope={scoped} shown={shown} scope={scope} rule={rule} />
+      )}
       {shown.length === 0 && (
         <p className="empty">
           {emptyText(
             items.length === 0
               ? 'Nothing needs you right now.'
-              : 'Nothing in this scope needs you right now.',
+              : rule === null
+                ? 'Nothing in this scope needs you right now.'
+                : `No item matches these filters: they hide ${items.length === 1 ? 'the 1 item there is' : `all ${plural(items.length, 'item')}`}.`,
             freshness,
             SOURCES,
             refreshed,
@@ -286,22 +348,32 @@ export function Attention({
         <div className="attention attention--act">
           <h3>
             <Mark shape={SEVERITIES.act.shape} />
-            {SEVERITIES.act.title} <span className="count">{act.length}</span>
+            {SEVERITIES.act.title} <span className="count">{acts}</span>
           </h3>
-          <Rows label={SEVERITIES.act.title} items={act} inWorkstream={inWorkstream} />
+          <ul className="groups" aria-label={SEVERITIES.act.title}>
+            {act.map((group) => (
+              <ActGroup
+                key={`${group.rule} ${scopeKey}`}
+                rule={group.rule}
+                items={group.items}
+                inWorkstream={inWorkstream}
+              />
+            ))}
+          </ul>
         </div>
       )}
       {watch.length > 0 && (
         <div className="attention attention--watch">
           <h3>
             <Mark shape={SEVERITIES.watch.shape} />
-            {SEVERITIES.watch.title} <span className="count">{shown.length - act.length}</span>
+            {SEVERITIES.watch.title} <span className="count">{shown.length - acts}</span>
           </h3>
           <ul className="groups" aria-label={SEVERITIES.watch.title}>
             {watch.map((group) => (
               <Group
-                // By the scope too: under another scope it is another list, so its groups
-                // start by their size again and none is left open with what was not asked for.
+                // By the scope and the rule too: under another it is another list, so its
+                // groups start by their size again and none is left open with what was not
+                // asked for.
                 key={`${group.rule} ${scopeKey}`}
                 rule={group.rule}
                 items={group.items}

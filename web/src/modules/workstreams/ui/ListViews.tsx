@@ -2,6 +2,16 @@
 // for its question (who is running on what, where each milestone is, which PRs need what).
 import { useCallback } from 'react';
 
+import {
+  MILESTONE_FILTERS,
+  PULL_FILTERS,
+  chosenFrom,
+  filterRows,
+  isFiltered,
+  noMatch,
+  pullText,
+  textFrom,
+} from '../domain/filters.ts';
 import type { SessionFilter, ShownSession } from '../domain/rules.ts';
 import {
   PULL_GROUP_TITLES,
@@ -14,10 +24,12 @@ import {
 } from '../domain/rules.ts';
 import type { Milestone } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
+import { Choose, Filters, Matched } from './Filters.tsx';
+import { FoldedRows } from './Fold.tsx';
 import { Empty, Frame } from './Frame.tsx';
 import { sessionName } from './looks.ts';
 import { Section } from './parts.tsx';
-import { sessionsHref } from './route.ts';
+import { bareHref, go, queryOf, sessionsHref, useHash } from './route.ts';
 import { MilestoneRow, PullRow, SessionRow } from './rows.tsx';
 import { usePolled } from './usePolled.ts';
 
@@ -29,6 +41,12 @@ const FILTER_WORDS: Record<SessionFilter, string> = {
   ended: 'Ended',
   failed: 'Failed or dead',
 };
+
+/** Every state but "any", which is the filter off. */
+const STATE_OPTIONS = SESSION_FILTERS.filter((filter) => filter !== 'all').map((filter) => ({
+  value: filter,
+  word: FILTER_WORDS[filter],
+}));
 
 function SessionItem({ shown, time }: { shown: ShownSession; time: number }) {
   return (
@@ -92,42 +110,26 @@ export function SessionsView({
           return (
             <>
               <div className="filters" role="group" aria-label="Filters">
-                <label>
-                  State
-                  <select
-                    value={state}
-                    onChange={(event) => {
-                      window.location.hash = sessionsHref(event.target.value, account);
-                    }}
-                  >
-                    {SESSION_FILTERS.map((filter) => (
-                      <option key={filter} value={filter}>
-                        {FILTER_WORDS[filter]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Account
-                  <select
-                    value={account ?? ''}
-                    onChange={(event) => {
-                      window.location.hash = sessionsHref(state, event.target.value || null);
-                    }}
-                  >
-                    <option value="">Any account</option>
-                    {accounts.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                    {/* An account from the URL that no session has: the filter is applied, so
-                        the control says so instead of reading "Any account". */}
-                    {account !== null && !accounts.includes(account) && (
-                      <option value={account}>{account} (no session has it)</option>
-                    )}
-                  </select>
-                </label>
+                <Choose
+                  label="State"
+                  any={FILTER_WORDS.all}
+                  value={state === 'all' ? null : state}
+                  options={STATE_OPTIONS}
+                  missing="no session has it"
+                  onChoose={(value) => {
+                    go(sessionsHref(value ?? 'all', account));
+                  }}
+                />
+                <Choose
+                  label="Account"
+                  any="Any account"
+                  value={account}
+                  options={accounts.map((name) => ({ value: name, word: name }))}
+                  missing="no session has it"
+                  onChoose={(value) => {
+                    go(sessionsHref(state, value));
+                  }}
+                />
               </div>
               <p className="tally" role="status">
                 Showing {countMatches(shown)} of {plural(all.length, 'session')}
@@ -176,61 +178,152 @@ function byRepo(milestones: readonly Milestone[]): { repo: string; milestones: M
   }));
 }
 
-/** V4: per repo, each milestone's progress and due date. */
+/**
+ * V4: per repo, each milestone's progress and due date, under the filters the address holds
+ * (W11): its repo, and open or closed.
+ */
 export function MilestonesView({ api }: { api: WorkstreamsApi }) {
   const polled = usePolled(useCallback(() => api.milestones(), [api]));
+  const hash = useHash();
+  const chosen = chosenFrom(MILESTONE_FILTERS, queryOf(hash));
   return (
     <>
       <h1>Milestones</h1>
       <Frame polled={polled} what="milestones">
-        {({ freshness, milestones }, time) => (
-          <>
-            {milestones.length === 0 && (
-              <Empty nothing="No milestones." freshness={freshness} sources={['github']} />
-            )}
-            {byRepo(milestones).map(({ repo, milestones: ofRepo }) => (
-              <Section key={repo} title={repo} count={ofRepo.length}>
-                <ul className="rows">
-                  {ofRepo.map((milestone) => (
-                    <MilestoneRow key={milestone.number} milestone={milestone} time={time} />
-                  ))}
-                </ul>
-              </Section>
-            ))}
-          </>
-        )}
+        {({ freshness, milestones }, time) => {
+          const shown = filterRows(MILESTONE_FILTERS, milestones, chosen);
+          if (milestones.length === 0 && !isFiltered(chosen)) {
+            return <Empty nothing="No milestones." freshness={freshness} sources={['github']} />;
+          }
+          return (
+            <>
+              <Filters
+                filters={MILESTONE_FILTERS}
+                rows={milestones}
+                chosen={chosen}
+                noun="milestone"
+              />
+              <Matched
+                shown={shown.length}
+                total={milestones.length}
+                noun="milestone"
+                filtered={isFiltered(chosen)}
+              />
+              {shown.length === 0 && (
+                <Empty
+                  nothing={noMatch(milestones.length, 'milestone')}
+                  freshness={freshness}
+                  sources={['github']}
+                >
+                  <a href={bareHref(hash)}>Show every milestone</a>
+                </Empty>
+              )}
+              {byRepo(shown).map(({ repo, milestones: ofRepo }) => (
+                <Section key={repo} title={repo} count={ofRepo.length}>
+                  <ul className="rows">
+                    {ofRepo.map((milestone) => (
+                      <MilestoneRow key={milestone.number} milestone={milestone} time={time} />
+                    ))}
+                  </ul>
+                </Section>
+              ))}
+            </>
+          );
+        }}
       </Frame>
     </>
   );
 }
 
-/** V5: every PR in the snapshot, grouped by what its checks and review say. */
+/**
+ * V5: every PR in the snapshot, grouped by what its checks and review say, under the filters the
+ * address holds (W11). First the groups in one list, each with its count, so that the first
+ * screen says what there is; then each group, a long one folded to its first rows and what is
+ * merged or closed always (W10).
+ */
 export function PullsView({ api }: { api: WorkstreamsApi }) {
   const polled = usePolled(useCallback(() => api.pulls(), [api]));
+  const hash = useHash();
+  const params = queryOf(hash);
+  const chosen = chosenFrom(PULL_FILTERS, params);
+  const text = textFrom(params);
+  const filtered = isFiltered(chosen, text);
+  // Under other filters the groups are other lists: each starts by its own size again.
+  const under = JSON.stringify([chosen, text]);
   return (
     <>
       <h1>Pull requests</h1>
       <Frame polled={polled} what="pull requests">
-        {({ freshness, pulls }, time) => (
-          <>
-            {pulls.length === 0 && (
+        {({ freshness, pulls }, time) => {
+          const shown = filterRows(PULL_FILTERS, pulls, chosen, text, pullText);
+          const groups = groupPulls(shown);
+          if (pulls.length === 0 && !filtered) {
+            return (
               <Empty
                 nothing="No pull requests: none is open, and none was merged or closed in the last 14 days."
                 freshness={freshness}
                 sources={['github']}
               />
-            )}
-            {groupPulls(pulls).map(({ group, pulls: ofGroup }) => (
-              <Section key={group} title={PULL_GROUP_TITLES[group]} count={ofGroup.length}>
-                <ul className="rows">
-                  {ofGroup.map((pull) => (
-                    <PullRow key={pull.ref} pull={pull} time={time} />
+            );
+          }
+          return (
+            <>
+              <Filters
+                filters={PULL_FILTERS}
+                rows={pulls}
+                chosen={chosen}
+                noun="pull request"
+                search="Title or ref holds"
+                text={text}
+              />
+              <Matched
+                shown={shown.length}
+                total={pulls.length}
+                noun="pull request"
+                filtered={filtered}
+              />
+              {shown.length === 0 ? (
+                <Empty
+                  nothing={noMatch(pulls.length, 'pull request')}
+                  freshness={freshness}
+                  sources={['github']}
+                >
+                  <a href={bareHref(hash)}>Show every pull request</a>
+                </Empty>
+              ) : (
+                <ul className="summary" aria-label="Groups">
+                  {groups.map(({ group, pulls: ofGroup }) => (
+                    <li key={group}>
+                      {PULL_GROUP_TITLES[group]} <span className="count">{ofGroup.length}</span>
+                    </li>
                   ))}
                 </ul>
-              </Section>
-            ))}
-          </>
-        )}
+              )}
+              {groups.map(({ group, pulls: ofGroup }) => (
+                <Section
+                  key={`${group} ${under}`}
+                  title={PULL_GROUP_TITLES[group]}
+                  count={ofGroup.length}
+                >
+                  <FoldedRows
+                    id={group}
+                    title={PULL_GROUP_TITLES[group]}
+                    items={ofGroup}
+                    always={group === 'done'}
+                  >
+                    {(rows, panel) => (
+                      <ul id={panel} className="rows">
+                        {rows.map((pull) => (
+                          <PullRow key={pull.ref} pull={pull} time={time} />
+                        ))}
+                      </ul>
+                    )}
+                  </FoldedRows>
+                </Section>
+              ))}
+            </>
+          );
+        }}
       </Frame>
     </>
   );

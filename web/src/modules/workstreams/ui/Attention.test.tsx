@@ -28,6 +28,11 @@ function rows(): Element[] {
   return [...document.querySelectorAll('.attention .row')];
 }
 
+/** The rows of what needs the reader that are on the page. */
+function acts(): Element[] {
+  return [...document.querySelectorAll('.attention--act .row')];
+}
+
 /** A fold by its words. Not by role: with a thousand rows open, a query by role is too slow. */
 function fold(name: string): HTMLElement {
   const found = [...document.querySelectorAll<HTMLElement>('button.fold')].find(
@@ -57,16 +62,27 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
     expect(bigOverview.counts).toMatchObject({ attention_act: 100, attention_watch: 1100 });
   });
 
-  test('everything that needs the reader is listed, and the rest is one line per rule', () => {
+  test('what needs the reader is grouped per rule, its long groups folded to their first rows, and the rest is one line per rule', () => {
     const { attention } = show(big);
     expect(attention.getByRole('heading', { level: 2 })).toHaveTextContent('Attention 1200');
     expect(attention.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
       'Needs you 100',
       'Worth a look 1100',
     ]);
-    expect(
-      within(attention.getByRole('list', { name: 'Needs you' })).getAllByRole('listitem'),
-    ).toHaveLength(100);
+    const needs = within(attention.getByRole('list', { name: 'Needs you' }));
+    expect(needs.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
+      'No fresh data 1',
+      'Checks failing 40',
+      'Ready to merge 30',
+      'Waiting on you 29',
+    ]);
+    // The one item of the short group and the first three of each long one (W10).
+    expect(acts()).toHaveLength(10);
+    expect(needs.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Show 37 more in Checks failing',
+      'Show 27 more in Ready to merge',
+      'Show 26 more in Waiting on you',
+    ]);
 
     const groups = within(attention.getByRole('list', { name: 'Worth a look' }));
     expect(
@@ -79,13 +95,17 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
       ['Ready to start 150', 'false'],
       ['In no workstream 900', 'false'],
     ]);
-    // 100 that need the reader and the one row of the group short enough to start open: the other
-    // 1,099 are not on the page until their group is opened.
-    expect(rows()).toHaveLength(101);
+    // Ten of the 100 that need the reader and the one row of the group short enough to start
+    // open: the other 1,189 are not on the page until their group is opened.
+    expect(rows()).toHaveLength(11);
   });
 
   test('nothing that is only worth a look comes before something that needs the reader', () => {
     show(big);
+    // With every group of what needs the reader shown in full.
+    for (const more of document.querySelectorAll('.attention--act button.fold')) {
+      fireEvent.click(more);
+    }
     const needs = [...document.querySelectorAll('.row--act')];
     const first = nth([...document.querySelectorAll('.attention--watch')], 0);
     expect(needs).toHaveLength(100);
@@ -206,9 +226,10 @@ describe('scoped to chosen owners or repos', () => {
       'Needs you 50',
       'Worth a look 350',
     ]);
-    const needs = within(attention.getByRole('list', { name: 'Needs you' })).getAllByRole(
-      'listitem',
-    );
+    fireEvent.click(attention.getByRole('button', { name: /Ready to merge/ }));
+    fireEvent.click(attention.getByRole('button', { name: /Waiting on you/ }));
+    const needs = acts();
+    expect(needs).toHaveLength(50);
     expect(needs.filter((row) => row.textContent.includes('globex/orbit'))).toHaveLength(30);
     expect(needs.filter((row) => row.textContent.includes('acme/'))).toHaveLength(0);
     expect(fold('In no workstream 300')).toBeInTheDocument();
@@ -267,10 +288,11 @@ describe('scoped to chosen owners or repos', () => {
     fireEvent.click(fold('Scope to owners or repos'));
     const owners = within(attention.getByRole('list', { name: 'Owners' })).getAllByRole('link');
     expect(owners.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['acme 700', '#/?owner=acme&owner=globex&repo=acme%2Frocket'],
+      // Each keeps the choices open (`show=scope`): the fold is in the address too (W12).
+      ['acme 700', '#/?owner=acme&owner=globex&repo=acme%2Frocket&show=scope'],
       // Chosen: following it takes it off.
-      ['globex 330', '#/?repo=acme%2Frocket'],
-      ['initech 100', '#/?owner=globex&owner=initech&repo=acme%2Frocket'],
+      ['globex 330', '#/?repo=acme%2Frocket&show=scope'],
+      ['initech 100', '#/?owner=globex&owner=initech&repo=acme%2Frocket&show=scope'],
     ]);
     expect(owners.map((link) => link.getAttribute('aria-current'))).toEqual([null, 'true', null]);
     expect(nth(owners, 1).querySelector('.mark')).not.toBeNull();
@@ -278,10 +300,10 @@ describe('scoped to chosen owners or repos', () => {
 
     const repos = within(attention.getByRole('list', { name: 'Repos' })).getAllByRole('link');
     expect(repos.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['acme/launchpad 500', '#/?owner=globex&repo=acme%2Flaunchpad&repo=acme%2Frocket'],
-      ['acme/rocket 200', '#/?owner=globex'],
-      ['globex/orbit 330', '#/?owner=globex&repo=acme%2Frocket&repo=globex%2Forbit'],
-      ['initech/depot 100', '#/?owner=globex&repo=acme%2Frocket&repo=initech%2Fdepot'],
+      ['acme/launchpad 500', '#/?owner=globex&repo=acme%2Flaunchpad&repo=acme%2Frocket&show=scope'],
+      ['acme/rocket 200', '#/?owner=globex&show=scope'],
+      ['globex/orbit 330', '#/?owner=globex&repo=acme%2Frocket&repo=globex%2Forbit&show=scope'],
+      ['initech/depot 100', '#/?owner=globex&repo=acme%2Frocket&repo=initech%2Fdepot&show=scope'],
     ]);
 
     fireEvent.click(fold('Scope to owners or repos'));
@@ -300,7 +322,7 @@ describe('scoped to chosen owners or repos', () => {
     fireEvent.click(fold('Scope to owners or repos'));
     const chosen = attention.getByRole('link', { name: 'hooli/nowhere 0' });
     expect(chosen).toHaveAttribute('aria-current', 'true');
-    expect(chosen).toHaveAttribute('href', '#/');
+    expect(chosen).toHaveAttribute('href', '#/?show=scope');
   });
 
   test('one item that names no repo is said in the singular', () => {
@@ -327,12 +349,13 @@ describe('scoped to chosen owners or repos', () => {
     ).toBeInTheDocument();
   });
 
-  test('when no item names a repo there is nothing to scope to, and no control', () => {
+  test('when no item names a repo and all are under one rule there is nothing to narrow to, and no control', () => {
     const { attention } = show(
-      big.filter((item) => item.ref.startsWith('source:')),
+      big.filter((item) => item.ref === 'source:github'),
       { owners: [], repos: [] },
     );
     expect(attention.queryByRole('status')).toBeNull();
+    expect(attention.queryByRole('combobox')).toBeNull();
     expect(attention.queryByRole('button', { name: 'Scope to owners or repos' })).toBeNull();
   });
 
@@ -343,7 +366,10 @@ describe('scoped to chosen owners or repos', () => {
       'Showing 2 of 2 items, scoped to acme. 2 items name no repo, so no scope hides them. Show everything',
     );
     fireEvent.click(fold('Scope to owners or repos'));
-    expect(attention.getByRole('link', { name: 'acme 0' })).toHaveAttribute('href', '#/');
+    expect(attention.getByRole('link', { name: 'acme 0' })).toHaveAttribute(
+      'href',
+      '#/?show=scope',
+    );
     expect(attention.queryByRole('list', { name: 'Repos' })).toBeNull();
   });
 
@@ -394,7 +420,7 @@ describe('the scope lives in the URL', () => {
     fireEvent.click(fold('Scope to owners or repos'));
 
     await follow(screen.getByRole('link', { name: 'initech 100' }));
-    expect(window.location.hash).toBe('#/?owner=initech');
+    expect(window.location.hash).toBe('#/?owner=initech&show=scope');
     expect(screen.getByRole('status')).toHaveTextContent('Showing 170 of 1200 items');
     // The same view, not a new page: the choices are still open, and the overview is still current.
     expect(screen.getByRole('link', { name: 'initech 100' })).toHaveAttribute(
@@ -404,7 +430,7 @@ describe('the scope lives in the URL', () => {
     expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
 
     await follow(screen.getByRole('link', { name: 'acme/rocket 200' }));
-    expect(window.location.hash).toBe('#/?owner=initech&repo=acme%2Frocket');
+    expect(window.location.hash).toBe('#/?owner=initech&repo=acme%2Frocket&show=scope');
     expect(screen.getByRole('status')).toHaveTextContent('Showing 370 of 1200 items');
 
     await follow(screen.getByRole('link', { name: 'Show everything' }));
@@ -424,7 +450,11 @@ describe('the scope lives in the URL', () => {
 
     await follow(attention.getByRole('link', { name: 'Show everything' }));
     expect(screen.getByRole('status')).not.toHaveTextContent('outside this scope');
-    expect(rows().filter((row) => row.textContent.includes('Checks failing'))).toHaveLength(40);
+    // Now they are: the first three, and the rest behind the button that counts them.
+    expect(rows().filter((row) => row.textContent.includes('Checks failing'))).toHaveLength(3);
+    expect(
+      screen.getByRole('button', { name: 'Show 37 more in Checks failing' }),
+    ).toBeInTheDocument();
   });
 
   test('a group left open under a small scope is not left open, unpressed, when everything is shown', async () => {

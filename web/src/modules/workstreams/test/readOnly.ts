@@ -1,9 +1,10 @@
 // For the tests (never the app): the proof that v1 is read-only (design section 1, W3). A test
-// presses a view's buttons, chooses its filters' options and, after each of those, clicks every
-// link then on the page (in-app and out), and asks what was called: of the port, the reads and
-// nothing else; of the browser's ways to send something (fetch, XMLHttpRequest, sendBeacon, a
-// form), none at all. A view reaches the API through the port alone, so a control that posts
-// when it is clicked or chosen shows up as one or the other.
+// presses a view's buttons, chooses its filters' options, types in its search boxes and, after
+// each of those, clicks every link then on the page (in-app and out), and asks what was called:
+// of the port, the reads and nothing else; of the browser's ways to send something (fetch,
+// XMLHttpRequest, sendBeacon, a form), none at all. A view reaches the API through the port
+// alone, so a control that posts when it is clicked, chosen or typed in shows up as one or the
+// other.
 import { act, fireEvent } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 
@@ -24,12 +25,19 @@ export interface Pressed {
   links: number;
 }
 
+/** With at most this many selects on the page, every combination of their options is chosen. */
+export const ALL_COMBINATIONS_UP_TO = 2;
+
+/** What is typed into each search box, in turn: a letter, words no row holds, and nothing. */
+export const TYPED: readonly string[] = ['a', 'no such row anywhere', ''];
+
 export interface ReadOnlyWatch<Api> {
   /** The port to give the view: the one given, with every call to it noted by name. */
   api: Api;
   /**
    * One rule: after each interaction, every link on the page. An interaction is a click on a
-   * button or a choice of one option of a `select`; before the first one, and after each, the
+   * button, a choice of one option of a `select` or a text typed into a search box (an `input`);
+   * before the first one, and after each, the
    * view is let follow the address (a `hashchange`, which jsdom does not deliver by itself in
    * time) and every link (`a[href]`, in-app or out) not yet clicked is clicked, each link
    * element once. A link's click handlers run but the link is not followed (nothing navigates
@@ -37,10 +45,15 @@ export interface ReadOnlyWatch<Api> {
    *
    * The interactions: every button on the page, and every one an interaction brings onto it, is
    * clicked, and clicked a second time if it is still on the page once each has been clicked
-   * once (so a fold is seen open and shut, whichever way it started); then every combination of
-   * the options of every `select` is chosen, the choices left to change the address as they do
-   * in the app. At the end the address is put back to where it started. How many of each that
-   * was (links: elements clicked).
+   * once (so a fold is seen open and shut, whichever way it started); then the options of every
+   * `select` are chosen, the choices left to change the address as they do in the app: every
+   * combination of them when the page has at most `ALL_COMBINATIONS_UP_TO` selects, and with
+   * more (five filters of five options are thousands of combinations) every option of each
+   * select by itself and with every option of each select after it, the others as they were;
+   * then each of `TYPED` is typed into every `input`, the last of them leaving it empty. After
+   * each choice and each text the buttons then on the page are pressed as above. At the end the
+   * address is put back to where it started. How many of each that was (filters: selects and
+   * inputs; links: elements clicked).
    *
    * What it knowingly does not do or reach:
    * - what following a link would show (another view, a chosen scope, the page for an address
@@ -49,10 +62,11 @@ export interface ReadOnlyWatch<Api> {
    *   list, a later poll): a test renders that state and calls this there;
    * - combinations of the buttons: it clicks one at a time, so not every set of folds is open at
    *   once, and a button that leaves the page after its first click is clicked once only;
-   * - any event but a click on a button or a link and a change of a `select`: a handler for a
-   *   key, a pointer, a focus or a hover is not run;
-   * - any other control (an `input`, a `textarea`, a form, an editable element): the tests that
-   *   use this assert the page has none.
+   * - with more than `ALL_COMBINATIONS_UP_TO` selects, three or more filters set at once;
+   * - any event but a click on a button or a link and a change of a `select` or an `input`: a
+   *   handler for a key, a pointer, a focus or a hover is not run;
+   * - any other control (a `textarea`, a form, an editable element, an `input` that is no text
+   *   box): the tests that use this assert the page has none.
    */
   pressEverything: () => Promise<Pressed>;
   /** Fails unless every call so far was a read of the port, and nothing was sent any other way. */
@@ -164,12 +178,63 @@ export function watchWrites<Api extends WorkstreamsApi>(api: Api): ReadOnlyWatch
         }
       };
 
+      /** The `select` at `index` set to `value`, as the reader would. */
+      const set = async (index: number, value: string) => {
+        const select = [...document.querySelectorAll('select')].at(index);
+        if (select !== undefined) {
+          fireEvent.change(select, { target: { value } });
+          await after();
+          await pressButtons();
+        }
+      };
+      const optionsAt = (index: number) =>
+        [...([...document.querySelectorAll('select')].at(index)?.options ?? [])].map(
+          (option) => option.value,
+        );
+      /** Every option of each `select` by itself, and with every option of each one after it. */
+      const choosePairs = async () => {
+        const found = [...document.querySelectorAll('select')].map((select) => select.value);
+        selects = Math.max(selects, found.length);
+        for (const [index, first] of found.entries()) {
+          for (const value of optionsAt(index)) {
+            await set(index, value);
+            for (let other = index + 1; other < found.length; other += 1) {
+              for (const second of optionsAt(other)) {
+                await set(other, second);
+              }
+              await set(other, found[other] ?? '');
+            }
+          }
+          await set(index, first);
+        }
+      };
+      let inputs = 0;
+      const type = async () => {
+        const boxes = () => [...document.querySelectorAll('input')];
+        inputs = boxes().length;
+        for (let index = 0; index < inputs; index += 1) {
+          for (const value of TYPED) {
+            const box = boxes().at(index);
+            if (box !== undefined) {
+              fireEvent.change(box, { target: { value } });
+              await after();
+              await pressButtons();
+            }
+          }
+        }
+      };
+
       await after();
       await pressButtons();
-      await choose(0);
+      if (document.querySelectorAll('select').length > ALL_COMBINATIONS_UP_TO) {
+        await choosePairs();
+      } else {
+        await choose(0);
+      }
+      await type();
       window.location.hash = start;
       await follow();
-      return { buttons: presses.size, filters: selects, links: clicked.size };
+      return { buttons: presses.size, filters: selects + inputs, links: clicked.size };
     },
     expectOnlyReads: () => {
       document.removeEventListener('submit', submitted);

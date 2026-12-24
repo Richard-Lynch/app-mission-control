@@ -1,6 +1,7 @@
 // The app's frame: its name, the four views' navigation, and the view the URL names. Read-only by
 // design (section 1): there is no control here that changes an issue, a PR or a session. The only
-// buttons in the app show or hide part of a list (Attention.tsx).
+// buttons in the app show or hide part of a list (Fold.tsx), and the only other controls are the
+// lists' filters (Filters.tsx): both write the address and nothing else.
 import { useEffect, useRef } from 'react';
 
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';

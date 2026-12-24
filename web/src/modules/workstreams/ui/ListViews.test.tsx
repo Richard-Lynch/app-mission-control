@@ -134,7 +134,10 @@ describe('sessions and teams', () => {
     await sessions(state, account);
     expect(names()).toEqual(shown);
     expect(screen.getByRole('status')).toHaveTextContent(count);
-    expect(screen.getByRole('combobox', { name: 'State' })).toHaveValue(state);
+    // "Any state" is the filter off, as for every filter: an empty value.
+    expect(screen.getByRole('combobox', { name: 'State' })).toHaveValue(
+      state === 'all' ? '' : state,
+    );
     expect(screen.getByRole('combobox', { name: 'Account' })).toHaveValue(account ?? '');
   });
 

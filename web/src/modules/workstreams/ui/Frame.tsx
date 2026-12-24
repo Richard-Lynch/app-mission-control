@@ -18,6 +18,8 @@ import {
 import type { Freshness, SourceFreshness, SourceName } from '../domain/schemas.ts';
 import { SOURCES } from '../domain/schemas.ts';
 import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
+import { FoldButton, RestWords } from './Fold.tsx';
+import { useShown } from './folds.ts';
 import type { Shape } from './parts.tsx';
 import { Mark } from './parts.tsx';
 import { Refreshed } from './refreshed.ts';
@@ -32,6 +34,40 @@ const HEALTH: Record<ShownHealth, { word: string; shape: Shape }> = {
   // What the last answer said is no longer known to hold: never "Current" on old data.
   unrefreshed: { word: 'Not refreshed', shape: 'cross' },
 };
+
+/**
+ * How many of a source's errors the banner lists before it folds the rest (W10): a collection that
+ * could not read eighty repos must not stand eighty lines above every view.
+ */
+export const ERRORS_FIRST = 5;
+
+/** What a source could not read: the first `ERRORS_FIRST`, and the rest behind one button that counts them. */
+function SourceErrors({ name, errors }: { name: SourceName; errors: SourceFreshness['errors'] }) {
+  const fold = useShown(`${name}-errors`);
+  const title = `${SOURCE_NAMES[name]} could not read`;
+  const shown = fold.open ? errors : errors.slice(0, ERRORS_FIRST);
+  return (
+    <>
+      <ul id={fold.panel} className="source-errors" aria-label={title}>
+        {shown.map((error) => (
+          <li key={`${error.target} ${error.message}`}>
+            {error.target}: {error.message}
+          </li>
+        ))}
+      </ul>
+      {errors.length > ERRORS_FIRST && (
+        <FoldButton fold={fold} rest always>
+          <RestWords
+            open={fold.open}
+            hidden={errors.length - ERRORS_FIRST}
+            first={ERRORS_FIRST}
+            of={`what ${title}`}
+          />
+        </FoldButton>
+      )}
+    </>
+  );
+}
 
 function SourceCell({
   name,
@@ -61,15 +97,7 @@ function SourceCell({
             Collected {formatDuration(source.age_s + elapsed)} ago
             {health !== 'partial' && !source.complete && ', and partial'}
           </p>
-          {source.errors.length > 0 && (
-            <ul className="source-errors" aria-label={`${SOURCE_NAMES[name]} could not read`}>
-              {source.errors.map((error) => (
-                <li key={`${error.target} ${error.message}`}>
-                  {error.target}: {error.message}
-                </li>
-              ))}
-            </ul>
-          )}
+          {source.errors.length > 0 && <SourceErrors name={name} errors={source.errors} />}
         </>
       )}
     </li>

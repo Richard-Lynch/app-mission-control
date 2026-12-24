@@ -143,6 +143,41 @@ LONG_GROUPS_FOLDED = f"""
   );
 }})()
 """
+# W10: a long group shows this many rows first, and a source this many of its errors
+# (`FOLD_FIRST` in the web app's domain/filters.ts, `ERRORS_FIRST` in its Frame.tsx).
+FOLD_FIRST = 3
+ERRORS_FIRST = 5
+# As many repos as a collection was seen to fail to read at once: all named in the banner.
+WIDE_ERRORS = 84
+# What the pull requests view shows before any press: its groups in one list (the summary),
+# where the lowest of them ends against the foot of the first screen (above the navigation
+# when that is fixed there, as on a phone), whether the list names the groups below it one
+# for one, how many rows are on the page and how many the tally counts in all.
+PULLS_FIRST_SCREEN = """
+(() => {
+  const groups = [...document.querySelectorAll('.summary li')];
+  const text = (element) => element.textContent.replace(/\\s+/g, ' ').trim();
+  const nav = document.querySelector('.top nav');
+  const fixed = getComputedStyle(nav).position === 'fixed';
+  return {
+    groups: groups.length,
+    bottom: Math.round(Math.max(...groups.map((group) => group.getBoundingClientRect().bottom))),
+    foot: Math.round(fixed ? nav.getBoundingClientRect().top : innerHeight),
+    named: JSON.stringify(groups.map(text)) ===
+      JSON.stringify([...document.querySelectorAll('main .section > h2')].map(text)),
+    rows: document.querySelectorAll('.rows .row').length,
+    folds: document.querySelectorAll('button.fold--rest[aria-expanded="false"]').length,
+    total: Number(/of ([0-9]+) pull requests/.exec(
+      document.querySelector('p.tally[role="status"]').textContent)?.[1]),
+    tall: document.documentElement.scrollHeight,
+  };
+})()
+"""
+OPEN_EVERY_FOLD = (
+    "document.querySelectorAll('button.fold[aria-expanded=\"false\"]')"
+    ".forEach((fold) => fold.click())"
+)
+NO_FOLD_SHUT = "!document.querySelector('button.fold[aria-expanded=\"false\"]')"
 # Whether each piece of text in the row headers of the overview's table (a repo's name is two
 # pieces, either side of the break offered after its slash) is on one line: a piece laid out
 # over two lines was broken inside a word. True only if there is such a table to look at.
@@ -887,11 +922,8 @@ def check_narrow_screen() -> None:
         browser.screen(PHONE_PX, 800)
         browser.open(overview, attention)
         check_fits(browser, "the overview with a backlog, its long groups folded")
-        browser.evaluate(
-            "document.querySelectorAll('button.fold[aria-expanded=\"false\"]')"
-            ".forEach((fold) => fold.click())"
-        )
-        browser.wait("!document.querySelector('button.fold[aria-expanded=\"false\"]')")
+        browser.evaluate(OPEN_EVERY_FOLD)
+        browser.wait(NO_FOLD_SHUT)
         rows = browser.evaluate("document.querySelectorAll('.attention .row').length")
         check(
             f"with every group open the attention list has {rows} rows",
@@ -958,7 +990,11 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
     freshness banner, the counts and the start of the attention list, and every group of
     things worth a look that is longer than `OPEN_UP_TO` is folded, none of its rows on the
     page (W1). That last check is then shown to be one that can fail: one long group is
-    opened, and it must no longer hold.
+    opened, and it must no longer hold. The workstream cards start within two screens (W10).
+
+    The pull requests view is held to its folds (`check_wide_pulls`), then the filters and
+    the folds to the address (`check_wide_address`), and last the banner to a collection
+    that could not read `WIDE_ERRORS` repos (`check_wide_errors`).
     """
     add_wide(snapshots)
     send(snapshots, "a whole owner's worth of data")
@@ -983,7 +1019,8 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
         "the pull requests view": (
             "pulls",
             "document.querySelector('.rows .row')",
-            {"'.rows .row'": WIDE_OPEN_PULLS + WIDE_ENDED_PULLS + BACKLOG_PULLS},
+            # Folded (W10): its three groups, each with its first rows.
+            {"'.summary li'": 3, "'.rows .row'": 3 * FOLD_FIRST},
         ),
         "the largest workstream": (
             f"workstreams/{repo}/100",
@@ -1016,7 +1053,29 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
                     f" {OPEN_UP_TO} is folded, and there is one",
                     browser.evaluate(LONG_GROUPS_FOLDED) is True,
                 )
+                top = browser.evaluate(
+                    "Math.round(document.querySelector('.cards').getBoundingClientRect().top"
+                    " + scrollY)"
+                )
+                check(
+                    f"{name}: the workstream cards start {top} px down, within two"
+                    f" screens ({2 * height} px)",
+                    isinstance(top, int) and 0 < top <= 2 * height,
+                )
+            if path == "pulls":
+                check_wide_pulls(browser, name, height)
             check_fits(browser, name, width)
+            if path == "pulls":
+                browser.evaluate(OPEN_EVERY_FOLD)
+                browser.wait(NO_FOLD_SHUT)
+                rows = browser.evaluate(count.format("'.rows .row'"))
+                expected = WIDE_OPEN_PULLS + WIDE_ENDED_PULLS + BACKLOG_PULLS
+                check(
+                    f"{name}: with every group shown in full it has {rows} rows, at least"
+                    f" {expected}",
+                    isinstance(rows, int) and rows >= expected,
+                )
+                check_fits(browser, f"{name}, every group shown in full", width)
             if not path:
                 # The check above is one that can fail: with one long group opened, it does.
                 browser.evaluate(
@@ -1028,6 +1087,168 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
                     f"{name}: with one long group opened, that check no longer holds",
                     browser.evaluate(LONG_GROUPS_FOLDED) is False,
                 )
+    check_wide_address(browser)
+    check_wide_errors(browser, snapshots)
+
+
+def check_wide_pulls(browser: Browser, name: str, height: int) -> None:
+    """The pull requests view as it opens with a whole owner's data (W10): the first screen
+    holds the group headings (the list of the groups, each with its count, above the foot of
+    the screen), that list names the groups below it one for one, and the page holds a few
+    rows a group, not the 1,100 the tally counts."""
+    found = browser.evaluate(PULLS_FIRST_SCREEN)
+    if not isinstance(found, dict):
+        raise SystemExit("e2e: the pull requests view did not measure itself")
+    print(f"  the pull requests view measured: {json.dumps(found)}", flush=True)
+    check(
+        f"{name}: the first screen holds the {found['groups']} group headings (the last"
+        f" ends {found['bottom']} px down, above the screen's foot at {found['foot']} px)",
+        found["groups"] >= 3 and 0 < found["bottom"] <= found["foot"] <= height,
+    )
+    check(
+        f"{name}: the groups listed there are the groups below, one for one",
+        found["named"] is True,
+    )
+    expected = WIDE_OPEN_PULLS + WIDE_ENDED_PULLS + BACKLOG_PULLS
+    check(
+        f"{name}: {found['rows']} rows are on the page of the {found['total']} the tally"
+        f" counts, the rest behind {found['folds']} controls, one a group",
+        found["total"] >= expected
+        and found["rows"] == found["groups"] * FOLD_FIRST
+        and found["folds"] == found["groups"],
+    )
+    said = browser.evaluate(
+        "[...document.querySelectorAll('button.fold--rest')].map((fold) => fold.textContent)"
+    )
+    check(
+        f"{name}: each control says how many more it shows: {said}",
+        isinstance(said, list)
+        and len(said) == found["groups"]
+        and all(re.match(r"Show [0-9]+ more in ", str(words)) for words in said),
+    )
+
+
+def check_wide_address(browser: Browser) -> None:
+    """Filters and folds live in the address (W11, W12), with a whole owner's data on a phone:
+    a filtered view opens from its address alone, a filter that matches nothing says so and
+    what it hides, a fold opened by a press is in the address and open again after a reload,
+    and junk in the address is ignored. Each page is measured: none scrolls sideways."""
+    repo = f"{WIDE_OWNER}%2Fservice-00"
+    tally = "(document.querySelector('p.tally[role=\"status\"]')?.textContent ?? '')"
+    row = "document.querySelector('.rows .row')"
+    browser.screen(PHONE_PX, 800)
+    filtered = {
+        "the pull requests view filtered to a repo's merged ones": (
+            f"pulls?repo={repo}&state=merged",
+            row,
+            r"^Showing ([1-9][0-9]*) of [0-9]+ pull requests: the filters hide [1-9]",
+        ),
+        "the pull requests view filtered by words in a title": (
+            "pulls?q=service+change+1&checks=passing&review=approved",
+            row,
+            r"^Showing ([1-9][0-9]*) of [0-9]+ pull requests: the filters hide [1-9]",
+        ),
+        "the pull requests view with junk in its address": (
+            "pulls?state=sleeping&open=nothing&shut=&%%=%&q=",
+            row,
+            r"^Showing ([0-9]+) of \1 pull requests$",
+        ),
+        "the milestones view filtered to a repo's open ones": (
+            f"milestones?repo={repo}&state=open",
+            row,
+            r"^Showing ([1-9][0-9]*) of [0-9]+ milestones: the filters hide [1-9]",
+        ),
+        "the overview filtered to one rule": (
+            "?rule=pr-ready",
+            "document.querySelector('.attention .row')",
+            r"^Showing [1-9][0-9]* of [0-9]+ items, under the rule Ready to merge\.",
+        ),
+    }
+    for what, (path, shown, pattern) in filtered.items():
+        browser.open(f"http://{ORIGIN}/#/{path}", shown)
+        said = browser.evaluate(tally)
+        check(
+            f"{what} says {str(said)[:70]!r}",
+            isinstance(said, str) and re.search(pattern, said) is not None,
+        )
+        check_fits(browser, what)
+    nothing = {
+        "the pull requests view": ("pulls?q=no-such-pull-request", "pull request"),
+        "the milestones view": ("milestones?repo=hooli%2Fnowhere", "milestone"),
+    }
+    for what, (path, noun) in nothing.items():
+        name = f"{what} under a filter that matches nothing"
+        browser.open(f"http://{ORIGIN}/#/{path}", "document.querySelector('main .empty')")
+        said = browser.evaluate("document.querySelector('main .empty').textContent")
+        check(
+            f"{name} says so, and what is hidden: {str(said)[:90]!r}",
+            isinstance(said, str)
+            and re.match(
+                rf"No {noun} matches these filters: they hide all [0-9]+ {noun}s\."
+                rf".*Show every {noun}$",
+                said,
+            )
+            is not None,
+        )
+        check_fits(browser, name)
+
+    # A fold: opened by a press, written to the address, and open again after a reload.
+    browser.open(f"http://{ORIGIN}/#/pulls?state=merged", row)
+    browser.evaluate("document.querySelector('button.fold--rest').click()")
+    browser.wait("location.hash.includes('open=done')")
+    address = browser.evaluate("location.href")
+    check(
+        f"a press on a fold is written to the address: {address}",
+        isinstance(address, str) and address.endswith("#/pulls?state=merged&open=done"),
+    )
+    browser.open(str(address), row)
+    rows = browser.evaluate("document.querySelectorAll('.rows .row').length")
+    check(
+        f"opened again from that address the group is still open: {rows} rows, at"
+        f" least {WIDE_ENDED_PULLS}",
+        isinstance(rows, int) and rows >= WIDE_ENDED_PULLS,
+    )
+
+
+def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
+    """The banner with a collection that could not read `WIDE_ERRORS` repos (W10), on a phone:
+    the first `ERRORS_FIRST` are listed and the rest are behind one control that says how
+    many more, on every view; a press lists them all, and the page still does not scroll
+    sideways."""
+    github = snapshots["github"]
+    if not isinstance(github, dict):
+        raise TypeError("the github snapshot is not a JSON object")
+    github["complete"] = False
+    github["errors"] = [
+        {
+            "target": f"{WIDE_OWNER}/service-{number:02}",
+            "message": "GitHub answered HTTP 502 to the pull requests query",
+        }
+        for number in range(WIDE_ERRORS)
+    ]
+    send(snapshots, f"a partial collection with {WIDE_ERRORS} errors")
+    listed_now = "document.querySelectorAll('.source-errors li').length"
+    control = "document.querySelector('.freshness button.fold')"
+    browser.screen(PHONE_PX, 800)
+    for what, path in {"the overview": "", "the pull requests view": "pulls"}.items():
+        name = f"{what} after a collection with {WIDE_ERRORS} errors"
+        browser.open(f"http://{ORIGIN}/#/{path}", control)
+        shown = browser.evaluate(listed_now)
+        said = browser.evaluate(f"{control}.textContent")
+        check(
+            f"{name}: the banner lists {shown} of them, and one control says {said!r}",
+            shown == ERRORS_FIRST
+            and isinstance(said, str)
+            and said.startswith(f"Show {WIDE_ERRORS - ERRORS_FIRST} more"),
+        )
+        check_fits(browser, name)
+    browser.evaluate(f"{control}.click()")
+    browser.wait(f"{listed_now} === {WIDE_ERRORS}")
+    check(
+        f"pressed, it lists all {WIDE_ERRORS}, and the address says so",
+        browser.evaluate("location.hash") == "#/pulls?show=github-errors",
+    )
+    check_fits(browser, f"the pull requests view with all {WIDE_ERRORS} errors listed")
 
 
 def main() -> None:

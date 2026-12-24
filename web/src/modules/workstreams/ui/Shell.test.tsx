@@ -7,6 +7,9 @@ import { fakeWorkstreamsApi } from '../test/fakeWorkstreamsApi.ts';
 import { watchWrites } from '../test/readOnly.ts';
 import { Shell } from './Shell.tsx';
 
+/** The label of the pull requests view's search box. */
+const SEARCH = 'Title or ref holds';
+
 /** Open the app at `hash`, as a reload or a bookmark of that URL does. */
 async function open(hash: string, api: WorkstreamsApi = fakeWorkstreamsApi()) {
   window.location.hash = hash;
@@ -113,16 +116,24 @@ describe('the frame', () => {
     await open('#/milestones');
     await screen.findByRole('region', { name: 'Data freshness' });
     const order: (string | null)[] = [];
-    for (let stop = 0; stop < 6; stop += 1) {
+    for (let stop = 0; stop < 8; stop += 1) {
       await user.tab();
-      order.push(document.activeElement?.textContent ?? null);
+      const at = document.activeElement;
+      order.push(
+        at instanceof HTMLSelectElement
+          ? `filter: ${at.closest('label')?.firstChild?.textContent ?? ''}`
+          : (at?.textContent ?? null),
+      );
     }
+    // The filters are reached by the keyboard, in reading order, before the rows they narrow.
     expect(order).toEqual([
       'Mission control',
       'Overview',
       'Sessions',
       'Milestones',
       'Pull requests',
+      'filter: Repo',
+      'filter: State',
       'Pad refit',
     ]);
   });
@@ -160,14 +171,20 @@ describe('the frame', () => {
   });
 
   test.each([
-    ['#/', 5, [], 'Overview'],
+    // The address, the fewest controls (buttons and filters) it has, its filters, and a link.
+    ['#/', 6, ['Rule'], 'Overview'],
     // A scope is chosen by following a link, which the check never does: it is opened here.
-    ['#/?repo=initech/depot', 2, [], 'Show everything'],
+    ['#/?repo=initech/depot', 3, ['Rule'], 'Show everything'],
     ['#/workstreams/acme/rocket/1', 2, [], 'Overview'],
-    // The link that only filters matching nothing bring onto the page.
+    // The links that only filters matching nothing bring onto the page.
     ['#/sessions', 2, ['State', 'Account'], 'Show every session'],
-    ['#/milestones', 0, [], 'Overview'],
-    ['#/pulls', 0, [], 'Overview'],
+    ['#/milestones', 2, ['Repo', 'State'], 'Show every milestone'],
+    [
+      '#/pulls',
+      6,
+      ['Repo', 'State', 'Author', 'Checks', 'Review', SEARCH],
+      'Show every pull request',
+    ],
   ])(
     '%s has no control that changes anything: links and filters only',
     async (hash, controls, filters, reached) => {
@@ -181,24 +198,28 @@ describe('the frame', () => {
       document.addEventListener('click', noted);
       await open(hash, watch.api);
       await screen.findByRole('region', { name: 'Data freshness' });
-      // The only buttons show or hide part of a list (the attention list's folds).
+      // The only buttons show or hide part of a list (the folds, W10).
       for (const button of screen.queryAllByRole('button')) {
         expect(button).toHaveAttribute('type', 'button');
         expect(button).toHaveAttribute('aria-expanded');
       }
-      // The only form controls are the session filters, which write the URL and nothing else.
+      // The only form controls are the lists' filters (W11): a select each and, on the pull
+      // requests view, a search box in no form. They write the URL and nothing else.
       expect(
         [...document.querySelectorAll('form, input, select, textarea, [contenteditable]')].map(
           (control) => [control.tagName, control.closest('label')?.firstChild?.textContent],
         ),
-      ).toEqual(filters.map((name) => ['SELECT', name]));
-      // Every button pressed twice and every combination of the filters' options chosen, and
-      // after each of those interactions every link then on the page clicked, in-app or out: nothing
-      // was sent, and nothing was asked of the API but its reads.
+      ).toEqual(filters.map((name) => [name === SEARCH ? 'INPUT' : 'SELECT', name]));
+      // Every button pressed twice, the filters' options chosen (every combination of two
+      // filters, readOnly.ts) and the search box typed in, and after each of those interactions
+      // every link then on the page clicked, in-app or out: nothing was sent, and nothing was
+      // asked of the API but its reads.
       const pressed = await watch.pressEverything();
       document.removeEventListener('click', noted);
       expect(clicked).toContain(reached);
-      expect(pressed.buttons + pressed.filters).toBe(controls);
+      expect(pressed.filters).toBe(filters.length);
+      // At least: a filter brings other groups onto the page, each with its own button.
+      expect(pressed.buttons + pressed.filters).toBeGreaterThanOrEqual(controls);
       // The navigation at least, and whatever the view links to inside the app.
       expect(pressed.links).toBeGreaterThanOrEqual(5);
       watch.expectOnlyReads();

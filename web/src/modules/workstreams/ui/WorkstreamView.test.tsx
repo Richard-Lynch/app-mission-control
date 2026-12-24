@@ -63,8 +63,11 @@ describe('loaded with the example', () => {
     const attention = region('Attention');
     expect(
       within(attention.getByRole('list', { name: 'Needs you' }))
-        .getAllByRole('listitem')
-        .map((item) => item.textContent),
+        .getAllByRole('heading', { level: 4 })
+        .map((heading) => heading.textContent),
+    ).toEqual(['Ready to merge 1', 'Waiting on you 1']);
+    expect(
+      [...document.querySelectorAll('.attention--act .row')].map((item) => item.textContent),
     ).toEqual(['Guidance loop acme/rocket#5Ready to merge', 'guidance-leadWaiting on you']);
     expect(attention.queryByRole('link', { name: ID })).toBeNull();
   });

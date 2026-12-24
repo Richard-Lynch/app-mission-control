@@ -6,9 +6,17 @@ import {
   MILESTONES_HREF,
   OVERVIEW_HREF,
   PULLS_HREF,
+  bareHref,
+  filterHref,
+  foldHref,
+  foldIn,
   overviewHref,
   parseRoute,
+  queryOf,
+  scopeHref,
   sessionsHref,
+  shownHref,
+  shownIn,
   workstreamHref,
 } from './route.ts';
 
@@ -68,3 +76,88 @@ test('the attention scope is in the URL, and no scope leaves it bare', () => {
   expect(overviewHref(scope)).toBe('#/?owner=acme&repo=acme%2Frocket&repo=globex%2Forbit');
   expect(parseRoute(overviewHref(scope))).toEqual({ view: 'overview', scope });
 });
+
+// Filters and folds in the address (W12).
+
+test('a filter is written to the address under its name, read back, and taken off', () => {
+  const one = filterHref('#/pulls', 'repo', 'acme/rocket');
+  expect(one).toBe('#/pulls?repo=acme%2Frocket');
+  const two = filterHref(one, 'q', 'guidance loop & more');
+  expect(two).toBe('#/pulls?repo=acme%2Frocket&q=guidance+loop+%26+more');
+  // Round trip: what was written is what is read, whatever characters it holds.
+  expect(Object.fromEntries(queryOf(two))).toEqual({
+    repo: 'acme/rocket',
+    q: 'guidance loop & more',
+  });
+  expect(parseRoute(two)).toEqual({ view: 'pulls' });
+  // Set again it is replaced, not repeated; empty or null takes it off; none leaves it bare.
+  expect(filterHref(two, 'repo', 'acme/launchpad')).toBe(
+    '#/pulls?repo=acme%2Flaunchpad&q=guidance+loop+%26+more',
+  );
+  expect(filterHref(filterHref(two, 'q', ''), 'repo', null)).toBe('#/pulls');
+});
+
+test('a fold is written under open or shut, each press replacing the last', () => {
+  const opened = foldHref('#/pulls?state=merged', 'done', true);
+  expect(opened).toBe('#/pulls?state=merged&open=done');
+  expect(foldIn(opened, 'done')).toBe(true);
+  expect(foldIn(opened, 'ready')).toBeNull();
+  const both = foldHref(opened, 'ready', true);
+  expect(both).toBe('#/pulls?state=merged&open=done&open=ready');
+  const shut = foldHref(both, 'done', false);
+  expect(shut).toBe('#/pulls?state=merged&open=ready&shut=done');
+  expect(foldIn(shut, 'done')).toBe(false);
+  expect(foldIn(shut, 'ready')).toBe(true);
+  // An address that says both (written by hand) reads as open, and the next press mends it.
+  expect(foldIn('#/pulls?open=done&shut=done', 'done')).toBe(true);
+  expect(foldHref('#/pulls?open=done&shut=done&open=done', 'done', false)).toBe(
+    '#/pulls?shut=done',
+  );
+});
+
+test('what is shown beside a list is written under show, and absent when it is not', () => {
+  const shown = shownHref('#/', 'scope', true);
+  expect(shown).toBe('#/?show=scope');
+  expect(shownIn(shown, 'scope')).toBe(true);
+  expect(shownIn(shown, 'github-errors')).toBe(false);
+  expect(shownHref(shownHref(shown, 'github-errors', true), 'scope', false)).toBe(
+    '#/?show=github-errors',
+  );
+  expect(shownHref(shown, 'scope', false)).toBe('#/');
+  // The bare overview is written `#/`, whatever the address was.
+  expect(shownHref('', 'scope', true)).toBe('#/?show=scope');
+  expect(shownHref('#', 'scope', false)).toBe('#/');
+});
+
+test('changing a filter forgets the groups the reader opened or shut, and keeps what is shown', () => {
+  const hash = '#/pulls?repo=acme%2Frocket&open=ready&shut=done&show=github-errors';
+  expect(filterHref(hash, 'state', 'open')).toBe(
+    '#/pulls?repo=acme%2Frocket&show=github-errors&state=open',
+  );
+  expect(bareHref(hash)).toBe('#/pulls');
+  expect(bareHref('#/workstreams/acme/rocket/1?open=issue-ready')).toBe(
+    '#/workstreams/acme/rocket/1',
+  );
+});
+
+test('another scope keeps the rule and what is shown, and forgets the groups', () => {
+  const hash = '#/?owner=acme&rule=pr-ready&open=pr-ready&show=scope';
+  expect(scopeHref(hash, { owners: [], repos: ['globex/orbit'] })).toBe(
+    '#/?repo=globex%2Forbit&rule=pr-ready&show=scope',
+  );
+  expect(scopeHref('#/?owner=acme&open=pr-ready', EVERYTHING)).toBe('#/');
+  // And it is still the overview under that scope.
+  expect(parseRoute(scopeHref(hash, { owners: ['acme'], repos: [] }))).toEqual({
+    view: 'overview',
+    scope: { owners: ['acme'], repos: [] },
+  });
+});
+
+test.each(['#/pulls?%%%=%&&&=', '#/pulls?open', '#/pulls?=&=', '#/pulls?open=%00&shut=%ff'])(
+  '%j is read without an error, and says nothing of any fold',
+  (hash) => {
+    expect(foldIn(hash, 'done')).toBeNull();
+    expect(shownIn(hash, 'scope')).toBe(false);
+    expect(parseRoute(hash)).toEqual({ view: 'pulls' });
+  },
+);
