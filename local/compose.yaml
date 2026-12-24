@@ -12,7 +12,7 @@
 name: ${LOCAL_PROJECT:-app-mission-control-local}
 services:
   app:
-    build: &image
+    build:
       context: ..
       dockerfile: local/Dockerfile
       additional_contexts:
@@ -67,7 +67,10 @@ services:
   collector:
     profiles:
       - collector
-    build: *image
+    # The image the `app` service builds, under the name Compose gives it: built once, never
+    # pulled. `app` is started first (depends_on below), so it is there.
+    image: ${LOCAL_PROJECT:-app-mission-control-local}-app
+    pull_policy: never
     command:
       - app-mission-control
       - collector
@@ -130,7 +133,8 @@ services:
   egress:
     profiles:
       - collector
-    build: *image
+    image: ${LOCAL_PROJECT:-app-mission-control-local}-app
+    pull_policy: never
     command:
       - app-mission-control
       - collector

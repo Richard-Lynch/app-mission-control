@@ -1451,6 +1451,44 @@ print(json.dumps({
 """
 
 
+COLLECTOR_STEP_S = 300
+
+
+def bounded(*args: str, stdin: str | None = None) -> str:
+    """`docker compose` on the test's project with the `collector` profile on; its stdout.
+
+    Every such step has an end: it is given no terminal to ask on (an empty stdin, unless the
+    step has input of its own) and `COLLECTOR_STEP_S` seconds, after which what it wrote is
+    shown and the test fails, where a step that waited for ever would only be cancelled.
+    """
+    command = [*COMPOSE, "--profile", "collector", *args]
+    try:
+        done = subprocess.run(
+            command,
+            input=stdin if stdin is not None else "",
+            env=ENVIRONMENT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=COLLECTOR_STEP_S,
+        )
+    except subprocess.TimeoutExpired as late:
+        for written in (late.stdout, late.stderr):
+            if written:
+                sys.stderr.write(
+                    written if isinstance(written, str) else written.decode(errors="replace")
+                )
+        raise SystemExit(
+            f"e2e: docker compose {' '.join(args[:3])} did not end in {COLLECTOR_STEP_S} s"
+        ) from None
+    if done.returncode != 0:
+        sys.stderr.write(done.stdout + done.stderr)
+        raise SystemExit(
+            f"e2e: docker compose {' '.join(args[:3])} failed ({done.returncode})"
+        )
+    return done.stdout
+
+
 def collector_tokens(held: dict[str, str]) -> None:
     """`make collector-tokens`, as the host runs it, over a fake `op` that holds `held`."""
     (COLLECTOR_FILES / "op.json").write_text(
@@ -1479,8 +1517,8 @@ def collector_tokens(held: dict[str, str]) -> None:
 def fake_github(path: str, document: object = None) -> dict[str, object]:
     """One control request to the invented GitHub, made inside its own container."""
     spec = "" if document is None else json.dumps(document)
-    answer = compose(
-        "--profile", "collector", "exec", "--no-TTY", "github-fake", "python", "-c", FAKE_CONTROL, path, stdin=spec
+    answer = bounded(
+        "exec", "--no-TTY", "github-fake", "python", "-c", FAKE_CONTROL, path, stdin=spec
     )
     return json.loads(answer)
 
@@ -1512,7 +1550,7 @@ def awaited(what: str, found, seconds: int = 90) -> None:
 
 
 def inspected(service: str) -> dict[str, object]:
-    container = compose("--profile", "collector", "ps", "--quiet", service).strip()
+    container = bounded("ps", "--quiet", service).strip()
     done = subprocess.run(
         ["docker", "inspect", container], capture_output=True, text=True, check=True
     )
@@ -1594,22 +1632,29 @@ def check_collector() -> None:
         and (COLLECTOR_FILES / "tokens").stat().st_mode & 0o777 == 0o700,
     )
 
-    compose("--profile", "collector", "up", "--detach", "github-fake", "egress")
+    bounded("up", "--detach", "github-fake", "egress")
     for service in ("github-fake", "egress"):
-        compose("--profile", "collector", "exec", "--detach", service, "python", "-c", REAPER, LIFETIME_S)
-    awaited(
-        "the invented GitHub answers",
-        lambda: subprocess.run(
-            [*COMPOSE, "--profile", "collector", "exec", "--no-TTY", "github-fake", "python", "-c", FAKE_CONTROL, "/_seen"],
-            env=ENVIRONMENT,
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0,
-    )
+        bounded("exec", "--detach", service, "python", "-c", REAPER, LIFETIME_S)
+    def answers() -> bool:
+        # Asked directly, not through `bounded`: it fails until the fake listens. Its stdin
+        # is closed, because the script inside reads it to its end.
+        return (
+            subprocess.run(
+                [*COMPOSE, "--profile", "collector", "exec", "--no-TTY", "github-fake",
+                 "python", "-c", FAKE_CONTROL, "/_seen"],
+                env=ENVIRONMENT,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=60,
+            ).returncode
+            == 0
+        )
+
+    awaited("the invented GitHub answers", answers)
     accept("acme first", "initech first")
-    compose("--profile", "collector", "up", "--detach", "collector")
-    compose("--profile", "collector", "exec", "--detach", "collector", "python", "-c", REAPER, LIFETIME_S)
+    bounded("up", "--detach", "collector")
+    bounded("exec", "--detach", "collector", "python", "-c", REAPER, LIFETIME_S)
 
     def collected(repos: int, complete: bool) -> bool:
         status = github_status()
@@ -1684,7 +1729,7 @@ def check_collector() -> None:
         inspected("collector")["State"]["StartedAt"] == started,
     )
 
-    said = compose("--profile", "collector", "logs", "--no-color")
+    said = bounded("logs", "--no-color")
     check(
         "no token is in any container's log",
         "github_token_refused" in said
@@ -1699,7 +1744,7 @@ def check_collector() -> None:
         ),
     )
     reach = json.loads(
-        compose("--profile", "collector", "exec", "--no-TTY", "collector", "python", "-c", REACH)
+        bounded("exec", "--no-TTY", "collector", "python", "-c", REACH)
     )
     check(
         f"the collector cannot connect straight out ({reach['direct']})",
@@ -1712,7 +1757,7 @@ def check_collector() -> None:
         and reach["plain"] == "403"
         and reach["github"] in {"200", "502"},
     )
-    compose("--profile", "collector", "rm", "--stop", "--force", *COLLECTOR_SERVICES)
+    bounded("rm", "--stop", "--force", *COLLECTOR_SERVICES)
     shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
 
 
