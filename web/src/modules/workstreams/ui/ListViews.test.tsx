@@ -115,7 +115,7 @@ describe('sessions and teams', () => {
   });
 
   test('each kind of evidence that attaches a session is said in its row', async () => {
-    const lead = exampleItem(examples.sessions.teams, '22222222-2222-4222-8222-222222222222');
+    const lead = exampleItem(examples.sessions.teams, '11111111-1111-4111-8111-111111111111');
     const by = (attach_reason: SessionNode['attach_reason'], name: string): SessionNode => ({
       ...lead,
       session_id: name,
