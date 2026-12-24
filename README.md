@@ -23,7 +23,7 @@ requests, 1,800 issues, 130 things that need you) each view still opens on a rea
 
 | Where | What folds | Filters |
 | --- | --- | --- |
-| Overview | Each rule's group of what needs you shows its first 3 rows when it has more than 5, over a button that says how many more ("Show 157 more"); each group of what is only worth a look is one line with its count. | Rule, and owners or repos (the scope). |
+| Overview | The attention list is grouped per rule, what needs you first. A group of more than 5 is one line with its count until you open it; a shorter one is open. | Rule, and owners or repos (the scope). |
 | Pull requests | The groups are listed first, with their counts. A group of more than 5 shows its first 3 rows; what was merged or closed in the last 14 days always opens folded. | Repo, state (open, draft, merged, closed), author, checks, review, and words in the title or ref. |
 | Milestones | Nothing: one row a milestone. | Repo, and open or closed. |
 | Sessions | Nothing: the tree is the point. | State and account. |

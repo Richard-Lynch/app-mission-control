@@ -509,15 +509,6 @@ h4 {
   position: relative;
 }
 
-/* A group of what needs the reader: its rule and count, then its rows. */
-.group > h4 {
-  font-size: 0.875rem;
-}
-
-.attention--act .group > h4 {
-  margin-top: 0.25rem;
-}
-
 /* The groups of a list in one line each, before the groups themselves: what there is, on the
    first screen. */
 .summary {

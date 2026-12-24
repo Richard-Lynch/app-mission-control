@@ -1,7 +1,7 @@
 // The attention list (U2): what needs the reader above what is only worth a look, each grouped per
-// rule. A long group of what needs the reader shows its first rows and folds the rest; a long
-// group of what is only worth a look is one line behind its count, so that a backlog never stands
-// between the reader and what needs them, nor between them and the workstreams (W1, W10). On the
+// rule. A short group is open; a long one is one line behind its count, so that a backlog never
+// stands between the reader and the next rule that needs them, nor between them and the
+// workstreams (W1, W10). On the
 // overview the list can be scoped to chosen owners or repos and filtered by rule; both are in the
 // URL (route.ts), with the folds, so the overview as the reader left it can be reloaded or linked.
 //
@@ -25,7 +25,7 @@ import {
 import type { AttentionItem, AttentionRule, Freshness, Severity } from '../domain/schemas.ts';
 import { AttentionRule as AttentionRules, SOURCES } from '../domain/schemas.ts';
 import { Choose } from './Filters.tsx';
-import { FoldButton, FoldedRows } from './Fold.tsx';
+import { FoldButton } from './Fold.tsx';
 import { useFold, useShown } from './folds.ts';
 import type { Shape } from './parts.tsx';
 import { Mark, Out, Section } from './parts.tsx';
@@ -50,8 +50,7 @@ const SEVERITIES: Record<Severity, { title: string; shape: Shape }> = {
 
 /**
  * A group that first appears with at most this many items starts open: folding two rows away
- * saves no room and costs a press. A longer one starts folded: behind its count when it is only
- * worth a look, to its first rows when it needs the reader.
+ * saves no room and costs a press. A longer one starts folded, behind its count.
  */
 export const OPEN_UP_TO = FOLD_OVER;
 
@@ -110,7 +109,7 @@ function Rows({
   );
 }
 
-/** One rule's watch-level items behind their count. Its rows are only rendered while it is open. */
+/** One rule's items behind their count. Its rows are only rendered while it is open. */
 function Group({
   rule,
   items,
@@ -134,33 +133,6 @@ function Group({
       {fold.open && (
         <Rows id={fold.panel} label={RULES[rule]} items={items} inWorkstream={inWorkstream} />
       )}
-    </li>
-  );
-}
-
-/**
- * One rule's items that need the reader: all of a short group, the first rows of a long one with
- * the rest behind one button that counts them (W10).
- */
-function ActGroup({
-  rule,
-  items,
-  inWorkstream,
-}: {
-  rule: AttentionRule;
-  items: readonly AttentionItem[];
-  inWorkstream: boolean;
-}) {
-  return (
-    <li className="group">
-      <h4>
-        {RULES[rule]} <span className="count">{items.length}</span>
-      </h4>
-      <FoldedRows id={rule} title={RULES[rule]} items={items}>
-        {(shown, panel) => (
-          <Rows id={panel} label={RULES[rule]} items={shown} inWorkstream={inWorkstream} />
-        )}
-      </FoldedRows>
     </li>
   );
 }
@@ -297,8 +269,8 @@ function ScopeBar({
 
 /**
  * The attention list: what needs the reader (`act`) always above what is only worth a look
- * (`watch`), whatever order the items arrive in, each grouped per rule. A group of `act` items
- * shows its first rows at least; a group of `watch` items is behind its count.
+ * (`watch`), whatever order the items arrive in, each grouped per rule, each group behind its
+ * count.
  */
 export function Attention({
   items,
@@ -352,7 +324,7 @@ export function Attention({
           </h3>
           <ul className="groups" aria-label={SEVERITIES.act.title}>
             {act.map((group) => (
-              <ActGroup
+              <Group
                 key={`${group.rule} ${scopeKey}`}
                 rule={group.rule}
                 items={group.items}

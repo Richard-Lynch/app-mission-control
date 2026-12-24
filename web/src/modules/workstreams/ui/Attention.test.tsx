@@ -62,7 +62,7 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
     expect(bigOverview.counts).toMatchObject({ attention_act: 100, attention_watch: 1100 });
   });
 
-  test('what needs the reader is grouped per rule, its long groups folded to their first rows, and the rest is one line per rule', () => {
+  test('what needs the reader is one line per rule, and so is the rest: only a short group is open', () => {
     const { attention } = show(big);
     expect(attention.getByRole('heading', { level: 2 })).toHaveTextContent('Attention 1200');
     expect(attention.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
@@ -76,12 +76,17 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
       'Ready to merge 30',
       'Waiting on you 29',
     ]);
-    // The one item of the short group and the first three of each long one (W10).
-    expect(acts()).toHaveLength(10);
-    expect(needs.getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Show 37 more in Checks failing',
-      'Show 27 more in Ready to merge',
-      'Show 26 more in Waiting on you',
+    // The one item of the short group: a long one is its line and its count (W10).
+    expect(acts()).toHaveLength(1);
+    expect(
+      needs
+        .getAllByRole('button')
+        .map((button) => [button.textContent, button.getAttribute('aria-expanded')]),
+    ).toEqual([
+      ['No fresh data 1', 'true'],
+      ['Checks failing 40', 'false'],
+      ['Ready to merge 30', 'false'],
+      ['Waiting on you 29', 'false'],
     ]);
 
     const groups = within(attention.getByRole('list', { name: 'Worth a look' }));
@@ -95,16 +100,18 @@ describe('a backlog of 1,200 items, 1,100 of them only worth a look', () => {
       ['Ready to start 150', 'false'],
       ['In no workstream 900', 'false'],
     ]);
-    // Ten of the 100 that need the reader and the one row of the group short enough to start
-    // open: the other 1,189 are not on the page until their group is opened.
-    expect(rows()).toHaveLength(11);
+    // One row of each of the two groups short enough to start open: the other 1,198 are not on
+    // the page until their group is opened.
+    expect(rows()).toHaveLength(2);
   });
 
   test('nothing that is only worth a look comes before something that needs the reader', () => {
     show(big);
     // With every group of what needs the reader shown in full.
-    for (const more of document.querySelectorAll('.attention--act button.fold')) {
-      fireEvent.click(more);
+    for (const group of document.querySelectorAll(
+      '.attention--act button.fold[aria-expanded="false"]',
+    )) {
+      fireEvent.click(group);
     }
     const needs = [...document.querySelectorAll('.row--act')];
     const first = nth([...document.querySelectorAll('.attention--watch')], 0);
@@ -450,11 +457,10 @@ describe('the scope lives in the URL', () => {
 
     await follow(attention.getByRole('link', { name: 'Show everything' }));
     expect(screen.getByRole('status')).not.toHaveTextContent('outside this scope');
-    // Now they are: the first three, and the rest behind the button that counts them.
-    expect(rows().filter((row) => row.textContent.includes('Checks failing'))).toHaveLength(3);
-    expect(
-      screen.getByRole('button', { name: 'Show 37 more in Checks failing' }),
-    ).toBeInTheDocument();
+    // Now they are: behind the line that counts them, and all there when it is pressed.
+    expect(fold('Checks failing 40')).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(fold('Checks failing 40'));
+    expect(rows().filter((row) => row.textContent.includes('Checks failing'))).toHaveLength(40);
   });
 
   test('a group left open under a small scope is not left open, unpressed, when everything is shown', async () => {

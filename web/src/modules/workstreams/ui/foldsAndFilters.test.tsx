@@ -508,7 +508,7 @@ describe("the overview's attention list", () => {
     return document.querySelectorAll('.attention .row').length;
   }
 
-  test('what needs the reader is grouped per rule, a long group folded to its first rows', async () => {
+  test('what needs the reader is grouped per rule, a long group folded behind its count', async () => {
     await open('#/', api());
     const needs = within(screen.getByRole('list', { name: 'Needs you' }));
     expect(needs.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual([
@@ -517,14 +517,19 @@ describe("the overview's attention list", () => {
       'Ready to merge 30',
       'Waiting on you 29',
     ]);
-    expect(needs.getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Show 37 more in Checks failing',
-      'Show 27 more in Ready to merge',
-      'Show 26 more in Waiting on you',
+    expect(
+      needs
+        .getAllByRole('button')
+        .map((button) => [button.textContent, button.getAttribute('aria-expanded')]),
+    ).toEqual([
+      ['No fresh data 1', 'true'],
+      ['Checks failing 40', 'false'],
+      ['Ready to merge 30', 'false'],
+      ['Waiting on you 29', 'false'],
     ]);
-    // 100 that need the reader are ten rows; with the one short group of what is worth a look,
-    // eleven, where there were 101.
-    expect(attentionRows()).toBe(1 + 3 * FOLD_FIRST + 1);
+    // 100 that need the reader are four lines and one row; with the one short group of what is
+    // worth a look, two rows, where there were 101.
+    expect(attentionRows()).toBe(2);
 
     fireEvent.click(needs.getByRole('button', { name: /Checks failing/ }));
     expect(window.location.hash).toBe('#/?open=pr-failing');

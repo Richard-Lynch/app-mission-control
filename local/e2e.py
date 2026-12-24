@@ -127,13 +127,14 @@ WIDE_ENDED_PULLS = 900
 WIDE_MILESTONES = 50
 WIDE_SESSIONS = 100
 WIDE_SCREENS = ((PHONE_PX, 800), (1280, 900))
-# W1: a group of things worth a look that first appears with more rows than this starts folded
+# W1: a group of the attention list (of what needs the reader as of what is only worth a look)
+# that first appears with more rows than this starts folded
 # (`OPEN_UP_TO` in the web app's Attention.tsx). Whether, in the attention list, every such
 # group is folded with none of its rows on the page, and at least one group is that long.
 OPEN_UP_TO = 5
 LONG_GROUPS_FOLDED = f"""
 (() => {{
-  const long = [...document.querySelectorAll('.attention--watch .group')].filter(
+  const long = [...document.querySelectorAll('.attention .group')].filter(
     (group) => Number(group.querySelector('button.fold .count').textContent) > {OPEN_UP_TO},
   );
   return long.length > 0 && long.every(
@@ -1049,7 +1050,7 @@ def check_wide(browser: Browser, snapshots: dict[str, object]) -> None:
                     is True,
                 )
                 check(
-                    f"{name}: every group of things worth a look that is longer than"
+                    f"{name}: every group of the attention list that is longer than"
                     f" {OPEN_UP_TO} is folded, and there is one",
                     browser.evaluate(LONG_GROUPS_FOLDED) is True,
                 )
@@ -1160,7 +1161,7 @@ def check_wide_address(browser: Browser) -> None:
         ),
         "the overview filtered to one rule": (
             "?rule=pr-ready",
-            "document.querySelector('.attention .row')",
+            "document.querySelector('.attention .group')",
             r"^Showing [1-9][0-9]* of [0-9]+ items, under the rule Ready to merge\.",
         ),
     }
@@ -1227,7 +1228,8 @@ def check_wide_errors(browser: Browser, snapshots: dict[str, object]) -> None:
         for number in range(WIDE_ERRORS)
     ]
     send(snapshots, f"a partial collection with {WIDE_ERRORS} errors")
-    listed_now = "document.querySelectorAll('.source-errors li').length"
+    # GitHub's cell is the banner's first: the sessions source has an error of its own.
+    listed_now = "document.querySelector('.source-errors').children.length"
     control = "document.querySelector('.freshness button.fold')"
     browser.screen(PHONE_PX, 800)
     for what, path in {"the overview": "", "the pull requests view": "pulls"}.items():

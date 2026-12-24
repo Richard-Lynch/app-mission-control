@@ -172,10 +172,10 @@ describe('the frame', () => {
 
   test.each([
     // The address, the fewest controls (buttons and filters) it has, its filters, and a link.
-    ['#/', 6, ['Rule'], 'Overview'],
+    ['#/', 9, ['Rule'], 'Overview'],
     // A scope is chosen by following a link, which the check never does: it is opened here.
     ['#/?repo=initech/depot', 3, ['Rule'], 'Show everything'],
-    ['#/workstreams/acme/rocket/1', 2, [], 'Overview'],
+    ['#/workstreams/acme/rocket/1', 4, [], 'Overview'],
     // The links that only filters matching nothing bring onto the page.
     ['#/sessions', 2, ['State', 'Account'], 'Show every session'],
     ['#/milestones', 2, ['Repo', 'State'], 'Show every milestone'],

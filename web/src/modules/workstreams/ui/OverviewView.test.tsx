@@ -78,7 +78,9 @@ describe('loaded with the example', () => {
       'Ready to merge 1',
       'Waiting on you 1',
     ]);
-    expect(needs.queryByRole('button')).toBeNull();
+    for (const button of needs.getAllByRole('button')) {
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+    }
     const act = [...document.querySelectorAll('.attention--act .row')];
     expect(act.map((item) => item.textContent)).toEqual([
       'Gantry paint spec acme/launchpad#9Checks failing',
@@ -232,7 +234,8 @@ describe('loaded with the example', () => {
     const watch = watchWrites(fakeWorkstreamsApi());
     await loaded(watch.api);
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(5);
+    // The scope's choices, and a group per rule: three of what needs the reader, four of the rest.
+    expect(buttons).toHaveLength(8);
     for (const button of buttons) {
       expect(button).toHaveAttribute('type', 'button');
       expect(button).toHaveAttribute('aria-expanded');
@@ -248,7 +251,7 @@ describe('loaded with the example', () => {
     // opens): the page asked for its one read and sent nothing.
     const pressed = await watch.pressEverything();
     expect(pressed.filters).toBe(1);
-    expect(pressed.buttons).toBeGreaterThanOrEqual(5);
+    expect(pressed.buttons).toBeGreaterThanOrEqual(8);
     expect(pressed.links).toBeGreaterThan(5);
     watch.expectOnlyReads();
   });
