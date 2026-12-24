@@ -480,6 +480,67 @@ h4 {
   margin-left: auto;
 }
 
+/* The fold under a list that shows its first rows: quieter than a group's line, and it says how
+   many more there are. */
+/* The same button above the rows of a group shown in full: the one under them may be far down. */
+.folded > .fold--rest {
+  margin: 0 0 0.375rem;
+}
+
+.folded-under {
+  display: block;
+  /* Brought into view after a fold (Fold.tsx), it stops above the phone's fixed navigation. */
+  scroll-margin-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+}
+
+.fold--rest {
+  margin-top: 0.375rem;
+  min-height: 2.75rem;
+  background: none;
+  border-style: dashed;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.source .fold--rest {
+  border-color: currentColor;
+}
+
+/* Words for a screen reader alone: what a button that reads "Show 12 more" shows more of. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.fold {
+  position: relative;
+}
+
+/* The groups of a list in one line each, before the groups themselves: what there is, on the
+   first screen. */
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.375rem;
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.summary > li {
+  padding: 0.125rem 0.5rem;
+  background: var(--strip);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.scope .filters {
+  margin-top: 0;
+}
+
 /* The scope: what the list is narrowed to, in words, and the owners and repos to choose from. */
 
 .scope {
@@ -671,7 +732,8 @@ tbody th {
   font-size: 0.8125rem;
 }
 
-.filters select {
+.filters select,
+.filters input {
   min-width: 0;
   max-width: 100%;
   min-height: 2.75rem;
@@ -681,6 +743,15 @@ tbody th {
   border-radius: 3px;
   color: var(--ink);
   font: inherit;
+}
+
+/* The search box has the row to itself. */
+.filters .search {
+  grid-column: 1 / -1;
+}
+
+.filters input {
+  width: 100%;
 }
 
 .filters + .tally {
@@ -827,7 +898,11 @@ tbody th {
   }
 
   .filters {
-    grid-template-columns: repeat(2, minmax(0, 14rem));
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 14rem));
+  }
+
+  .filters .search {
+    grid-column: span 2;
   }
 
   .cards {

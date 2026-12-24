@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { expect, test, vi } from 'vitest';
 
 import { fakeWorkstreamsApi } from './fakeWorkstreamsApi.ts';
-import { READS, watchWrites } from './readOnly.ts';
+import { READS, TYPED, watchWrites } from './readOnly.ts';
 
 /** A port with one method more than v1 has: a write. */
 function withNudge() {
@@ -437,4 +437,122 @@ test('a button that submits a form fails it', async () => {
   );
   await watch.pressEverything();
   expect(watch.expectOnlyReads).toThrow();
+});
+
+/** Three selects and a search box that send something when `posts` says so of their values. */
+function ManyFilters({
+  posts,
+}: {
+  posts: (chosen: { repo: string; state: string; checks: string; text: string }) => boolean;
+}) {
+  const [chosen, setChosen] = useState({ repo: '', state: '', checks: '', text: '' });
+  const change = (name: keyof typeof chosen, value: string) => {
+    const next = { ...chosen, [name]: value };
+    setChosen(next);
+    if (posts(next)) {
+      navigator.sendBeacon('/api/workstreams/pulls', JSON.stringify(next));
+    }
+  };
+  const select = (name: 'repo' | 'state' | 'checks', options: readonly string[]) => (
+    <select
+      aria-label={name}
+      value={chosen[name]}
+      onChange={(event) => {
+        change(name, event.target.value);
+      }}
+    >
+      <option value="">Any</option>
+      {options.map((option) => (
+        <option key={option}>{option}</option>
+      ))}
+    </select>
+  );
+  return (
+    <>
+      {select('repo', ['acme/rocket', 'acme/launchpad'])}
+      {select('state', ['open', 'merged'])}
+      {select('checks', ['passing', 'failing'])}
+      <input
+        type="search"
+        aria-label="Title"
+        value={chosen.text}
+        onChange={(event) => {
+          change('text', event.target.value);
+        }}
+      />
+    </>
+  );
+}
+
+test('selects and search boxes are counted together, and every text is typed', async () => {
+  const typed: string[] = [];
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <>
+      <select aria-label="State" defaultValue="a">
+        <option value="a">A</option>
+        <option value="b">B</option>
+      </select>
+      <input
+        type="search"
+        aria-label="Title"
+        onChange={(event) => {
+          typed.push(event.target.value);
+        }}
+      />
+    </>,
+  );
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 2, links: 0 });
+  // Once with the select as it was left, and once under each of its two options. A text that is
+  // already in the box is no change: the last of `TYPED` leaves it empty, so the next round's
+  // first text is one.
+  expect(typed.filter((value) => value !== '')).toEqual(
+    [0, 1, 2].flatMap(() => TYPED.filter((value) => value !== '')),
+  );
+  watch.expectOnlyReads();
+});
+
+test('three selects and a search box that send nothing pass, and are counted', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<ManyFilters posts={() => false} />);
+  expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 4, links: 0 });
+  watch.expectOnlyReads();
+});
+
+test('a search box that posts when it is typed in fails it', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<ManyFilters posts={({ text }) => text === 'no such row anywhere'} />);
+  await watch.pressEverything();
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('with three selects, a post behind a pair of choices fails it', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <ManyFilters posts={({ repo, checks }) => repo === 'acme/launchpad' && checks === 'failing'} />,
+  );
+  await watch.pressEverything();
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('a post behind a text and one choice together fails it', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(<ManyFilters posts={({ state, text }) => state === 'merged' && text === 'a'} />);
+  await watch.pressEverything();
+  expect(watch.expectOnlyReads).toThrow();
+});
+
+test('what it says it does not reach: with three selects, a post behind all three', async () => {
+  const watch = watchWrites(fakeWorkstreamsApi());
+  render(
+    <ManyFilters
+      posts={({ repo, state, checks }) =>
+        repo === 'acme/launchpad' && state === 'merged' && checks === 'failing'
+      }
+    />,
+  );
+  await watch.pressEverything();
+  // Not caught, as the helper's own words say: a view with more than two selects needs a test
+  // of its own for anything three filters deep.
+  watch.expectOnlyReads();
 });

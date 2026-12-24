@@ -17,6 +17,25 @@ workstreams are in flight and how far along, what needs you or is stuck, which a
 teams are running and on what, where each milestone is, and which pull requests are green, red or
 waiting. It is read-only: it never changes an issue, a PR or a session.
 
+**Long lists fold, and every list has filters.** At a whole owner's volume (about 1,100 pull
+requests, 1,800 issues, 130 things that need you) each view still opens on a readable first screen
+(design W11 to W13):
+
+| Where | What folds | Filters |
+| --- | --- | --- |
+| Overview | The attention list is grouped per rule, what needs you first. A group of more than 5 is one line with its count until you open it; a shorter one is open, and so is the one group a filter to its rule leaves, up to 50 items. | Rule, and owners or repos (the scope). |
+| Pull requests | The groups are listed first, with their counts. A group of more than 5 shows its first 3 rows; what was merged or closed in the last 14 days always opens folded. A group shown in full can be folded back from above its rows or under them, and you are left at that group, with its button on the screen. | Repo, state (open, draft, merged, closed), author, checks, review, and words in the title or ref. |
+| Milestones | Nothing: one row a milestone. | Repo, and open or closed. |
+| Sessions | Nothing: the tree is the point. | State and account. |
+| The banner, on every view | A source's errors beyond the first 5, behind a button that says how many more. | |
+
+Filters combine, and the line under them says how many rows match of how many and offers
+one link that clears them. Filters that match nothing say so and say how many rows they hide.
+Filters and folds live in the address (`#/pulls?repo=acme%2Frocket&checks=failing&open=ready`),
+so a view as you left it can be bookmarked or sent, and survives a reload and the 30-second
+refresh; anything in an address that the view does not know is ignored. Nothing is hidden
+without its number, and none of it changes what is collected: the app is still read-only.
+
 ## Run it
 
 Host needs: docker (with compose), python3, node (for the devcontainer CLI) and `uv`; for real
@@ -62,8 +81,10 @@ answers only to its own origin (`127.0.0.1:8642` and `localhost:8642`): a reques
 `make smoke`, which CI requires): every view's API answers, the web app is served, a foreign
 `Host` or `Origin` is refused, the port is loopback only, the container's environment names no
 credential, and the snapshots survive a restart. It also opens the web app in a headless browser
-on a 360 px screen, with a long invented attention list, and fails if anything reaches outside
-the screen. The browser is a pinned image the test pulls and runs itself: nothing is installed for
+on a 360 px screen, with a long invented attention list and then a whole owner's worth of
+invented data, and fails if anything reaches outside the screen, if the pull requests view does
+not open folded with its groups on the first screen, if the overview's workstream cards start
+more than two screens down, or if the banner lists more than five of 84 errors before its button. The browser is a pinned image the test pulls and runs itself: nothing is installed for
 it. The screenshots in `docs/screenshots/` are a copy of the ones that run writes to `logs/e2e/`, with
 the times in them fixed for the shot: the run fails when the two differ, and `make screenshots`
 refreshes the copy (look at what changed, then commit it; a dependency bump that moves a pixel
