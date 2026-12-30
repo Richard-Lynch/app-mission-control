@@ -1,0 +1,8 @@
+#!/bin/sh
+cat <<'END'
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages wired down:                             2000.
+Pages purgeable:                              1000.
+Anonymous pages:                             11000.
+Pages occupied by compressor:                 3000.
+END

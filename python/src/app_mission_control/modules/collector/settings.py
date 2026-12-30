@@ -1,7 +1,7 @@
 """The collector's settings, read from ``APP_MISSION_CONTROL_COLLECTOR_*``.
 
-On the host none need be set. The last five are the collector service's (the local run's
-Compose file sets them, design D20); the host's ``make collect`` leaves them unset.
+On the host none need be set. Those from ``app_via`` on are the collector services' (the local
+run's Compose file sets them, designs D20 and D21); the host's ``make collect`` leaves them unset.
 """
 
 from pathlib import Path
@@ -80,6 +80,24 @@ class CollectorSettings(BaseSettings):
             "run's `egress` service, the only way out of the collector's network, which "
             "opens a tunnel to GitHub's API and to nothing else. Read only when "
             "`github_tokens_dir` is set; requests to the app never go through it."
+        ),
+    )
+
+    system_ssh_dir: Path | None = Field(
+        default=None,
+        description=(
+            "A directory holding the SSH key (`id_ed25519`) and the `known_hosts` the system "
+            "source measures the Mac with (D21). Only the local run's `system` service has "
+            "one; without it the source cannot run."
+        ),
+    )
+    system_proxy: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}$",
+        description=(
+            "The HTTP proxy (host:port) ssh reaches the Mac through: the local run's "
+            "`system-egress` service, which opens a tunnel to the Mac's SSH port and to "
+            "nothing else."
         ),
     )
 

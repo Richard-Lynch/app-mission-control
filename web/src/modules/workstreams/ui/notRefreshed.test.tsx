@@ -20,7 +20,7 @@ const current: SourceFreshness = {
   complete: true,
   errors: [],
 };
-const healthy = { github: current, sessions: current };
+const healthy = { github: current, sessions: current, system: null };
 const empty = { ...examples.overview, freshness: healthy, attention: [], workstreams: [] };
 const DOUBT = 'But this page is not refreshed, so this may not be all.';
 
@@ -70,7 +70,10 @@ test('no answer until a source passes its stale limit, with no failure yet: the 
   const old = { ...current, age_s: 880 };
   const milestones = vi
     .fn<WorkstreamsApi['milestones']>()
-    .mockResolvedValueOnce({ freshness: { github: old, sessions: current }, milestones: [] })
+    .mockResolvedValueOnce({
+      freshness: { github: old, sessions: current, system: null },
+      milestones: [],
+    })
     .mockReturnValue(new Promise(() => null));
   render(<MilestonesView api={fakeWorkstreamsApi({ milestones })} />);
   await pass(0);

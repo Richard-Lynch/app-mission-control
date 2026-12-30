@@ -22,7 +22,7 @@ const current: SourceFreshness = {
   complete: true,
   errors: [],
 };
-const healthy = { github: current, sessions: current };
+const healthy = { github: current, sessions: current, system: null };
 const card = exampleItem(examples.overview.workstreams, 'acme/rocket#1');
 
 function answering(change: Partial<Overview>): WorkstreamsApi {
@@ -287,7 +287,7 @@ describe('states', () => {
   test('stale: the source says Stale and is never shown as current', async () => {
     const stale = { ...current, age_s: 3 * 3600, stale: true };
     const banner = await loaded(
-      answering({ freshness: { github: stale, sessions: current }, workstreams: [] }),
+      answering({ freshness: { github: stale, sessions: current, system: null }, workstreams: [] }),
     );
     const [github, sessions] = banner.getAllByRole('listitem');
     expect(github).toHaveClass('source--stale');
@@ -305,7 +305,9 @@ describe('states', () => {
 
   test('stale and partial at once says both', async () => {
     const both = { ...current, stale: true, complete: false };
-    const banner = await loaded(answering({ freshness: { github: both, sessions: current } }));
+    const banner = await loaded(
+      answering({ freshness: { github: both, sessions: current, system: null } }),
+    );
     expect(nth(banner.getAllByRole('listitem'), 0)).toHaveTextContent(
       'Stale' + 'Collected 1 min ago, and partial',
     );
@@ -316,7 +318,7 @@ describe('states', () => {
     const looks = new Set<string>();
     for (const github of [current, { ...current, complete: false }, stale, null]) {
       const view = render(
-        <OverviewView api={answering({ freshness: { github, sessions: null } })} />,
+        <OverviewView api={answering({ freshness: { github, sessions: null, system: null } })} />,
       );
       const banner = within(await view.findByRole('region', { name: 'Data freshness' }));
       looks.add(nth(banner.getAllByRole('listitem'), 0).className);
@@ -333,7 +335,7 @@ describe('states', () => {
   test('never reported: said in the banner, and the app says to run the collector', async () => {
     const banner = await loaded(
       answering({
-        freshness: { github: null, sessions: null },
+        freshness: { github: null, sessions: null, system: null },
         attention: [],
         workstreams: [],
         unattached: [],
@@ -531,7 +533,7 @@ describe('over time', () => {
       .fn<WorkstreamsApi['overview']>()
       .mockResolvedValueOnce({
         ...examples.overview,
-        freshness: { github: { ...current, stale_after_s: 1800 }, sessions },
+        freshness: { github: { ...current, stale_after_s: 1800 }, sessions, system: null },
       })
       .mockReturnValue(new Promise(() => null));
     render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);
@@ -570,7 +572,7 @@ describe('over time', () => {
       .fn<WorkstreamsApi['overview']>()
       .mockResolvedValueOnce({
         ...examples.overview,
-        freshness: { github: stale, sessions: null },
+        freshness: { github: stale, sessions: null, system: null },
       })
       .mockRejectedValue(new NetworkError('/api/workstreams/overview', null));
     render(<OverviewView api={fakeWorkstreamsApi({ overview })} />);

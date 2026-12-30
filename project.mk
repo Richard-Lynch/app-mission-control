@@ -32,16 +32,23 @@ LOCAL_COMPOSE := LOCAL_PORT="$(LOCAL_PORT)" docker compose --file local/compose.
 # directory for it: local/collector.py decides, starts the Compose project either way, and says
 # which. `make collector-tokens` writes that directory from a 1Password Environment: it runs
 # `op` as you, on the host, and the tokens never pass through make or the devcontainer.
-HOST_TARGETS += local-up local-down collector-tokens
-.PHONY: local-up local-down collector-tokens
-local-up: ## host: build and start the local run (the API and the built web app, loopback only; and the GitHub collector service when `make collector-tokens` has been run) and print its URL: [LOCAL_PORT=8642]
+#
+# The system service (design D21) is decided the same way, by local/system.py: it needs an SSH
+# directory. `make system-authorized-key` prints the line that lets its key run the probe here;
+# the key is read from the environment by the script, never by make.
+HOST_TARGETS += local-up local-down collector-tokens system-authorized-key
+.PHONY: local-up local-down collector-tokens system-authorized-key
+local-up: ## host: build and start the local run (the API and the built web app, loopback only; the GitHub collector service when `make collector-tokens` has been run; and the service that measures this Mac when it has its SSH key) and print its URL: [LOCAL_PORT=8642]
 	@python3 tools/dev.py run make web-build
 	@LOCAL_PORT="$(LOCAL_PORT)" python3 local/collector.py up
 	@echo "mission control: $(LOCAL_URL) (send it data with \`make collect\`; stop it with \`make local-down\`)"
-local-down: ## host: stop the local run, its collector service included; its volume, and so the last snapshots, are kept
-	@$(LOCAL_COMPOSE) --profile collector down
+local-down: ## host: stop the local run, its collector and system services included; its volume, and so the last snapshots, are kept
+	@$(LOCAL_COMPOSE) --profile collector --profile system down
 collector-tokens: ## host: write each owner's read-only GitHub token from a 1Password Environment (`op run --environment`; the host's collector config names it and each owner's variable) into the token directory the collector service mounts; run it again to rotate
 	@python3 local/collector.py tokens
+system-authorized-key: export PUBLIC_KEY := $(value PUBLIC_KEY)
+system-authorized-key: ## host: print the ~/.ssh/authorized_keys line that lets one key run this version of the system probe and nothing else (writes nothing): PUBLIC_KEY="ssh-ed25519 AAAA... name"
+	@python3 local/system.py authorize
 
 # The collector runs on the host (design section 2): its sources are the host's signed-in `gh` and
 # `ccs`. `uv run` gives it this package at python/uv.lock's versions, in an environment of its own

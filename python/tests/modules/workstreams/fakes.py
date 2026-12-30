@@ -14,12 +14,14 @@ from app_mission_control.modules.snapshots.ports.models import (
     SnapshotReceipt,
     SourceName,
     StoredSnapshot,
+    SystemSnapshot,
 )
 from app_mission_control.modules.workstreams.domain.models import (
     MilestonesResponse,
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
@@ -27,7 +29,7 @@ from app_mission_control.modules.workstreams.ports.inbound import (
 )
 from tests.conftest import example
 
-SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
+SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot | SystemSnapshot] = TypeAdapter(Snapshot)
 RECEIVED = "2026-01-01T12:00:35Z"
 
 
@@ -83,3 +85,7 @@ class ExampleUseCases:
     async def pulls(self) -> PullsResponse:
         self.asked.append("pulls")
         return PullsResponse.model_validate(example("read-pulls"))
+
+    async def system(self) -> SystemResponse:
+        self.asked.append("system")
+        return SystemResponse.model_validate(example("read-system"))

@@ -38,6 +38,7 @@ def test_list_prints_every_source(service: SnapshotsService) -> None:
     assert [(source["source"], source["state"]) for source in listed["sources"]] == [
         ("github", "absent"),
         ("sessions", "absent"),
+        ("system", "absent"),
     ]
 
 

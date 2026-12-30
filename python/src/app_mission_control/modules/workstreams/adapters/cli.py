@@ -60,6 +60,11 @@ def build_cli(use_cases: WorkstreamsUseCases) -> typer.Typer:
         """Print every pull request (JSON)."""
         _print(use_cases.pulls())
 
+    @cli.command()
+    def system() -> None:
+        """Print the Mac's resources, split between the live sessions and the rest (JSON)."""
+        _print(use_cases.system())
+
     return cli
 
 

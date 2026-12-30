@@ -24,10 +24,11 @@ from app_mission_control.modules.snapshots.ports.models import (
     SessionsSnapshot,
     Snapshot,
     SourceName,
+    SystemSnapshot,
 )
 from tests.conftest import example
 
-SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
+SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot | SystemSnapshot] = TypeAdapter(Snapshot)
 CONFIG = CollectorConfig.model_validate({"app_url": "http://127.0.0.1:8000"})
 
 
@@ -98,7 +99,7 @@ class RecordingSender:
 
     def __init__(self, failure: Exception | None = None) -> None:
         self.failure = failure
-        self.sent: list[tuple[str, GithubSnapshot | SessionsSnapshot]] = []
+        self.sent: list[tuple[str, GithubSnapshot | SessionsSnapshot | SystemSnapshot]] = []
 
     async def send(self, app_url: str, snapshot: Snapshot) -> None:
         if self.failure is not None:

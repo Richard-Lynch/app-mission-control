@@ -60,7 +60,7 @@ def states(client: TestClient) -> dict[str, str]:
 
 
 def test_nothing_reported_lists_every_source_as_absent(client: TestClient) -> None:
-    assert states(client) == {"github": "absent", "sessions": "absent"}
+    assert states(client) == {"github": "absent", "sessions": "absent", "system": "absent"}
 
 
 def test_put_stores_a_valid_snapshot_whole(client: TestClient, directory: Path) -> None:
@@ -79,7 +79,7 @@ def test_put_stores_a_valid_snapshot_whole(client: TestClient, directory: Path) 
 
 def test_get_lists_what_each_source_last_sent(client: TestClient) -> None:
     client.put(SESSIONS, json=example("snapshot-sessions"))
-    github, sessions = client.get(SNAPSHOTS).json()["sources"]
+    github, sessions, _ = client.get(SNAPSHOTS).json()["sources"]
     assert github["state"] == "absent"
     assert sessions == {
         "source": "sessions",
@@ -134,7 +134,7 @@ def test_a_source_that_differs_from_the_path_is_a_422_and_stores_nothing(
 ) -> None:
     assert rejected(seeded, directory, SESSIONS, example("snapshot-github")) == 422
     assert rejected(seeded, directory, GITHUB, example("snapshot-sessions")) == 422
-    assert states(seeded) == {"github": "reported", "sessions": "absent"}
+    assert states(seeded) == {"github": "reported", "sessions": "absent", "system": "absent"}
 
 
 def test_the_mismatch_says_which_source_it_was(seeded: TestClient) -> None:
@@ -480,7 +480,11 @@ def session_chain(length: int, top_parent: str | None = None) -> Json:
 def refused(client: TestClient, url: str, body: Json, detail: str) -> None:
     r = client.put(url, json=body)
     assert (r.status_code, r.json()) == (422, {"detail": detail})
-    assert states(client) == {"github": "absent", "sessions": "absent"}  # nothing was stored
+    assert states(client) == {
+        "github": "absent",
+        "sessions": "absent",
+        "system": "absent",
+    }  # nothing was stored
 
 
 NUMBER = "a ref's number is longer than 10 digits"

@@ -30,6 +30,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     Pull,
     Session,
     SessionNode,
+    SessionResources,
 )
 from app_mission_control.modules.workstreams.domain.order import (
     Number,
@@ -267,7 +268,9 @@ def _one_workstream(
 
 
 def place_sessions(
-    records: Sequence[SessionRecord], attached: Mapping[str, Attachment]
+    records: Sequence[SessionRecord],
+    attached: Mapping[str, Attachment],
+    resources: Mapping[str, SessionResources],
 ) -> list[Session]:
     """Each record as the read API answers it, in the order of ``records``."""
     placed: list[Session] = []
@@ -280,6 +283,7 @@ def place_sessions(
                     "last_activity_at": last_activity(record),
                     "workstream": workstream,
                     "attach_reason": reason,
+                    "resources": resources.get(record.session_id),
                 }
             )
         )

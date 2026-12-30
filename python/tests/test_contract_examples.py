@@ -9,6 +9,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     LIVE_STATES,
     GithubSnapshot,
     SessionsSnapshot,
+    SystemSnapshot,
 )
 from app_mission_control.modules.workstreams.domain.models import (
     AttentionItem,
@@ -18,6 +19,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     PullsResponse,
     SessionNode,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 from tests.conftest import EXAMPLES, example
@@ -25,11 +27,13 @@ from tests.conftest import EXAMPLES, example
 MODELS: dict[str, type[BaseModel]] = {
     "snapshot-github": GithubSnapshot,
     "snapshot-sessions": SessionsSnapshot,
+    "snapshot-system": SystemSnapshot,
     "read-overview": OverviewResponse,
     "read-workstream": WorkstreamResponse,
     "read-sessions": SessionsResponse,
     "read-milestones": MilestonesResponse,
     "read-pulls": PullsResponse,
+    "read-system": SystemResponse,
 }
 NOW = "2026-01-01T12:01:00Z"  # when the read examples were answered (contract/PURPOSE.md)
 EPIC = "acme/rocket#1"
@@ -43,6 +47,8 @@ WORKSTREAM = WorkstreamResponse.model_validate(example("read-workstream"))
 TEAMS = SessionsResponse.model_validate(example("read-sessions"))
 MILESTONES = MilestonesResponse.model_validate(example("read-milestones"))
 PULLS = PullsResponse.model_validate(example("read-pulls"))
+SYSTEM = SystemSnapshot.model_validate(example("snapshot-system"))
+MAC = SystemResponse.model_validate(example("read-system"))
 
 
 def test_there_is_one_example_per_snapshot_source_and_read_endpoint() -> None:
@@ -77,14 +83,17 @@ def tree_nodes(node: IssueNode) -> list[IssueNode]:
 
 
 def test_every_response_carries_the_snapshots_freshness() -> None:
-    for response in (OVERVIEW, WORKSTREAM, TEAMS, MILESTONES, PULLS):
+    for response in (OVERVIEW, WORKSTREAM, TEAMS, MILESTONES, PULLS, MAC):
         assert response.freshness == OVERVIEW.freshness
     github, sessions = OVERVIEW.freshness.github, OVERVIEW.freshness.sessions
     assert github is not None
     assert sessions is not None
+    system = OVERVIEW.freshness.system
+    assert system is not None
     for fresh, snapshot, age_s, limit_s in (
         (github, GITHUB, 60, 1800),
         (sessions, SESSIONS, 30, 900),
+        (system, SYSTEM, 15, 300),
     ):
         assert fresh.collected_at == snapshot.collected_at
         assert (fresh.complete, fresh.errors) == (snapshot.complete, snapshot.errors)
@@ -159,7 +168,7 @@ def test_the_sessions_are_the_snapshots_placed() -> None:
         session.session_id: session.model_dump(exclude={"attached_to"})
         for session in SESSIONS.data.sessions
     }
-    added = {"last_activity_at", "workstream", "attach_reason", "children"}
+    added = {"last_activity_at", "workstream", "attach_reason", "children", "resources"}
     answered = {node.session_id: node.model_dump(exclude=added) for node in flat(TEAMS.teams)}
     assert answered == sent
     by_id = {node.session_id: node for node in flat(TEAMS.teams)}
@@ -186,6 +195,24 @@ def test_the_sessions_are_the_snapshots_placed() -> None:
     assert sorted(attached, key=lambda session: session["started_at"]) == [
         session.model_dump() for session in WORKSTREAM.sessions
     ]
+
+
+def test_the_macs_resources_are_the_snapshots_named_and_summed() -> None:
+    """D21: the system view, and the same share on each live session it measured."""
+    assert MAC.system is not None
+    assert (MAC.system.machine, MAC.system.other) == (SYSTEM.data.machine, SYSTEM.data.other)
+    nodes = {node.session_id: node for node in flat(TEAMS.teams)}
+    measured = {session.session_id: session.model_dump() for session in SYSTEM.data.sessions}
+    for row in MAC.system.sessions:
+        node = nodes[row.session_id]
+        assert (row.name, row.account, row.workstream) == (node.name, node.account, node.workstream)
+        assert row.model_dump(include=set(measured[row.session_id])) == measured[row.session_id]
+        assert node.resources is not None
+        assert node.resources.memory_bytes == row.memory_bytes
+        assert node.resources.measured_at == SYSTEM.collected_at
+    assert {i for i, node in nodes.items() if node.resources is not None} == set(measured)
+    assert MAC.system.attributed.memory_bytes == sum(r.memory_bytes for r in MAC.system.sessions)
+    assert MAC.system.attributed.processes == sum(r.processes for r in MAC.system.sessions)
 
 
 def test_the_milestones_are_the_snapshots_placed() -> None:

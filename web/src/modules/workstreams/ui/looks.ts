@@ -1,6 +1,7 @@
 // How each state reads on screen: its words, its tone and its shape, in one place so that a state
 // looks and is named the same in every view.
-import type { ChecksState, Pull, Session, SessionState } from '../domain/schemas.ts';
+import { formatMemory, formatPercent, plural } from '../domain/rules.ts';
+import type { ChecksState, Pull, Session, SessionState, SystemUsage } from '../domain/schemas.ts';
 import type { Shape, Tone } from './parts.tsx';
 
 export interface Look {
@@ -34,4 +35,9 @@ export const SESSION_STATES: Record<SessionState, Look> = {
 /** A session's name, or a short form of its id when it has none. */
 export function sessionName(session: Pick<Session, 'name' | 'session_id'>): string {
   return session.name ?? `Unnamed ${session.session_id.slice(0, 8)}`;
+}
+
+/** `CPU 12.5%, memory 1.9 GB, 9 processes`: the CPU is a share of the whole Mac. */
+export function usageText(usage: SystemUsage): string {
+  return `CPU ${formatPercent(usage.cpu_percent)}, memory ${formatMemory(usage.memory_bytes)}, ${plural(usage.processes, 'process', 'processes')}`;
 }

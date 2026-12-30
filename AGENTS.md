@@ -75,7 +75,9 @@ frontmatter (a flat subset: `key: value` or `key: [a, b]`, one per line):
   else names it.
 - **The local run** (`local/`, `make local-up`, `make local-down`) is this project's own Compose
   project: the production image plus the built web app, on loopback only, with no credential.
-  `make e2e` tests it end to end and runs with `make smoke`, which CI requires. The collector
+  `make e2e` tests it end to end and runs with `make smoke`, which CI requires. This Mac's resources come from
+  its `system` service (design D21): a change to `mac_probe.py`, a comment included, means a new
+  authorized_keys line on the Mac, so say so in the PR. The collector
   (`make collect`, `make collect-watch`) runs on the host and sends to it. Its GitHub half can
   run as the local run's own `collector` service instead (design D20): `make collector-tokens`
   writes one read-only token per owner from a 1Password Environment to a directory outside the

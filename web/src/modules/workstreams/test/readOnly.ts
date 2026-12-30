@@ -17,6 +17,7 @@ export const READS: readonly string[] = [
   'sessions',
   'milestones',
   'pulls',
+  'system',
 ];
 
 export interface Pressed {

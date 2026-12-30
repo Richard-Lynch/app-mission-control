@@ -28,7 +28,7 @@ class CollectorUseCases(Protocol):
     async def run(
         self, path: Path | None = None, sources: Sequence[SourceName] | None = None
     ) -> RunReport:
-        """Collect once from each of ``sources`` (every source when None) and send what they built.
+        """Collect once from each of ``sources`` (None: GitHub and sessions) and send it.
 
         A source that fails does not stop the others: the report says what happened to each.
 

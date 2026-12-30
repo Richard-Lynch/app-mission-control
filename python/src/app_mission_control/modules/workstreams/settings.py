@@ -37,3 +37,12 @@ class WorkstreamsSettings(BaseSettings):
             "the source is rightly shown stale (design section 7)."
         ),
     )
+    system_stale_after_s: int = Field(
+        default=5 * 60,
+        gt=0,
+        description=(
+            "The system source's own limit (rule R1: 5 minutes, once it has reported). Paired "
+            "with the collector's `[system] interval_s` (default 30): ten of its intervals, so "
+            "a few missed cycles of a busy Mac are tolerated and an old load is not shown as now."
+        ),
+    )

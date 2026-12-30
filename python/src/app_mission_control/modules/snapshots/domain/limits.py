@@ -18,10 +18,14 @@ out has stopped counting, and those sessions would then go unaccounted for witho
 from collections.abc import Iterable, Mapping
 
 from app_mission_control.modules.snapshots.domain.models import (
+    MAX_BYTES,
+    MAX_PROCESSES,
     GithubData,
     GithubSnapshot,
     SessionsData,
     SessionsSnapshot,
+    SystemData,
+    SystemSnapshot,
 )
 
 MAX_REF_NUMBER_DIGITS = 10
@@ -30,11 +34,13 @@ MAX_PARENT_DEPTH = 100
 """How many ancestors an issue or a session may have in its snapshot: what the read model nests."""
 
 
-def limit_broken(snapshot: GithubSnapshot | SessionsSnapshot) -> str | None:
+def limit_broken(snapshot: GithubSnapshot | SessionsSnapshot | SystemSnapshot) -> str | None:
     """The first limit ``snapshot`` breaks, in fixed words (never a value from it), else None."""
     data = snapshot.data
     if isinstance(data, GithubData):
         return _github_limit_broken(data)
+    if isinstance(data, SystemData):
+        return _system_limit_broken(data)
     return _sessions_limit_broken(data)
 
 
@@ -66,11 +72,26 @@ def _sessions_limit_broken(data: SessionsData) -> str | None:
     return None
 
 
+def _system_limit_broken(data: SystemData) -> str | None:
+    ids = [session.session_id for session in data.sessions]
+    if len(ids) != len(set(ids)):
+        return SESSION_TWICE
+    # The read side answers the sessions' sum in the shape of one share.
+    if (
+        sum(session.memory_bytes for session in data.sessions) > MAX_BYTES
+        or sum(session.processes for session in data.sessions) > MAX_PROCESSES
+    ):
+        return SESSIONS_SUM_TOO_LARGE
+    return None
+
+
 HEAD_REPO_MISSING = "a pull has no head_repo: send it, null when GitHub names none"
 STATE_UNKNOWN_MISSING = (
     "sessions has no state_unknown: send how many sessions the tool lists in a state it does not "
     "know, 0 when none"
 )
+SESSION_TWICE = "system names a session twice"
+SESSIONS_SUM_TOO_LARGE = "the sessions of system add up to more than one share may say"
 _NUMBER_TOO_LONG = f"a ref's number is longer than {MAX_REF_NUMBER_DIGITS} digits"
 
 

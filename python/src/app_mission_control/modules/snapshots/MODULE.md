@@ -47,8 +47,8 @@ Validate, store and list the latest snapshot each collector source sent (design 
 
 ## The contract
 
-`domain/models.py` is the snapshot contract, schema 1: the envelope and the `github` and `sessions`
-data. Other modules import it from `ports/models.py`; an invented example of each source is in
+`domain/models.py` is the snapshot contract, schema 1: the envelope and the `github`, `sessions` and
+`system` data. Other modules import it from `ports/models.py`; an invented example of each source is in
 `contract/examples/`. A change to a shape is a change to that file, the examples and the design.
 
 ## Shape

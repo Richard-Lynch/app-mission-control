@@ -39,6 +39,7 @@ describe('each view has its own URL and survives a reload', () => {
     ['#/sessions', 'Sessions and teams', 'Sessions and teams | Mission control'],
     ['#/milestones', 'Milestones', 'Milestones | Mission control'],
     ['#/pulls', 'Pull requests', 'Pull requests | Mission control'],
+    ['#/system', 'System', 'System | Mission control'],
   ])('%j opens %s', async (hash, heading, title) => {
     const first = await open(hash);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(heading);
@@ -91,6 +92,7 @@ describe('the frame', () => {
       ['Sessions', '#/sessions'],
       ['Milestones', '#/milestones'],
       ['Pull requests', '#/pulls'],
+      ['System', '#/system'],
     ]);
     expect(screen.getAllByRole('main')).toHaveLength(1);
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
@@ -111,12 +113,12 @@ describe('the frame', () => {
     expect(current()).toEqual([]);
   });
 
-  test('focus order: the name, the four views, then the content', async () => {
+  test('focus order: the name, the five views, then the content', async () => {
     const user = userEvent.setup();
     await open('#/milestones');
     await screen.findByRole('region', { name: 'Data freshness' });
     const order: (string | null)[] = [];
-    for (let stop = 0; stop < 8; stop += 1) {
+    for (let stop = 0; stop < 9; stop += 1) {
       await user.tab();
       const at = document.activeElement;
       order.push(
@@ -132,6 +134,7 @@ describe('the frame', () => {
       'Sessions',
       'Milestones',
       'Pull requests',
+      'System',
       'filter: Repo',
       'filter: State',
       'Pad refit',
@@ -175,7 +178,7 @@ describe('the frame', () => {
     // The buttons are counted as the page makes them: a group under another rule is another
     // list with a button of its own (W11), so the overview's seven on the page as it opens
     // (the scope picker, six groups) come to fifteen with those each rule alone brings. The
-    // example data has no group long enough to fold on the last three views.
+    // example data has no group long enough to fold on the last four views.
     ['#/', 15, ['Rule'], 'Overview'],
     // A scope is chosen by following a link, which the check never does: it is opened here.
     ['#/?repo=initech/depot', 3, ['Rule'], 'Show everything'],
@@ -183,6 +186,7 @@ describe('the frame', () => {
     // The links that only filters matching nothing bring onto the page.
     ['#/sessions', 0, ['State', 'Account'], 'Show every session'],
     ['#/milestones', 0, ['Repo', 'State'], 'Show every milestone'],
+    ['#/system', 0, [], 'acme/rocket#1'],
     [
       '#/pulls',
       0,
@@ -226,7 +230,7 @@ describe('the frame', () => {
       // only a filter or another press brings there among them. A new one shows here.
       expect(pressed.buttons).toBe(buttons);
       // The navigation at least, and whatever the view links to inside the app.
-      expect(pressed.links).toBeGreaterThanOrEqual(5);
+      expect(pressed.links).toBeGreaterThanOrEqual(6);
       watch.expectOnlyReads();
       // Every link out goes to GitHub, and nowhere else.
       const out = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')];
@@ -241,8 +245,8 @@ describe('the frame', () => {
     const clicked = vi.fn();
     home.addEventListener('click', clicked);
     expect(document.querySelector('button, form, input, select, textarea')).toBeNull();
-    // The name, the four views and the way home.
-    expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 6 });
+    // The name, the five views and the way home.
+    expect(await watch.pressEverything()).toEqual({ buttons: 0, filters: 0, links: 7 });
     expect(clicked).toHaveBeenCalledTimes(1);
     watch.expectOnlyReads();
   });

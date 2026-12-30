@@ -1,7 +1,7 @@
 """The snapshot contract, schema 1: what a collector sends and the app stores.
 
 The single source of truth for design section 4 (``docs/design/mission-control-v1.md``): the
-envelope, the ``github`` and ``sessions`` data, and what ``GET /api/snapshots`` answers. Every model
+envelope, each source's data, and what ``GET /api/snapshots`` answers. Every model
 forbids unknown fields, so nothing a collector's tool reports beyond this contract (prompt or reply
 text, say: D8) is ever stored. Other modules import these through ``ports/models.py``.
 """
@@ -24,8 +24,10 @@ from pydantic import (
 SCHEMA = 1
 """The contract's version: the only ``schema`` the app accepts."""
 
-type SourceName = Literal["github", "sessions"]
-SOURCES: tuple[SourceName, ...] = ("github", "sessions")
+type SourceName = Literal["github", "sessions", "system"]
+SOURCES: tuple[SourceName, ...] = ("github", "sessions", "system")
+OPTIONAL_SOURCES: frozenset[SourceName] = frozenset({"system"})
+"""A source that is off unless its host sets it up: never having reported is no fault (D21)."""
 
 # [0-9], not \d: in a str pattern \d also matches every other script's digits (Arabic-Indic,
 # fullwidth).
@@ -68,6 +70,12 @@ MAX_SESSION_COUNT = 1_000_000
 """The most a count about sessions may say (open approvals, sessions in no known state): far
 above what a host holds, and far below what a reader's integers hold exactly."""
 ITEM_PATTERN = rf"^{_NAME}/{_NAME}#[1-9][0-9]*$"
+MAX_BYTES = 10**15
+"""The most an amount of memory or disk may say (a petabyte): far above any Mac's, and below
+where a reader's integers stop being exact."""
+MAX_LOAD = 1_000_000
+MAX_PROCESSES = 1_000_000
+MAX_CPUS = 4096
 
 
 def _utc_to_the_second(value: object) -> object:
@@ -160,6 +168,19 @@ SessionCount = Annotated[
         ),
     ),
 ]
+
+Percent = Annotated[
+    float,
+    Field(
+        strict=True,
+        ge=0,
+        le=100,
+        allow_inf_nan=False,
+        description="A share of the whole Mac: 100 is every core busy.",
+    ),
+]
+ByteCount = Annotated[int, Field(strict=True, ge=0, le=MAX_BYTES)]
+Load = Annotated[float, Field(strict=True, ge=0, le=MAX_LOAD, allow_inf_nan=False)]
 
 
 class Contract(BaseModel):
@@ -378,6 +399,71 @@ class SessionsData(Contract):
     )
 
 
+# --- system data (section 4.3)
+
+
+class SystemMachine(Contract):
+    """The Mac as a whole, at one moment: numbers only (D21)."""
+
+    cpu_percent: Percent
+    cpu_count: Annotated[int, Field(strict=True, ge=1, le=MAX_CPUS)] = Field(
+        description="Logical cores."
+    )
+    load_1m: Load
+    load_5m: Load
+    load_15m: Load
+    memory_total_bytes: ByteCount
+    memory_used_bytes: ByteCount = Field(
+        description="App, wired and compressed memory; the file cache is not in it."
+    )
+    memory_compressed_bytes: ByteCount = Field(
+        description="The part of memory_used_bytes that holds compressed memory."
+    )
+    swap_total_bytes: ByteCount
+    swap_used_bytes: ByteCount
+    disk_total_bytes: ByteCount
+    disk_free_bytes: ByteCount
+
+    @model_validator(mode="after")
+    def _no_part_is_more_than_its_whole(self) -> Self:
+        if (
+            self.memory_compressed_bytes > self.memory_used_bytes
+            or self.memory_used_bytes > self.memory_total_bytes
+            or self.swap_used_bytes > self.swap_total_bytes
+            or self.disk_free_bytes > self.disk_total_bytes
+        ):
+            msg = "a part of the memory, the swap or the disk is more than its whole"
+            raise ValueError(msg)
+        return self
+
+
+class SystemUsage(Contract):
+    """What a set of processes used, summed over them."""
+
+    cpu_percent: Percent
+    memory_bytes: ByteCount = Field(
+        description=(
+            "The processes' memory footprints, compressed and swapped memory included: the "
+            "footprints of every process can add up to more than the Mac's memory."
+        )
+    )
+    processes: Annotated[int, Field(strict=True, ge=0, le=MAX_PROCESSES)]
+
+
+class SystemSession(SystemUsage):
+    """One live agent session: its process and every one below it, but for another session's."""
+
+    session_id: SafeName
+
+
+class SystemData(Contract):
+    """The Mac's totals, and its processes split between the live sessions and the rest."""
+
+    machine: SystemMachine
+    sessions: list[SystemSession]
+    other: SystemUsage = Field(description="Every process that is in no session's tree.")
+
+
 # --- the envelope, one per source
 
 
@@ -403,7 +489,14 @@ class SessionsSnapshot(Envelope):
     data: SessionsData
 
 
-Snapshot = Annotated[GithubSnapshot | SessionsSnapshot, Field(discriminator="source")]
+class SystemSnapshot(Envelope):
+    source: Literal["system"]
+    data: SystemData
+
+
+Snapshot = Annotated[
+    GithubSnapshot | SessionsSnapshot | SystemSnapshot, Field(discriminator="source")
+]
 
 
 class StoredSnapshot(Contract):

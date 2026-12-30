@@ -7,6 +7,7 @@ from typing import Literal
 import structlog
 
 from app_mission_control.modules.collector.domain.models import (
+    DEFAULT_SOURCES,
     Collection,
     CollectorConfig,
     DryRunReport,
@@ -32,12 +33,25 @@ from app_mission_control.modules.common.ports.outbound import (
 from app_mission_control.modules.snapshots.ports.models import (
     SCHEMA,
     CollectorInfo,
+    Contract,
     GithubData,
     GithubSnapshot,
+    SessionsData,
     SessionsSnapshot,
     Snapshot,
     SourceName,
+    SystemData,
+    SystemSnapshot,
 )
+
+_SNAPSHOTS: dict[
+    SourceName, tuple[type[GithubSnapshot | SessionsSnapshot | SystemSnapshot], type[Contract]]
+] = {
+    "github": (GithubSnapshot, GithubData),
+    "sessions": (SessionsSnapshot, SessionsData),
+    "system": (SystemSnapshot, SystemData),
+}
+"""Each source's snapshot, and the data it holds."""
 
 
 def where_raised(error: BaseException) -> str:
@@ -86,7 +100,7 @@ class CollectorService(CollectorUseCases):
             What happened to each source: sent, skipped or failed.
         """
         config = self._loader.load(path)
-        chosen = [source for source in self._sources if sources is None or source.name in sources]
+        chosen = self._chosen(sources)
         return RunReport(results=tuple([await self._cycle(source, config) for source in chosen]))
 
     async def dry_run(
@@ -98,8 +112,12 @@ class CollectorService(CollectorUseCases):
             Per source: what the snapshot would hold, in numbers, and what the cycle cost.
         """
         config = self._loader.load(path)
-        chosen = [source for source in self._sources if sources is None or source.name in sources]
+        chosen = self._chosen(sources)
         return DryRunReport(results=tuple([await self._trial(source, config) for source in chosen]))
+
+    def _chosen(self, sources: Sequence[SourceName] | None) -> list[SnapshotSource]:
+        names = sources if sources is not None else DEFAULT_SOURCES
+        return [source for source in self._sources if source.name in names]
 
     async def _trial(self, source: SnapshotSource, config: CollectorConfig) -> SourceTrial:
         """One source's dry run: ``_cycle`` without the sender, and with what it found counted."""
@@ -190,9 +208,8 @@ class CollectorService(CollectorUseCases):
             "complete": collection.complete,
             "errors": list(collection.errors),
         }
-        is_github = isinstance(collection.data, GithubData)
-        if is_github != (source == "github"):
+        model, data = _SNAPSHOTS[source]
+        if not isinstance(collection.data, data):
             msg = f"the {source} source built {type(collection.data).__name__}"
             raise SourceError(msg)
-        model = GithubSnapshot if is_github else SessionsSnapshot
         return model.model_validate({**envelope, "source": source, "data": collection.data})

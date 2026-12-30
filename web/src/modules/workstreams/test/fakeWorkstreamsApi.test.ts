@@ -44,7 +44,7 @@ test('a test can answer one call differently', async () => {
   await expect(api.overview()).resolves.toEqual(overview);
 
   function fakeEmptyPulls() {
-    return { freshness: { github: null, sessions: null }, pulls: [] };
+    return { freshness: { github: null, sessions: null, system: null }, pulls: [] };
   }
 });
 

@@ -8,7 +8,15 @@
 import { HttpError, NetworkError, ResponseShapeError } from '../../../common/errors.ts';
 import { createHttpClient } from '../../../common/http.ts';
 import { refPath } from '../domain/rules.ts';
-import { Milestones, NotFound, Overview, Pulls, Sessions, Workstream } from '../domain/schemas.ts';
+import {
+  Milestones,
+  NotFound,
+  Overview,
+  Pulls,
+  Sessions,
+  System,
+  Workstream,
+} from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 
@@ -40,7 +48,7 @@ async function workstream(send: typeof fetch, id: string): Promise<Workstream> {
   return parsed.data;
 }
 
-/** The port over `send` (a fetch): the shared client for four routes, `send` itself for A2. */
+/** The port over `send` (a fetch): the shared client for five routes, `send` itself for A2. */
 export function httpWorkstreamsApi(send: typeof fetch): WorkstreamsApi {
   const http = createHttpClient(send);
   return {
@@ -49,5 +57,6 @@ export function httpWorkstreamsApi(send: typeof fetch): WorkstreamsApi {
     sessions: () => http.get(`${BASE}/sessions`, Sessions),
     milestones: () => http.get(`${BASE}/milestones`, Milestones),
     pulls: () => http.get(`${BASE}/pulls`, Pulls),
+    system: () => http.get(`${BASE}/system`, System),
   };
 }

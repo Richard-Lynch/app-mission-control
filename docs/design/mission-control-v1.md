@@ -15,6 +15,7 @@ One screen that answers, without opening GitHub or a terminal:
 | U4  | Where is each milestone?                              | Milestones: open and closed counts, due date  |
 | U5  | Which PRs are open, green, red or waiting on review?  | Pull requests: checks, review, linked issue   |
 | U6  | Is what I am looking at current?                      | Freshness banner per source, never hidden     |
+| U7  | What is this Mac busy with, and which session?        | System: CPU, memory, swap, load, disk, by session (D21) |
 
 It is read-only in v1: it never changes an issue, a PR or a session. It is read mostly on a phone,
 so every view is designed mobile-first and works at 360 px wide: the end-to-end test lays every
@@ -36,7 +37,8 @@ view out in a browser at that width and fails if anything reaches outside the sc
 - **The collector runs on the host**, where `gh` and `ccs` are already signed in. It builds one
   snapshot per source and sends it to the app. The GitHub source can run in the local run
   instead, as a service of its own beside the app with a read-only token per owner (D20); the
-  app is the same either way.
+  app is the same either way. This Mac's resources are the one source that never runs on the
+  host's side: a service of the local run measures the Mac over SSH (D21).
 - **The app holds no credentials.** It validates and stores the latest snapshot per source, joins
   them into workstreams, and serves the read API, the MCP tools and the web app.
 - **How the collector runs on the host.** It is part of the Python package (a module with CLI
@@ -74,10 +76,11 @@ view out in a browser at that width and fails if anything reaches outside the sc
 | D18 | The store tells a write in progress from one that never finished by a lock, never by a file's age: a write holds an advisory lock (`flock`) on the snapshots directory, shared, from before it makes its temporary file until it has renamed it, and a start removes temporary files only while it holds that lock alone. A start that finds the lock held, or cannot take it, removes nothing; a write that cannot take it fails | The kernel releases the lock when its holder ends, however it ends, so no clock is read: the container's clock and the file system's can disagree by any amount, where an age rule would remove a write in progress whose file looked old. The lock is on the directory, so it adds no file. A write on a file system with no `flock` fails loudly rather than run unprotected |
 | D19 | The GitHub collector has a stated budget, measured and not assumed (section 7 has the table): a cycle over a whole personal owner costs about 390 of the 5,000 points an hour and takes 262 s. The watch waits `interval_s` after a cycle ends, so a cycle starts every `interval_s` plus its own duration, and the hour's spend is `cost * 3600 / (interval_s + duration)`: about 1,200 points at the default 900 s. A wider config is tried with `collector run --dry-run`, which collects as a real run does, sends nothing and prints numbers and the snapshot's own errors, with no item's text. Inside a cycle the points left are the lowest number any answer gave, never the last one's. A cycle whose hourly spend, worked out so, is more than GitHub's limit less the floor is logged as a warning and still sent: what the collector does when the budget is spent is D14's (a cycle that cannot fit is skipped and nothing is sent). The look before a cycle sees one counter only: when another is below the floor the cycle starts, the first answer from the lower counter stops it, and it is skipped like any cycle stopped at the floor (D14, c): nothing is sent, the source is not reported as failed, and the last whole snapshot stays, each cycle until that counter resets. The app is not told that a cycle was skipped or why: the collector says it in its log and its report, and the dashboard shows the source ageing and then stale; telling the app would be a new message in the contract, which is the owner's to decide | Nothing was known about cost at the size the owner's real work has; a default that suits two repos must be shown to suit two hundred. A dry run that spends real points is the only honest measure, and it must not need the user's config or a running app. One sign-in's answers were seen to come from two counters, over a hundred points apart and each with its own reset, in no order: holding the floor to the last one would let a cycle run on a number another answer already contradicted. A warning and not a refusal for the hourly figure: the collector cannot know what else will spend the hour's points, and the floor already protects them. The one projection it does act on is D14's (b), the last completed cycle's cost against the points left now, which is a measurement of this config on this host and not an estimate of an hour; it is trusted for the hour it was measured in and no longer, and not at all when it is more than the limit less the floor (D14). The gap between the counters was closed on the owner's decision (https://github.com/Richard-Lynch/app-mission-control/issues/47): before it, such a cycle failed the source or replaced the last whole snapshot with a near-empty partial one |
 | D20 | The GitHub source can run in the local run itself, as a `collector` service beside the app (https://github.com/Richard-Lynch/app-mission-control/issues/49); the host's `make collect` is unchanged and stays for anyone who prefers it, and for sessions, which exist only on the host. **The image and the code** are the app's own: the service runs `collector run --watch --source github` from the image the `app` service builds (one image for `app`, `collector` and `egress`, never pulled), so the source, its queries and its budget rules (D14, D15, D19) are one code path in both places. **GitHub access is the API called directly** (`adapters/github_api.py`), not a `gh` in the image: the source still asks for everything as a `gh api` command through its command runner, and in the service a runner answers those three commands over HTTPS (`POST /graphql`, `GET /rate_limit`, `GET /repos/<owner>/<name>`) and refuses any other; on the host the runner is the one that starts the host's `gh`, as before. **The credential** is one fine-grained, read-only personal token per owner the collector reads (a fine-grained token reaches one owner), made by hand and kept in the password manager (the owner's decision of 2026-12-24); it moves to short-lived tokens from the organisation's own App in https://github.com/Richard-Lynch/app-mission-control/issues/52, with no change in the container. Each request carries the token of the owner it asks about: the `owner` variable of a query, the owner in a REST path; the look before a cycle asks with every token and holds the floor against the fewest points any of them has left. **How a token gets there**: the tokens are the variables of one 1Password Environment (the owner's direction on https://github.com/Richard-Lynch/app-mission-control/issues/49), and the host's own config (`[github.tokens]`, D10) names that Environment, by id or by a name that must be exactly one Environment's, and each owner's variable in it. `make collector-tokens` on the host runs one writer process inside `op run --environment <id>` (`op` 2.41.0 or later), so each token is an environment variable of that process alone, and the writer puts it 0600 into a directory outside the repo (`${XDG_STATE_HOME:-~/.local/state}/app-mission-control/github-tokens`), one file per owner named in lower case, each replaced by a rename. Nothing `op` or the writer prints is shown but the writer's own lines, which name owners and never a token. The directory is the command's own: it lists the files it wrote there, removes only those (an owner the config no longer names), and refuses a directory that holds anything else or that is the config's. The service mounts that directory, and the config file's directory, read-only; it reads a token's file again at the start of every cycle and after any HTTP 401. A token is in that directory, in the collector's memory and in the `Authorization` header, and nowhere else: not the image, the Compose file, an environment variable of any container, a log, an error or a snapshot. The service refuses to start with an API address that is not `https` (a switch that only the tests set allows their invented GitHub). **Failures are fixed words**: an owner with no file, a file that holds no token, and a token GitHub refuses (HTTP 401: expired, revoked or not a token) and an answer the client cannot read each make that owner's part an entry in `errors` and the snapshot partial (D3), while the other owners are still collected; with no token GitHub accepts the source fails and nothing is sent. When each token expires is logged once a cycle from GitHub's own header (`github_token_expires`), and a refusal is logged as `github_token_refused`. **Without a token directory** `make local-up` starts the app alone and says the collector is off. **The app stays as it was**: no credential, no mount but its volume, one loopback port. The service reaches it over the Compose network (`http://app:8000`) and names the app's one origin as its `Host`, so the request guard's allowlist (D7) gains no entry. **Egress**: the collector is on a Compose network that is `internal` (no route off the machine) with the app and an `egress` service, a proxy from the same image that answers `CONNECT api.github.com:443` and refuses every other target and method; it carries the TLS between the collector and GitHub and can read none of it. The proxy asks no one who they are: anything on either of its networks (the app's container, and the end-to-end test's browser, as well as the collector) can open a tunnel through it, to that one target alone; it holds at most 32 connections at once, each counted until it is really closed (a close the other side holds up is cut short after 5 s), and closes a tunnel that carries nothing for two minutes. **The budget with two users' tokens**: the look before a cycle answers the lowest counter any token has, while the last cycle's cost that D14's prediction sets against it is the sum over every owner; tokens of one user share one counter and the two agree, but with tokens of two different users the prediction compares a summed cost with the lower of two counters and may skip a cycle that would have fit. The floor itself is still never crossed. How long a cycle takes in the container is not measured yet: D19's figure was taken with `gh` on the host, and the service opens a new client and TLS handshake for each request. | A container holding a read-only token collects with no host process and no schedule on the Mac, which was the owner's choice over a LaunchAgent. The API directly and not `gh`: the image gains no binary to pin and patch, `gh` would want the token in its environment or a file of its own where the client keeps it in one header, and choosing a token per owner means reading each command anyway; the cost is a second client for three requests, held to the first by running the source's whole recorded cycle through both (`test_github_api.py`). A directory and not a single mounted file, because a file replaced by a rename is a new file, which a file mount never sees; and files, not environment variables, because those are fixed at start and show in `docker inspect`. Partial, and not failed, when one owner's token is bad: that is what any owner that cannot be listed already is (D3), and the dashboard names the owner and the reason. **What the egress limit does and does not enforce.** Enforced by Docker, not by the collector's good behaviour: the collector's container is on an `internal` network alone, with the app, the proxy and Docker's resolver, and the proxy opens a tunnel only to the name `api.github.com` on port 443. What the end-to-end test proves of that is that the collector cannot connect to a container's address on the project's other network; whether the host's own address on the internal network's bridge can be reached from it differs by Docker version and platform and is not checked. Not enforced: the proxy matches the name it is asked for and connects to whatever that name resolves to, so it trusts the machine's DNS; Docker's embedded resolver still answers the collector's lookups of outside names, so a name lookup is a channel out that this does not close; the `egress` container itself can reach anything (it holds no credential); and the limit is this Compose project's, not a firewall rule on the host. The client adds what a network cannot: it follows no redirect, reads no proxy from the environment, sends a `POST` to `/graphql` alone, and checks GitHub's certificate against the CA bundle the package is locked to (`certifi`: the production image has no CA store of its own, which a run against the real GitHub with an invented token showed, and which the test's invented GitHub, speaking plain HTTP, could not; a unit test now runs the real client through the real proxy to a TLS server of its own, and only a certificate the bundle trusts is talked to). The end-to-end test starts the service against an invented GitHub and checks the mounts, networks, variables and refusals on the running containers (section 7); it connects to nothing outside the machine |
+| D21 | This Mac's resources are a third, **optional** source, `system`, collected by a service of the local run over SSH. A container on Docker Desktop sees only Docker's Linux VM, whatever is mounted, so something has to run on the Mac: the service sends a probe over SSH's stdin on every run, and **no script and no process stays there**. What does stay is one line in `authorized_keys`: `restrict` and a forced command that runs what arrives only if its sha256 is that of the probe the line was made for, so the key can run that probe and nothing else, and changing the probe means replacing the line (`make system-authorized-key` prints it). The key and the pinned host key are mounted into that one service, and its only way to the Mac is an egress proxy of its own that opens `host.docker.internal:22` alone, on a network neither the app nor the GitHub collector is on. It sends numbers, times and session ids: never a command line, a process's name, a path, a user or a session's name. A session's share is its process tree's, each process counted once for its nearest session. Never reported is no alarm (R1); once reported, it goes stale like the others |
 
 ## 4. Snapshot contract (schema 1)
 
-`PUT /api/snapshots/{source}` with `source` one of `github`, `sessions`. The body is JSON:
+`PUT /api/snapshots/{source}` with `source` one of `github`, `sessions`, `system`. The body is JSON:
 
 ```json
 {
@@ -225,11 +228,28 @@ Live sessions are always sent; ended ones only when `ended_at` is in the last 7 
 builds each session from an allowlist of fields: anything else the tool reports, including any field
 carrying prompt or reply text, is never sent (D8).
 
+### 4.3 `system` data
+
+One measurement of the Mac (D21): `{ "machine": {…}, "sessions": [{…}], "other": {…} }`. Numbers
+and session ids only; every number is bounded, and a `machine` whose part is more than its whole
+(`memory_used_bytes` above `memory_total_bytes`, say) is rejected.
+
+| Field      | Values and rules                                                                              |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `machine`  | `cpu_percent` (busy, 0 to 100 over all cores), `cpu_count`, `load_1m`, `load_5m`, `load_15m`, `memory_total_bytes`, `memory_used_bytes` (app, wired and compressed, as Activity Monitor counts it), `memory_compressed_bytes` (within used), `swap_total_bytes`, `swap_used_bytes`, `disk_total_bytes`, `disk_free_bytes` (the home folder's volume) |
+| `sessions` | one row per live session whose process was found: `session_id`, `cpu_percent`, `memory_bytes`, `processes`, over the session's process tree. A process belongs to its nearest session ancestor, so a session started by another is not counted twice. A session named twice is refused at ingest (422) |
+| `other`    | the same three numbers over every process in no session's tree                                |
+
+`cpu_percent` is a share of the whole Mac everywhere, never of one core. `memory_bytes` is each
+process's footprint, what it has compressed or swapped out included, so the sum over processes is
+not `memory_used_bytes` and can pass the Mac's own memory. The snapshot is not `complete` when the
+sessions tool could not list every session: what the missing ones use is then in `other`.
+
 ## 5. Read API (module `workstreams`)
 
 All under `/api/workstreams`, all `GET`. Every response is an object with `freshness` beside its
 payload: `{ "github": { "collected_at": "…", "age_s": 42, "stale": false, "stale_after_s": 1800,
-"complete": true, "errors": [] }, "sessions": {…} }`, with a source that has never reported as
+"complete": true, "errors": [] }, "sessions": {…}, "system": {…} }`, with a source that has never reported as
 `null`. `stale_after_s` is the source's stale limit when the app answered, the one `stale` was
 judged against (G9), so a reader can work out when what it holds goes stale without a number of
 its own (W4).
@@ -241,6 +261,7 @@ its own (W4).
 | A3  | `/sessions`                      | `teams[]` (SessionNode): a forest by lineage; a root is a session whose parent is null or not in the snapshot. `state_unknown`: the sessions snapshot's count of sessions in the tool's state `unknown` (D16), which are in no list or count but this; null when it is not known (the source never reported, or its snapshot was stored before the count existed) |
 | A4  | `/milestones`                    | `milestones[]` (Milestone)                                                |
 | A5  | `/pulls`                         | `pulls[]` (Pull)                                                          |
+| A6  | `/system`                        | `system`: `machine` and `other` (section 4.3), `attributed` (the sessions' sum), `untraced_cpu_percent` (the Mac's CPU beyond both: processes that ended while it was measured) and `sessions[]` (section 4.3, plus `name`, `account` and `workstream`, null when the sessions source has no such session; the largest memory first). Null when the source never reported; a stale one is still answered, and `freshness` says so |
 
 A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 4 unless said:
 
@@ -251,7 +272,7 @@ A workstream `id` is its epic's ref (`o/r#n`). Shapes, with types as in section 
 | `unattached`| per repo: `repo` (or null), `open_issues`, `open_pulls`, `live_sessions` (items in no workstream); rows with all zeros are omitted. Rows are by `repo`; the row with `repo` null comes last (G8) |
 | IssueNode   | `ref`, `title`, `state`, `state_reason`, `url`, `labels[]`, `milestone` {`repo`, `number`, `title`} or null, `blocked_by[]` {`ref`, `open`}, `pulls[]` (refs), `sessions[]` (session ids), `children[]` (IssueNode, in issue-number order) |
 | Pull        | the section 4.1 fields, plus `workstream` (id or null) and `sessions[]` (ids of sessions on its head branch, in its `head_repo`: G5) |
-| Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user; `started_at` when both are null), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `branch-ref`, `name-ref`, `lineage`, in D6's order, or null). With `workstream` null, `repo` is all that is known of where it works: "in this repo, workstream unknown" when it is set |
+| Session     | the section 4.2 fields except `attached_to`, plus `last_activity_at` (the later of agent and user; `started_at` when both are null), `workstream` (id or null) and `attach_reason` (`explicit`, `branch`, `branch-ref`, `name-ref`, `lineage`, in D6's order, or null). With `workstream` null, `repo` is all that is known of where it works: "in this repo, workstream unknown" when it is set. `resources`: `cpu_percent`, `memory_bytes`, `processes` and `measured_at` from the system source, or null when not known (never measured, not live, or a measurement that is stale) |
 | SessionNode | Session plus `children[]` (SessionNode, by `started_at`)                                                 |
 | Milestone   | the section 4.1 fields, plus `workstreams[]` (ids with an issue in it)                                   |
 
@@ -336,7 +357,7 @@ comes first.
 
 **The contract is code, landed once.** The first stream commits these response models
 (`python/src/app_mission_control/modules/workstreams/domain/models.py`), and one invented example
-JSON per endpoint (A1–A5) and per snapshot source in `contract/examples/`, a path both stacks' tests
+JSON per endpoint (A1–A6) and per snapshot source in `contract/examples/`, a path both stacks' tests
 read; the read examples are what the API answers for the snapshot examples (`contract/PURPOSE.md`). The read-model stream must return responses that validate against them; the web stream builds
 its schemas and fake from them. A change to a shape is a change to those files, reviewed as such.
 
@@ -355,7 +376,7 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 
 | ID  | Rule                  | Fires when                                                              | Severity |
 | --- | --------------------- | ----------------------------------------------------------------------- | -------- |
-| R1  | `stale-source`        | A source is older than its limit (default 15 min; 30 min for GitHub, section 7; `stale_after_s` in `freshness`) or has never reported | act |
+| R1  | `stale-source`        | A source is older than its limit (default 15 min; 30 min for GitHub, section 7; `stale_after_s` in `freshness`) or has never reported. The `system` source is optional (D21): it fires only once that has reported and is older than its own limit (5 min) | act |
 | R2  | `partial-source`      | The last snapshot of a source is not `complete`                         | watch    |
 | R3  | `pr-failing`          | An open, non-draft PR has failing checks                                | act      |
 | R4  | `pr-ready`            | An open, non-draft PR has `merge_state` `clean`                         | act      |
@@ -365,7 +386,7 @@ the session's name (its `session_id` when it has none) or the source's name. Rul
 | R8  | `issue-orphan`        | An open issue is neither an epic nor a child of one                     | watch    |
 
 The same queries are MCP tools (`workstreams_overview`, `workstreams_get`, `workstreams_sessions`,
-`workstreams_milestones`, `workstreams_pulls`) so an agent can ask what a person sees;
+`workstreams_milestones`, `workstreams_pulls`, `workstreams_system`) so an agent can ask what a person sees;
 `workstreams_get` takes the workstream's id as `ref`. They answer the same documents, so each
 carries `freshness` with every source's `stale_after_s`, a card's `progress.missing` and, for
 `workstreams_sessions`, `state_unknown`; the command line (`<app> workstreams sessions`) prints
@@ -384,6 +405,7 @@ zod schemas for section 5, a port, an HTTP adapter and a fake for tests.
 | V3  | Sessions & teams  | Lineage tree, filter by state and account, age since last activity; under the tally, how many sessions are not shown because the tool lists them in a state it does not know (W8), and where the sessions shown are known to work (W10) |
 | V4  | Milestones        | Per repo, progress bars, due dates; filter by repo and by open or closed (W12)                |
 | V5  | Pull requests     | Grouped by state of checks and review, the groups listed first with their counts; a long group folded to its first rows, what is merged or closed always (W11); filter by repo, state, author, checks, review and free text (W12) |
+| V6  | System            | This Mac's CPU, load, memory, swap and disk; live sessions against everything else; each live session's CPU and memory (D21). V2 and V3 show a session's own share on its row, with the age of the measurement |
 
 Every row links out to GitHub. Empty, loading, partial and stale states are designed, not left to
 defaults. No write actions.
@@ -471,13 +493,25 @@ How the views hold up with a real backlog and in the edge cases:
   exits with its command dead and not yet reaped, left to the process that adopts it (the
   host's first) to reap.
   Scheduling it permanently is a Mac configuration change and is tracked separately.
+- **The system service (D21).** `make local-up` starts it when the host has an SSH directory for
+  it (`SYSTEM_SSH_DIR`, else `~/.local/state/app-mission-control/system-ssh`) with `id_ed25519`
+  and `known_hosts`, and a `[system]` section in the collector's config; otherwise it says it is
+  off and why. Two containers in the `system` profile, both read-only, with no capability and no
+  port: `system` runs `collector run --watch --source system`, and `system-egress` is its one way
+  out, to `host.docker.internal:22`. Each run is one `ssh` with one key, no agent, no forwarding,
+  no prompt and a pinned host key, inside a time limit; a failure is one of the collector's own
+  sentences, never what ssh wrote. It asks for `/usr/bin/false`, so a key whose line has lost its
+  forced command runs nothing. What is and is not held: the route is Docker's networks, not a
+  firewall on the Mac, and the app's own container has had a general outbound route since D13; it
+  has neither the key nor a way to the proxy.
 - **Stale limits and intervals are a pair.** A source is stale (R1) after its own limit: 15
   minutes (`APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S`, 900), and 30 for GitHub
   (`..._GITHUB_STALE_AFTER_S`, 1800). The limits are the app's settings and the intervals are the
   collector's config on the host (`[github] interval_s`, `[sessions] interval_s`): two processes,
   so neither is derived from the other when they run. Each is documented where it is set, naming
   the other, and a test holds the defaults together (`python/tests/test_stale_limits.py`): the
-  GitHub limit is twice the GitHub interval, the common limit 15 sessions intervals. The limit
+  GitHub limit is twice the GitHub interval, the common limit 15 sessions intervals, and the
+  system limit (`..._SYSTEM_STALE_AFTER_S`, 300) ten system intervals (`[system] interval_s`, 30). The limit
   travels with every answer (`stale_after_s`, section 5), so nothing else repeats it.
   Worked example, GitHub at its defaults, with a cycle that takes 4.5 minutes. A snapshot is
   stamped (`collected_at`) when its cycle ends, and the next cycle starts one interval after that

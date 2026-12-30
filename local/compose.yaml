@@ -20,8 +20,10 @@ services:
         api: service:api
     networks:
       # default: where the loopback port is published from. collect: where the collector is.
+      # system: where the system service is.
       - default
       - collect
+      - system
     environment:
       # The request guard (D7) answers to this origin and no other: the port is pinned, so a page
       # served from another loopback port cannot read the data or forge a snapshot.
@@ -154,6 +156,90 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+  # The system service (D21): the same image, running the collector's watch over the system source
+  # alone. Each run sends the probe to the Mac over SSH and stores what comes back; nothing stays
+  # on the Mac. In the `system` profile, which `make local-up` turns on when the host has an SSH
+  # directory for it (local/system.py). The key is in this service alone.
+  system:
+    profiles:
+      - system
+    image: ${LOCAL_PROJECT:-app-mission-control-local}-app
+    pull_policy: never
+    command:
+      - app-mission-control
+      - collector
+      - run
+      - --watch
+      - --source
+      - system
+    # The image's own user, 10001: ssh wants one with a name. Docker Desktop shows a mounted
+    # file as the reader's own, so it can read the host user's 0600 key.
+    environment:
+      APP_MISSION_CONTROL_COLLECTOR_CONFIG: /config/${COLLECTOR_CONFIG_NAME:-collector.toml}
+      APP_MISSION_CONTROL_COLLECTOR_APP_URL: http://127.0.0.1:${LOCAL_PORT}
+      APP_MISSION_CONTROL_COLLECTOR_APP_VIA: http://app:8000
+      # A path, not a credential: the directory mounted below.
+      APP_MISSION_CONTROL_COLLECTOR_SYSTEM_SSH_DIR: /run/system-ssh
+      APP_MISSION_CONTROL_COLLECTOR_SYSTEM_PROXY: system-egress:3128
+    volumes:
+      - type: bind
+        source: ${COLLECTOR_CONFIG_DIR:-/nonexistent/collector-config}
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SYSTEM_SSH_DIR:-/nonexistent/system-ssh}
+        target: /run/system-ssh
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      # Both internal. The app is on the one and the way out on the other, so neither the app
+      # nor the GitHub collector can reach the way out.
+      - system
+      - system-out
+    depends_on:
+      app:
+        condition: service_healthy
+      system-egress:
+        condition: service_started
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+  # The system service's way out (D21): the same proxy as `egress`, to this Mac's SSH port and to
+  # nothing else.
+  system-egress:
+    profiles:
+      - system
+    image: ${LOCAL_PROJECT:-app-mission-control-local}-app
+    pull_policy: never
+    command:
+      - app-mission-control
+      - collector
+      - egress
+      - --allow
+      - host.docker.internal:22
+    networks:
+      - system-out
+      - system-host
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
   # Built, never started: the production image itself (python/Dockerfile, the template's), which
   # `app` builds on.
   api:
@@ -168,3 +254,10 @@ networks:
   # the other containers on it.
   collect:
     internal: true
+  # The system service's networks (D21): to the app, and to its own way out; and the one network
+  # with a route, which the way out alone is on.
+  system:
+    internal: true
+  system-out:
+    internal: true
+  system-host:

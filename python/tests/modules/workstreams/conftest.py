@@ -57,10 +57,11 @@ def snapshots() -> FakeSnapshots:
 
 @pytest.fixture
 def stocked(snapshots: FakeSnapshots) -> FakeSnapshots:
-    """Both committed snapshot examples stored: the service then answers the read examples."""
+    """Every committed snapshot example stored: the service then answers the read examples."""
     snapshots.stored = {
         "github": stored("snapshot-github"),
         "sessions": stored("snapshot-sessions"),
+        "system": stored("snapshot-system"),
     }
     return snapshots
 
@@ -74,6 +75,7 @@ def service(snapshots: FakeSnapshots) -> WorkstreamsService:
         clock=FixedClock(EXAMPLE_NOW),
         stale_after_s=settings.stale_after_s,
         github_stale_after_s=settings.github_stale_after_s,
+        system_stale_after_s=settings.system_stale_after_s,
     )
 
 

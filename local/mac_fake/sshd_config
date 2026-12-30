@@ -1,0 +1,8 @@
+Port 22
+HostKey /home/app/host_key
+PidFile none
+AuthorizedKeysFile /home/app/.ssh/authorized_keys
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no

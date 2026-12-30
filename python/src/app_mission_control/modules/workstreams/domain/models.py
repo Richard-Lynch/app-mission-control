@@ -16,10 +16,16 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubPull,
     GithubUrl,
     ItemRef,
+    Percent,
     RepoRef,
+    SafeName,
     SessionCount,
     SessionFields,
+    SessionName,
     SnapshotError,
+    SystemMachine,
+    SystemSession,
+    SystemUsage,
     Timestamp,
 )
 
@@ -50,6 +56,9 @@ class Freshness(Contract):
 
     github: SourceFreshness | None
     sessions: SourceFreshness | None
+    system: SourceFreshness | None = Field(
+        description="An optional source: null is a Mac that is not set up to report it (D21)."
+    )
 
 
 class Response(Contract):
@@ -85,7 +94,8 @@ type AttentionRule = Literal[
 type Severity = Literal["act", "watch"]
 
 ATTENTION_REF_PATTERN = (
-    r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+|source:(?:github|sessions))$"
+    r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+"
+    r"|source:(?:github|sessions|system))$"
 )
 
 
@@ -236,6 +246,12 @@ type AttachReason = Literal["explicit", "branch", "branch-ref", "name-ref", "lin
 """The kinds of evidence that attach a session, strongest first (D6)."""
 
 
+class SessionResources(SystemUsage):
+    """What a live session's processes used when the Mac was last measured (D21)."""
+
+    measured_at: Timestamp
+
+
 class Session(SessionFields):
     """A session (section 4.2 without ``attached_to``), placed in its workstream (D6)."""
 
@@ -251,6 +267,12 @@ class Session(SessionFields):
             "that is in the workstream), name-ref (its name does), lineage (its nearest "
             "attached ancestor). Null when it is in no workstream: its repo, when it has one, "
             "is then all that is known of where it works."
+        )
+    )
+    resources: SessionResources | None = Field(
+        description=(
+            "Null when it is not known: the session is not live, the system source never "
+            "reported, is stale or could not read the sessions, or it saw no process of this one."
         )
     )
 
@@ -311,12 +333,51 @@ class PullsResponse(Response):
     pulls: list[Pull] = Field(description="By repo, then number.")
 
 
+# The Mac's resources, A6.
+
+
+class SystemSessionRow(SystemSession):
+    """One session's share of the Mac, named from the sessions snapshot."""
+
+    name: SessionName | None = Field(
+        description="Null for an unnamed session, or one the sessions snapshot does not hold."
+    )
+    account: SafeName | None = Field(
+        description="Null for a session the sessions snapshot does not hold."
+    )
+    workstream: WorkstreamId | None
+
+
+class SystemView(Contract):
+    """The Mac's totals, and its processes split between the sessions and the rest."""
+
+    machine: SystemMachine
+    attributed: SystemUsage = Field(description="The sum over ``sessions``.")
+    other: SystemUsage = Field(description="Every process that is in no session's tree.")
+    untraced_cpu_percent: Percent = Field(
+        description=(
+            "What the Mac's cpu_percent has beyond attributed and other: processes that ended "
+            "while it was measured, a session's among them."
+        )
+    )
+    sessions: list[SystemSessionRow] = Field(description="By memory, most first.")
+
+
+class SystemResponse(Response):
+    """A6, ``/system``."""
+
+    system: SystemView | None = Field(
+        description="Null when the system source has never reported (it is optional: D21)."
+    )
+
+
 RESPONSE_MODELS: tuple[type[Response], ...] = (
     OverviewResponse,
     WorkstreamResponse,
     SessionsResponse,
     MilestonesResponse,
     PullsResponse,
+    SystemResponse,
 )
 SHAPES: tuple[type[Contract], ...] = (
     *RESPONSE_MODELS,
@@ -336,6 +397,9 @@ SHAPES: tuple[type[Contract], ...] = (
     Pull,
     Session,
     SessionNode,
+    SessionResources,
     Milestone,
+    SystemView,
+    SystemSessionRow,
 )
 """Every model of the read API: the OpenAPI document names each of them."""

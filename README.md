@@ -177,6 +177,68 @@ token is said in the same place, in fixed words, and never repeated. To stop col
 container, delete the token directory and run `make local-up`: it removes the collector and
 says it is off.
 
+## This Mac's resources
+
+Optional. The System view shows this Mac's CPU, load, memory, swap and disk, and how much of it
+each live agent session uses; the same share is on the session's row. A container cannot see the
+Mac's processes, so a service of the local run asks the Mac over SSH every 30 seconds: it sends a
+small read-only probe on SSH's input and reads one line of numbers back. No script and no process
+stays on the Mac; one line in `~/.ssh/authorized_keys` does. Until it is set up, `make local-up`
+says `system: off` and why, and nothing else changes.
+
+**Set it up** (Remote Login must be on: System Settings, General, Sharing):
+
+1. **Make the key in 1Password first**, an SSH key item of type ed25519, then copy its private half
+   (OpenSSH format, no passphrase) to the service's SSH directory. Use the key for this alone:
+
+   ```bash
+   mkdir -p -m 700 ~/.local/state/app-mission-control/system-ssh
+   (umask 077; { op read "op://<vault>/<item>/private key?ssh-format=openssh"; echo; } \
+     > ~/.local/state/app-mission-control/system-ssh/id_ed25519)
+   ssh-keygen -y -f ~/.local/state/app-mission-control/system-ssh/id_ed25519
+   ```
+
+   The `echo` is there because ssh refuses a key file with no line break at its end. The last
+   command prints the public half, which step 3 needs; an error there means the file is no key.
+2. **Pin the Mac's own host key** beside it:
+
+   ```bash
+   awk '{print "host.docker.internal", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub \
+     > ~/.local/state/app-mission-control/system-ssh/known_hosts
+   ```
+
+3. **Let the key run the probe, and nothing else.** This prints one line and writes nothing; add it
+   to `~/.ssh/authorized_keys` yourself, on a line of its own (check that the line before it ends
+   in a line break, or the two run together and neither the new key nor its limits are read):
+
+   ```bash
+   make system-authorized-key PUBLIC_KEY="ssh-ed25519 AAAA... mission-control"
+   ```
+
+4. **Name your Mac account** in the collector's config file, once every collector that reads the
+   file is this version (an older one refuses a section it does not know):
+
+   ```toml
+   [system]
+   user = "your-mac-account"
+   ```
+
+5. `make local-up`. It says `system: on`; the numbers arrive within a minute.
+
+**When the probe changes**, its hash does, and the Mac refuses it until the line is replaced:
+the service's log says so (`docker compose --project-name app-mission-control-local logs system`),
+and the dashboard shows the System source as stale after 5 minutes. Run step 3 again and replace
+the old line. **To turn it off**, delete the line and the directory, run `make local-up`,
+then remove the last measurement, or the overview keeps listing it as stale:
+`docker exec app-mission-control-local-app-1 rm -f /data/snapshots/system.json`.
+
+What the key allows: the line's forced command reads the probe, checks its sha256 and runs it only
+if it matches; `restrict` takes away terminals and every kind of forwarding. The probe runs as you,
+so it could read what you can: it prints numbers and session ids, and the collector refuses
+anything else. Never sent: command lines, process names, paths, users, session names. CPU is
+always a share of the whole Mac; memory is each process's footprint, with what it has compressed
+or swapped out, so the sum can be more than the Mac has.
+
 ## How it fits together
 
 A collector on the host builds one snapshot per source (GitHub through `gh`, agent sessions through
@@ -187,7 +249,7 @@ source, and serves what it joins from them as REST, MCP tools and a web app.
 | Module (python)  | What it does                                                             |
 | ---------------- | ------------------------------------------------------------------------ |
 | `snapshots`      | the snapshot contract (schema 1), `PUT /api/snapshots/{source}`, `GET /api/snapshots`, the JSON-file store |
-| `workstreams`    | the read API's contract and its five routes and MCP tools (`/api/workstreams/...`) |
+| `workstreams`    | the read API's contract and its six routes and MCP tools (`/api/workstreams/...`) |
 | `collector`      | the collector's command line, on the host or as the local run's service: config loader, sources, sender, the service's GitHub client and its egress proxy |
 
 The contract is code: the pydantic models of those two modules, with one invented example per
@@ -242,6 +304,8 @@ and every problem in it.
 | `[github] rate_limit_floor` | rate-limit points left alone for everything else that uses `gh` | 1000 |
 | `[sessions] command` | the agent-sessions command line | `ccs` |
 | `[sessions] interval_s` | seconds between sessions collections under `make collect-watch` | 60 |
+| `[system] user` | the Mac account the [system service](#this-macs-resources) signs in as; without the section that source is off, and `make collect` never runs it | none |
+| `[system] host`, `interval_s` | where the Mac is from the container, and the seconds between measurements | `host.docker.internal`, 30 |
 | `[[sessions.attach]]` | rules that attach a session to an epic by name, repo, account or branch | none |
 
 **Intervals.** Under `make collect-watch` the two sources run side by side, each on its own clock,

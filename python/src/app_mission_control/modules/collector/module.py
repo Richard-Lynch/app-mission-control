@@ -8,6 +8,7 @@ from app_mission_control.module import Module
 from app_mission_control.modules.collector.adapters import (
     github,
     sessions,
+    system,
 )
 from app_mission_control.modules.collector.adapters.cli import (
     build_cli,
@@ -51,8 +52,9 @@ DESCRIPTION = (
 )
 
 SOURCE_BUILDERS: tuple[SourceBuilder, ...] = (github.build_source, sessions.build_source)
-"""One builder per source, in the contract's order. A source stream changes its own adapter
-file behind its ``build_source``; this file stays as it is."""
+"""One builder per source that runs the host's tools, in the contract's order. A source stream
+changes its own adapter file behind its ``build_source``; this file stays as it is. The system
+source needs an SSH key and its probe besides, so ``build_module`` builds it itself."""
 
 
 def build_module(
@@ -71,7 +73,14 @@ def build_module(
             settings.config,
             app_url=str(settings.app_url) if settings.app_url is not None else None,
         ),
-        sources=tuple(build(clock=clock, runner=runner) for build in builders),
+        sources=(
+            *(build(clock=clock, runner=runner) for build in builders),
+            system.SystemSource(
+                runner=SubprocessRunner(stdin=system.PROBE.read_bytes()),
+                ssh_dir=settings.system_ssh_dir,
+                proxy=settings.system_proxy,
+            ),
+        ),
         sender=HttpSnapshotSender(
             via=str(settings.app_via) if settings.app_via is not None else None
         ),

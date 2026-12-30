@@ -48,10 +48,13 @@ test('what is not a workstream is a 404 that keeps the freshness the API sent wi
 });
 
 test('the 404 of an app with no GitHub snapshot says so: the source is null', async () => {
-  const body = { detail: 'x is not a workstream', freshness: { github: null, sessions: null } };
+  const body = {
+    detail: 'x is not a workstream',
+    freshness: { github: null, sessions: null, system: null },
+  };
   const { api } = answering(body, 404);
   await expect(api.workstream('acme/rocket#1')).rejects.toMatchObject({
-    freshness: { github: null, sessions: null },
+    freshness: { github: null, sessions: null, system: null },
   });
 });
 

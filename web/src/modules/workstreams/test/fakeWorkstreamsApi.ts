@@ -4,19 +4,21 @@ import milestones from '../../../../../contract/examples/read-milestones.json';
 import overview from '../../../../../contract/examples/read-overview.json';
 import pulls from '../../../../../contract/examples/read-pulls.json';
 import sessions from '../../../../../contract/examples/read-sessions.json';
+import system from '../../../../../contract/examples/read-system.json';
 import workstream from '../../../../../contract/examples/read-workstream.json';
 import { refPath } from '../domain/rules.ts';
-import { Milestones, Overview, Pulls, Sessions, Workstream } from '../domain/schemas.ts';
+import { Milestones, Overview, Pulls, Sessions, System, Workstream } from '../domain/schemas.ts';
 import type { WorkstreamsApi } from '../ports/WorkstreamsApi.ts';
 import { NotAWorkstreamError } from '../ports/WorkstreamsApi.ts';
 
-/** The five example responses, parsed: what the API answers for the example snapshots. */
+/** The six example responses, parsed: what the API answers for the example snapshots. */
 export const examples = {
   overview: Overview.parse(overview),
   workstream: Workstream.parse(workstream),
   sessions: Sessions.parse(sessions),
   milestones: Milestones.parse(milestones),
   pulls: Pulls.parse(pulls),
+  system: System.parse(system),
 };
 
 /** Serves the examples; `overrides` replaces the methods a test wants to answer differently. */
@@ -36,6 +38,7 @@ export function fakeWorkstreamsApi(overrides: Partial<WorkstreamsApi> = {}): Wor
     sessions: () => Promise.resolve(examples.sessions),
     milestones: () => Promise.resolve(examples.milestones),
     pulls: () => Promise.resolve(examples.pulls),
+    system: () => Promise.resolve(examples.system),
     ...overrides,
   };
 }
@@ -91,5 +94,12 @@ export function nth<T>(list: readonly T[], index: number): T {
 /** A fake whose every call fails with `error`. */
 export function failingWorkstreamsApi(error: Error): WorkstreamsApi {
   const fail = () => Promise.reject(error);
-  return { overview: fail, workstream: fail, sessions: fail, milestones: fail, pulls: fail };
+  return {
+    overview: fail,
+    workstream: fail,
+    sessions: fail,
+    milestones: fail,
+    pulls: fail,
+    system: fail,
+  };
 }

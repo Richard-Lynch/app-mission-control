@@ -103,6 +103,7 @@ async def test_the_real_app_stores_what_the_sender_sends(client: TestClient) -> 
     assert [(source["state"], source["collected_at"]) for source in listed] == [
         ("reported", "2026-01-01T12:00:00Z"),
         ("reported", "2026-01-01T12:00:30Z"),
+        ("absent", None),
     ]
 
 
