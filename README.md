@@ -132,8 +132,8 @@ has said that only a GitHub App can have it, not a fine-grained token
 ([discussion](https://github.com/orgs/community/discussions/129512)). No other
 permission replaces it (seen on 2026-12-30 with tokens that could read Commit statuses and
 Actions). GitHub still gives the one state it makes of all the checks, so the collector uses
-that: such a pull request is shown as passing, failing or pending, with two differences. The
-failing checks are not named, and a cancelled check counts as a failure. A public repo's checks
+that: such a pull request is shown as passing, failing or pending, with two differences. A
+failing check that is hidden is not named, and a cancelled check counts as a failure. A public repo's checks
 are read in full. An App's token would end both differences
 ([issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52)).
 
