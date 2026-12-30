@@ -4,7 +4,7 @@
 // list), a group that shows its first rows and folds the rest (the pull requests' groups), and a
 // source's errors in the banner.
 import type { ReactNode } from 'react';
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { FOLD_FIRST, startsFolded } from '../domain/filters.ts';
 import type { FoldState } from './folds.ts';
@@ -97,7 +97,9 @@ export function FoldedRows<T>({
   const under = useRef<HTMLSpanElement>(null);
   /** Set by a press on one of the group's buttons: what the effect below then tidies up after. */
   const pressing = useRef<'open' | 'shut' | null>(null);
-  useEffect(() => {
+  // In the same step as the render, not after it: an effect of the first render still waiting
+  // when the button was pressed would run after the press, and forget it.
+  useLayoutEffect(() => {
     if (fold.open && pressing.current === 'open') {
       // The press was on the button under the first rows, which is now under all of them. Focus
       // goes to the same button above the rows, without moving the page (the new rows grow
