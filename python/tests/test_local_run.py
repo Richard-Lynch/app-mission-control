@@ -489,6 +489,19 @@ def test_a_variable_of_the_hosts_own_environment_is_overridden_by_the_environmen
     assert (host.tokens / "acme").read_text() == f"{ACME_TOKEN}\n"
 
 
+def test_a_variable_the_environment_lacks_is_never_read_from_the_hosts_own_environment(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell_token = "ghp_" + "Sh" * 18  # one that can write, say
+    monkeypatch.setenv("GITHUB_TOKEN_ACME", shell_token)
+    host.hold({"GITHUB_TOKEN_INITECH": INITECH_TOKEN})
+    done = host.run("tokens")
+    assert done.returncode == 1
+    assert "FAILED for acme: the Environment has no variable GITHUB_TOKEN_ACME" in done.stderr
+    assert host.files() == [MANIFEST, "initech"]
+    assert shell_token not in done.stdout + done.stderr
+
+
 @pytest.mark.parametrize("answer", ["", "two words", "line one\nline two", "\u00e9t\u00e9"])
 def test_what_a_variable_holds_is_written_only_if_it_is_a_token(answer: str, host: Host) -> None:
     host.hold({"GITHUB_TOKEN_ACME": answer, "GITHUB_TOKEN_INITECH": INITECH_TOKEN})

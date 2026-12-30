@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Collection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -149,8 +150,12 @@ def plan(file: Path) -> tuple[dict[str, str], dict[str, str]]:
     return environment, found
 
 
-def op(*args: str) -> subprocess.CompletedProcess[bytes] | None:
+def op(
+    *args: str, without: Collection[str] = ()
+) -> subprocess.CompletedProcess[bytes] | None:
     """Run `op` with no terminal to ask on; None when it cannot be run or does not end.
+
+    `without` names variables of this process's own environment that `op` is not given.
 
     Its output is captured, never shown as it is: it can name a vault, and under `op run` it
     carries whatever the command inside wrote.
@@ -158,6 +163,9 @@ def op(*args: str) -> subprocess.CompletedProcess[bytes] | None:
     try:
         return subprocess.run(
             ["op", *args],
+            env={
+                name: value for name, value in os.environ.items() if name not in without
+            },
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=OP_TIMEOUT_S,
@@ -359,6 +367,8 @@ def tokens() -> int:
     check_op()
     identity = environment_id(environment)
     prepare(tokens_dir(), wanted)  # refused here, before `op` hands anything over
+    # `op run` lays the Environment's variables over the ones it is given. One the Environment
+    # lacks would then be the shell's own, perhaps a token that can write: so none is given.
     done = op(
         "run",
         "--environment",
@@ -367,6 +377,7 @@ def tokens() -> int:
         sys.executable,
         str(Path(__file__).resolve()),
         "write",
+        without=set(wanted.values()),
     )
     said = done.stdout.decode(errors="replace").splitlines() if done is not None else []
     ours = [line for line in said if line.startswith("collector-tokens: ")]
