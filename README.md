@@ -195,10 +195,13 @@ says `system: off` and why, and nothing else changes.
 
    ```bash
    mkdir -p -m 700 ~/.local/state/app-mission-control/system-ssh
-   op read --out-file ~/.local/state/app-mission-control/system-ssh/id_ed25519 \
-     "op://<vault>/<item>/private key?ssh-format=openssh"
-   chmod 600 ~/.local/state/app-mission-control/system-ssh/id_ed25519
+   (umask 077; { op read "op://<vault>/<item>/private key?ssh-format=openssh"; echo; } \
+     > ~/.local/state/app-mission-control/system-ssh/id_ed25519)
+   ssh-keygen -y -f ~/.local/state/app-mission-control/system-ssh/id_ed25519
    ```
+
+   The `echo` is there because ssh refuses a key file with no line break at its end. The last
+   command prints the public half, which step 3 needs; an error there means the file is no key.
 2. **Pin the Mac's own host key** beside it:
 
    ```bash
@@ -207,7 +210,8 @@ says `system: off` and why, and nothing else changes.
    ```
 
 3. **Let the key run the probe, and nothing else.** This prints one line and writes nothing; add it
-   to `~/.ssh/authorized_keys` yourself:
+   to `~/.ssh/authorized_keys` yourself, on a line of its own (check that the line before it ends
+   in a line break, or the two run together and neither the new key nor its limits are read):
 
    ```bash
    make system-authorized-key PUBLIC_KEY="ssh-ed25519 AAAA... mission-control"
@@ -226,8 +230,9 @@ says `system: off` and why, and nothing else changes.
 **When the probe changes**, its hash does, and the Mac refuses it until the line is replaced:
 the service's log says so (`docker compose --project-name app-mission-control-local logs system`),
 and the dashboard shows the System source as stale after 5 minutes. Run step 3 again and replace
-the old line. **To turn it off**, delete the line and the directory and run `make local-up`; the
-last measurement stays, marked stale, until the volume is removed.
+the old line. **To turn it off**, delete the line and the directory, run `make local-up`,
+then remove the last measurement, or the overview keeps listing it as stale:
+`docker exec app-mission-control-local-app-1 rm -f /data/snapshots/system.json`.
 
 What the key allows: the line's forced command reads the probe, checks its sha256 and runs it only
 if it matches; `restrict` takes away terminals and every kind of forwarding. The probe runs as you,
