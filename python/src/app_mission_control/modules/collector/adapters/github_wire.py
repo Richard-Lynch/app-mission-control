@@ -26,6 +26,8 @@ FAILED_CONCLUSIONS = frozenset({"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"})
 """A check run that ended so is failing; one that was cancelled or skipped alone is not (4.1)."""
 FAILED_STATUSES = frozenset({"FAILURE", "ERROR"})
 """A commit status has no conclusion, only a state: these two are its failures."""
+UNNAMED_CHECKS = "(names not readable with this token)"
+"""Said in place of the failing checks' names when GitHub shows only the state of them all."""
 PENDING_STATUSES = frozenset({"PENDING", "EXPECTED"})
 MERGE_STATES = frozenset({"clean", "blocked", "behind", "dirty", "unstable", "has_hooks", "draft"})
 
@@ -188,7 +190,20 @@ class CheckContext(Wire):
 
 
 class CheckRollup(Wire):
+    """A PR's checks, and the one state GitHub makes of them all."""
+
+    state: str | None = None
     contexts: Connection[CheckContext]
+
+    @property
+    def refused(self) -> bool:
+        """Whether GitHub gave the state and none of the checks behind it.
+
+        That is its answer, for a private repo, to a token without the Checks permission, which
+        a fine-grained personal token cannot be given: every check is null.
+        """
+        nodes = self.contexts.nodes
+        return self.state is not None and bool(nodes) and all(node is None for node in nodes)
 
 
 class PullNode(ItemNode):
@@ -223,6 +238,7 @@ class PullNode(ItemNode):
         lists = {
             "closing issues": self.closing_issues_references.short,
             "checks": self.status_check_rollup is not None
+            and not self.status_check_rollup.refused
             and self.status_check_rollup.contexts.short,
         }
         return [name for name, short in lists.items() if short]
@@ -275,6 +291,13 @@ class QueryData(Wire):
 class GraphError(Wire):
     message: str = "unknown error"
     type: str | None = None
+    path: list[str | int] = Field(default_factory=list)
+
+    @property
+    def refuses_a_check(self) -> bool:
+        """Whether all it says is that one check of a PR may not be read (``refused``, above)."""
+        keys = [key for key in self.path if isinstance(key, str)]
+        return self.type == "FORBIDDEN" and keys[-3:] == ["statusCheckRollup", "contexts", "nodes"]
 
 
 class GraphResponse(Wire):
@@ -382,7 +405,15 @@ def to_checks(rollup: CheckRollup | None) -> PullChecks:
     the snapshot says so in ``errors``) is never ``passing`` and never ``none``: a failure seen
     in it is still ``failing``, and otherwise it is ``pending``, as the checks not seen may be
     failing.
+
+    A list GitHub refuses to show (``refused``) leaves GitHub's own state, which is taken as it
+    is: right about passing and pending, but it also calls a cancelled check a failure, and
+    no failing check can be named.
     """
+    if rollup is not None and rollup.refused:
+        if rollup.state in FAILED_STATUSES:
+            return PullChecks(state="failing", failing=[UNNAMED_CHECKS])
+        return PullChecks(state="passing" if rollup.state == "SUCCESS" else "pending", failing=[])
     contexts = [] if rollup is None else rollup.contexts.found
     unseen = rollup is not None and rollup.contexts.short
     if not contexts and not unseen:

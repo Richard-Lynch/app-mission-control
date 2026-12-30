@@ -1251,6 +1251,62 @@ async def test_a_pull_with_more_than_a_page_of_checks_gets_its_state_from_all_of
     ]
 
 
+def refused_checks(pull: Json, state: str, total: int = 2) -> Json:
+    """The PR as GitHub answers a token without the Checks permission: each check is null."""
+    sent = min(total, 100)
+    contexts = page([None] * sent, total=total)
+    return {**pull, "statusCheckRollup": {"state": state, "contexts": contexts}}
+
+
+def refusal(position: int, *path: str) -> Json:
+    where = ["repository", "pullRequests", "nodes", position, *path, 0]
+    return {"type": "FORBIDDEN", "message": HOSTILE_MESSAGE, "path": where}
+
+
+CHECKS_PATH = ("statusCheckRollup", "contexts", "nodes")
+
+
+@pytest.mark.parametrize("returncode", [0, 1])  # the API's client, and `gh`, which exits 1
+@pytest.mark.anyio
+async def test_checks_github_will_not_show_leave_the_pull_with_the_state_of_them_all(
+    returncode: int,
+) -> None:
+    states = ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"]
+    nodes = [
+        refused_checks(pull_node(f"acme/rocket#{number}"), state, total=number * 25)
+        for number, state in enumerate(states, start=1)
+    ]
+    answer = pulls(*nodes) | {"errors": [refusal(number, *CHECKS_PATH) for number in range(5)]}
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": CommandResult(
+            returncode=returncode, stdout=json.dumps(answer), stderr="gh: refused"
+        )
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    unnamed = ["(names not readable with this token)"]
+    assert {pull.ref: (pull.checks.state, pull.checks.failing) for pull in data.pulls} == {
+        "acme/rocket#1": ("passing", []),
+        "acme/rocket#2": ("failing", unnamed),
+        "acme/rocket#3": ("failing", unnamed),
+        "acme/rocket#4": ("pending", []),
+        "acme/rocket#5": ("pending", []),  # 125 checks: not asked for again, to be refused again
+    }
+    assert not [key for key in gh.keys if key.startswith("PullChecks")]
+
+
+@pytest.mark.anyio
+async def test_a_refusal_of_anything_but_a_check_still_refuses_the_page() -> None:
+    node = refused_checks(pull_node("acme/rocket#1"), "SUCCESS")
+    answer = pulls(node) | {
+        "errors": [refusal(0, *CHECKS_PATH), refusal(0, "closingIssuesReferences", "nodes")]
+    }
+    answers = one_repo() | {"OpenPulls acme/rocket": answer}
+    data, collection, _ = await collected(answers)
+    assert data.pulls == []
+    assert [error.message for error in collection.errors] == ["open PRs: GitHub refused access"]
+
+
 @pytest.mark.parametrize(
     ("answer", "message"),
     [

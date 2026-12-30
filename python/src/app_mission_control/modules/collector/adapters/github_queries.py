@@ -61,6 +61,7 @@ fragment PullFields on PullRequest {{
   reviewDecision mergeStateStatus
   closingIssuesReferences(first: 20) {{ totalCount nodes {{ {_ITEM_REF} }} }}
   statusCheckRollup {{
+    state
     contexts(first: 100) {{
       totalCount
       nodes {{
@@ -219,6 +220,7 @@ PULL_CHECKS = _nested(
     "PullChecks",
     "pullRequest",
     f"""statusCheckRollup {{
+        state
         contexts(first: 100, after: $after) {{
           {_PAGE}
           nodes {{
