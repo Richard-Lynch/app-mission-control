@@ -13,6 +13,10 @@ import structlog
 import typer
 
 from app_mission_control.module import run_command
+from app_mission_control.modules.collector.adapters.egress import (
+    EgressProxy,
+    allowed,
+)
 from app_mission_control.modules.collector.application.service import (
     where_raised,
 )
@@ -125,7 +129,38 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         typer.echo(report.model_dump_json())
         raise typer.Exit(0 if report.ok else 1)
 
+    _add_egress(cli)
     return cli
+
+
+def _add_egress(cli: typer.Typer) -> None:
+    """The `egress` command: no use case of the service, so it is added on its own."""
+
+    @cli.command()
+    def egress(
+        *,
+        allow: Annotated[
+            list[str],
+            typer.Option(help="A target a tunnel may be opened to, as host:port (repeatable)."),
+        ],
+        port: Annotated[int, typer.Option(help="The port to listen on.")] = 3128,
+        host: Annotated[str, typer.Option(help="The address to listen on.")] = "0.0.0.0",  # ruff: ignore[hardcoded-bind-all-interfaces] its container's own interfaces: the Compose networks, no published port
+    ) -> None:
+        """Run the collector service's way out: a proxy that tunnels to --allow and nothing else.
+
+        The local run's `egress` service (design D20). It answers CONNECT for a target on the
+        list, by name and port exactly, and refuses everything else. It holds no credential.
+        """
+        try:
+            targets = allowed(allow)
+        except ValueError as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(2) from error
+        try:
+            run_command(stoppable(EgressProxy(targets).serve(host, port)))
+        except StoppedError as stopped:
+            typer.echo(str(stopped), err=True)
+            raise typer.Exit(STOPPED_EXIT + stopped.signum) from stopped
 
 
 async def _watch(

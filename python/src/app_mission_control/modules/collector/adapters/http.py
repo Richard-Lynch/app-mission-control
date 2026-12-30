@@ -18,8 +18,16 @@ _SERVER_ERROR = 500
 class HttpSnapshotSender:
     """Implements ``SnapshotSender``: one PUT per snapshot, and every failure is loud."""
 
-    def __init__(self, transport: httpx2.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self, transport: httpx2.AsyncBaseTransport | None = None, via: str | None = None
+    ) -> None:
+        """``via`` is where to connect when that is not the app's own address (``settings.py``).
+
+        The request still names the app's address as its ``Host``: the one origin the app's
+        request guard answers to (D7).
+        """
         self._transport = transport  # tests pass httpx2.MockTransport
+        self._via = via
 
     async def send(self, app_url: str, snapshot: Snapshot) -> None:
         """PUT ``snapshot`` to ``<app_url>/api/snapshots/<source>``.
@@ -29,7 +37,11 @@ class HttpSnapshotSender:
             AppUnreachableError: The app did not answer, or answered a 5xx.
         """
         path = f"/api/snapshots/{snapshot.source}"
-        async with make_client(app_url.rstrip("/"), transport=self._transport) as client:
+        if self._via is None:
+            base, headers = app_url.rstrip("/"), None
+        else:
+            base, headers = self._via.rstrip("/"), {"Host": httpx2.URL(app_url).netloc.decode()}
+        async with make_client(base, headers=headers, transport=self._transport) as client:
             try:
                 response = await client.put(
                     path,

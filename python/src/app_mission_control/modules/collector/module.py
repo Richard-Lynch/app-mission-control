@@ -18,6 +18,12 @@ from app_mission_control.modules.collector.adapters.command import (
 from app_mission_control.modules.collector.adapters.config import (
     TomlConfigLoader,
 )
+from app_mission_control.modules.collector.adapters.github_api import (
+    GithubApiRunner,
+)
+from app_mission_control.modules.collector.adapters.github_tokens import (
+    TokenDirectory,
+)
 from app_mission_control.modules.collector.adapters.http import (
     HttpSnapshotSender,
 )
@@ -25,6 +31,7 @@ from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
 from app_mission_control.modules.collector.ports.outbound import (
+    CommandRunner,
     SourceBuilder,
 )
 from app_mission_control.modules.collector.settings import (
@@ -38,7 +45,10 @@ from app_mission_control.modules.snapshots.ports.models import (
 )
 
 NAME = "collector"
-DESCRIPTION = "Host-side collector: build one snapshot per source and send it to the app."
+DESCRIPTION = (
+    "Collector, on the host or as the local run's service: build one snapshot per source and "
+    "send it to the app."
+)
 
 SOURCE_BUILDERS: tuple[SourceBuilder, ...] = (github.build_source, sessions.build_source)
 """One builder per source, in the contract's order. A source stream changes its own adapter
@@ -55,14 +65,16 @@ def build_module(
     """
     settings = settings if settings is not None else CollectorSettings()
     clock = SystemClock()
-    runner = SubprocessRunner()
+    runner = build_runner(settings)
     service = CollectorService(
         loader=TomlConfigLoader(
             settings.config,
             app_url=str(settings.app_url) if settings.app_url is not None else None,
         ),
         sources=tuple(build(clock=clock, runner=runner) for build in builders),
-        sender=HttpSnapshotSender(),
+        sender=HttpSnapshotSender(
+            via=str(settings.app_via) if settings.app_via is not None else None
+        ),
         clock=clock,
         collector=CollectorInfo(host=socket.gethostname() or "unknown", version=__version__),
     )
@@ -70,4 +82,22 @@ def build_module(
         name=NAME,
         description=DESCRIPTION,
         cli=build_cli(service),
+    )
+
+
+def build_runner(settings: CollectorSettings) -> CommandRunner:
+    """What runs the sources' commands: the host's own, unless a token directory is named.
+
+    On the host (no ``github_tokens_dir``) every command is a child process, ``gh`` included,
+    on the host's sign-in. In the collector service the GitHub source's ``gh api`` commands
+    are answered from GitHub's API with the directory's tokens (design D20).
+    """
+    host = SubprocessRunner()
+    if settings.github_tokens_dir is None:
+        return host
+    return GithubApiRunner(
+        tokens=TokenDirectory(settings.github_tokens_dir),
+        api_url=str(settings.github_api_url),
+        proxy=str(settings.github_proxy) if settings.github_proxy is not None else None,
+        fallback=host,
     )

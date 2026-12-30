@@ -6,3 +6,4 @@
 # Identifiers from pydantic-core that typos reads as misspellings (friction #13).
 [default.extend-words]
 ser = "ser" # pydantic-core's `ser_json_*` settings, `SerializerFunctionWrapHandler`
+certifi = "certifi" # the CA bundle package the collector service checks GitHub's certificate against

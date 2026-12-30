@@ -1251,6 +1251,88 @@ async def test_a_pull_with_more_than_a_page_of_checks_gets_its_state_from_all_of
     ]
 
 
+def refused_checks(pull: Json, state: str, total: int = 2) -> Json:
+    """The PR as GitHub answers a token without the Checks permission: each check is null."""
+    sent = min(total, 100)
+    contexts = page([None] * sent, total=total)
+    return {**pull, "statusCheckRollup": {"state": state, "contexts": contexts}}
+
+
+def refusal(position: int, *path: str) -> Json:
+    where = ["repository", "pullRequests", "nodes", position, *path, 0]
+    return {"type": "FORBIDDEN", "message": HOSTILE_MESSAGE, "path": where}
+
+
+CHECKS_PATH = ("statusCheckRollup", "contexts", "nodes")
+
+
+@pytest.mark.parametrize("returncode", [0, 1])  # the API's client, and `gh`, which exits 1
+@pytest.mark.anyio
+async def test_checks_github_will_not_show_leave_the_pull_with_the_state_of_them_all(
+    returncode: int,
+) -> None:
+    states = ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"]
+    nodes = [
+        refused_checks(pull_node(f"acme/rocket#{number}"), state, total=number * 25)
+        for number, state in enumerate(states, start=1)
+    ]
+    answer = pulls(*nodes) | {"errors": [refusal(number, *CHECKS_PATH) for number in range(5)]}
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": CommandResult(
+            returncode=returncode, stdout=json.dumps(answer), stderr="gh: refused"
+        )
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    unnamed = ["(names not readable with this token)"]
+    assert {pull.ref: (pull.checks.state, pull.checks.failing) for pull in data.pulls} == {
+        "acme/rocket#1": ("passing", []),
+        "acme/rocket#2": ("failing", unnamed),
+        "acme/rocket#3": ("failing", unnamed),
+        "acme/rocket#4": ("pending", []),
+        "acme/rocket#5": ("pending", []),  # 125 checks: not asked for again, to be refused again
+    }
+    assert not [key for key in gh.keys if key.startswith("PullChecks")]
+
+
+@pytest.mark.parametrize(
+    ("state", "shown", "checks"),
+    [
+        ("SUCCESS", "SUCCESS", ("passing", [])),
+        ("PENDING", "SUCCESS", ("pending", [])),
+        ("FAILURE", "SUCCESS", ("failing", ["(names not readable with this token)"])),
+        ("FAILURE", "FAILURE", ("failing", ["ci/example"])),
+        ("SOMETHING_NEW", "SUCCESS", ("pending", [])),  # never passing on a word not known
+    ],
+)
+@pytest.mark.anyio
+async def test_a_commit_status_is_still_read_beside_checks_github_will_not_show(
+    state: str, shown: str, checks: tuple[str, list[str]]
+) -> None:
+    node = pull_node("acme/rocket#1")
+    contexts = page([None, status_context("ci/example", shown)], total=2)
+    node = {**node, "statusCheckRollup": {"state": state, "contexts": contexts}}
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(node) | {"errors": [refusal(0, *CHECKS_PATH)]}
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [(pull.checks.state, pull.checks.failing) for pull in data.pulls] == [checks]
+    assert not [key for key in gh.keys if key.startswith("PullChecks")]
+
+
+@pytest.mark.anyio
+async def test_a_refusal_of_anything_but_a_check_still_refuses_the_page() -> None:
+    node = refused_checks(pull_node("acme/rocket#1"), "SUCCESS")
+    answer = pulls(node) | {
+        "errors": [refusal(0, *CHECKS_PATH), refusal(0, "closingIssuesReferences", "nodes")]
+    }
+    answers = one_repo() | {"OpenPulls acme/rocket": answer}
+    data, collection, _ = await collected(answers)
+    assert data.pulls == []
+    assert [error.message for error in collection.errors] == ["open PRs: GitHub refused access"]
+
+
 @pytest.mark.parametrize(
     ("answer", "message"),
     [
@@ -1990,6 +2072,12 @@ def test_the_committed_example_has_a_valid_github_section() -> None:
         "repos": ["initech/tps-reports"],
         "interval_s": 900,
         "rate_limit_floor": 1000,
+        # Invented names, for the collector service alone (design D20): never a token.
+        "tokens": {
+            "environment_id": None,
+            "environment_name": "example-mission-control",
+            "variables": {"acme": "GITHUB_TOKEN_ACME", "initech": "GITHUB_TOKEN_INITECH"},
+        },
     }
 
 
