@@ -126,23 +126,21 @@ organisation permission). Start with these three and nothing else:
 | Issues | issues, labels, assignees, milestones, sub-issues and blocked-by |
 | Pull requests | pull requests, their review state and the issues they close |
 
-A pull request's check state (`statusCheckRollup`: the commit statuses and check runs on its
-head commit) may need more: Commit statuses, Actions or Contents, each read-only. Add one of
-those, in that order, **only when a real cycle's `errors` show the check state unreadable**
-with the three above, and stop at the first that clears them. Contents comes last: read access
-to it is every file of every repo the token reaches. Starting narrow is safe, because too
-little fails where you can see it (below), never silently.
+**What a personal token cannot read: the checks themselves.** The list of a pull request's
+checks in a private repo needs the Checks permission. GitHub's API names it, but its support
+has said that only a GitHub App can have it, not a fine-grained token
+([discussion](https://github.com/orgs/community/discussions/129512)). No other
+permission replaces it (seen on 2026-12-30 with tokens that could read Commit statuses and
+Actions). GitHub still gives the one state it makes of all the checks, so the collector uses
+that: such a pull request is shown as passing, failing or pending, with two differences. The
+failing checks are not named, and a cancelled check counts as a failure. A public repo's checks
+are read in full. An App's token would end both differences
+([issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52)).
 
-**Not proved yet:** that a cycle with exactly these three is complete, and which of the other
-three, if any, the check state needs. The end-to-end test's invented GitHub does not model
-permissions, GitHub's documentation does not list what each GraphQL field needs of a
-fine-grained token, and no cycle has been run with a token that holds the three alone. A run
-with tokens that hold more can show only that those are enough, not which are needed; settling
-it takes a token per combination, and is a criterion of
-[issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52). A token that lacks
-a permission the collector needs shows as entries in the snapshot's `errors` (the dashboard
-marks GitHub partial), in fixed words such as `GitHub refused access`; a pull request whose
-checks could not be read is never shown as passing.
+**Not proved yet:** that the three permissions above are enough. The tokens tried so far held
+more. A token that lacks one shows as entries in the snapshot's `errors` (the dashboard marks
+GitHub partial), in fixed words such as `GitHub refused access`. Add Commit statuses only if the
+pull requests of a private repo are then refused.
 
 **What the service is given.** The directory of your config file and the token directory, both
 mounted read-only, and nothing else of the host. So keep `collector.toml` in a directory of

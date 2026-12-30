@@ -574,16 +574,17 @@ class GithubSource:
                 _closing_issues,
             )
         }
-        if node.status_check_rollup is not None:
+        rollup = node.status_check_rollup
+        if rollup is not None and not rollup.refused:
             contexts = await self._nested(
                 cycle,
                 item,
                 "checks",
-                node.status_check_rollup.contexts,
+                rollup.contexts,
                 queries.PULL_CHECKS,
                 _check_contexts,
             )
-            update["status_check_rollup"] = CheckRollup(contexts=contexts)
+            update["status_check_rollup"] = CheckRollup(state=rollup.state, contexts=contexts)
         return node.model_copy(update=update)
 
     async def _nested[T](
@@ -699,6 +700,10 @@ class GithubSource:
         if data is not None and data.rate_limit is not None:
             cycle.charge(data.rate_limit.cost, data.rate_limit.remaining)
         if result.returncode == 0 and data is not None and not response.errors:
+            return data
+        if data is not None and response.errors and all(e.refuses_a_check for e in response.errors):
+            # The rest of the answer is whole, and each PR still has the state of its checks
+            # (``CheckRollup.refused``). `gh` exits 1 for any error, so its code says nothing.
             return data
         # Fixed words either way (github_gh.py): never GitHub's message, never gh's stderr.
         if response.errors:
