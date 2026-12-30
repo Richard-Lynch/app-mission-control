@@ -10,6 +10,7 @@ import {
   answeredAt,
   emptyText,
   formatDuration,
+  isExpected,
   isRefreshed,
   plural,
   shownHealth,
@@ -109,7 +110,7 @@ function SourceCell({
  * is not shown as current or partial once a refresh has `failed`, once the answer is older than
  * two poll intervals (a tab shown again after a long time hidden, while its re-ask is out), or
  * once the snapshot the answer told of has passed the source's own stale limit with no newer
- * answer (`sourceRefreshed`).
+ * answer (`sourceRefreshed`). The system source is left out until it first reports (D21).
  */
 export function FreshnessBanner({
   freshness,
@@ -123,7 +124,7 @@ export function FreshnessBanner({
   return (
     <section className="freshness" aria-label="Data freshness">
       <ul>
-        {SOURCES.map((name) => (
+        {SOURCES.filter((name) => isExpected(name, freshness[name])).map((name) => (
           <SourceCell
             key={name}
             name={name}

@@ -27,7 +27,7 @@ const current: SourceFreshness = {
   complete: true,
   errors: [],
 };
-const healthy = { github: current, sessions: current };
+const healthy = { github: current, sessions: current, system: null };
 const down = new NetworkError('/api/workstreams', null);
 
 async function banner() {
@@ -324,7 +324,7 @@ describe('sessions and teams', () => {
     );
     view.unmount();
     // With no sessions snapshot at all, the banner already says so.
-    await setAside(null, { github: current, sessions: null });
+    await setAside(null, { github: current, sessions: null, system: null });
     expect(document.querySelector('.set-aside')).toBeNull();
   });
 
@@ -366,7 +366,11 @@ describe('sessions and teams', () => {
 
   test('no match over sessions that are not current carries the doubt every empty sentence does', async () => {
     const stale = { ...current, stale: true };
-    await sessions('busy', 'a2', examples.sessions.teams, { github: current, sessions: stale });
+    await sessions('busy', 'a2', examples.sessions.teams, {
+      github: current,
+      sessions: stale,
+      system: null,
+    });
     const said = screen.getByText(
       'No session matches these filters. But Sessions data is stale, so this may not be all.',
     );
@@ -377,7 +381,11 @@ describe('sessions and teams', () => {
     );
     // GitHub says nothing of sessions: its state does not change the sentence.
     cleanup();
-    await sessions('busy', 'a2', examples.sessions.teams, { github: stale, sessions: current });
+    await sessions('busy', 'a2', examples.sessions.teams, {
+      github: stale,
+      sessions: current,
+      system: null,
+    });
     expect(screen.getByText('No session matches these filters.')).toBeInTheDocument();
   });
 
@@ -385,7 +393,7 @@ describe('sessions and teams', () => {
     const api = fakeWorkstreamsApi({
       sessions: () =>
         Promise.resolve({
-          freshness: { github: current, sessions: null },
+          freshness: { github: current, sessions: null, system: null },
           teams: [],
           state_unknown: null,
         }),
@@ -480,7 +488,7 @@ describe('milestones', () => {
   });
 
   test('none from a stale source', async () => {
-    await milestones([], { github: { ...current, stale: true }, sessions: current });
+    await milestones([], { github: { ...current, stale: true }, sessions: current, system: null });
     expect(
       screen.getByText('No milestones. But GitHub data is stale, so this may not be all.'),
     ).toBeInTheDocument();
@@ -586,7 +594,7 @@ describe('pull requests', () => {
   });
 
   test('none: said, with the doubt when GitHub has never reported', async () => {
-    await pulls([], { github: null, sessions: current });
+    await pulls([], { github: null, sessions: current, system: null });
     expect(
       screen.getByText(
         'No pull requests: none is open, and none was merged or closed in the last 14 days. But GitHub has never reported, so this may not be all.',

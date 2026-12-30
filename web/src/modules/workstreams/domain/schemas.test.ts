@@ -9,6 +9,7 @@ import {
   NotFound,
   Overview,
   Pulls,
+  System,
   Sessions,
   Timestamp,
   Unattached,
@@ -34,6 +35,7 @@ const schemas: Record<string, z.ZodType> = {
   'read-sessions.json': Sessions,
   'read-milestones.json': Milestones,
   'read-pulls.json': Pulls,
+  'read-system.json': System,
 };
 
 describe('the committed examples', () => {
@@ -62,7 +64,7 @@ test('the overview example says what the design says it shows', () => {
 });
 
 test('a source that never reported is null, not missing', () => {
-  const never = { ...overview, freshness: { github: null, sessions: null } };
+  const never = { ...overview, freshness: { github: null, sessions: null, system: null } };
   expect(Overview.parse(never).freshness.github).toBeNull();
   expect(Overview.safeParse({ ...overview, freshness: {} }).success).toBe(false);
 });
@@ -94,8 +96,9 @@ test("a workstream's 404 is its detail beside the freshness, and nothing else", 
   const body = { detail: 'acme/rocket#9 is not a workstream', freshness: overview.freshness };
   expect(NotFound.parse(body)).toEqual(body);
   expect(
-    NotFound.parse({ ...body, freshness: { github: null, sessions: null } }).freshness,
-  ).toEqual({ github: null, sessions: null });
+    NotFound.parse({ ...body, freshness: { github: null, sessions: null, system: null } })
+      .freshness,
+  ).toEqual({ github: null, sessions: null, system: null });
   expect(NotFound.safeParse({ detail: 'Not Found' }).success).toBe(false);
   expect(NotFound.safeParse({ ...body, extra: 1 }).success).toBe(false);
 });

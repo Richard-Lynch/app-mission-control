@@ -19,6 +19,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
@@ -102,5 +103,10 @@ def build_router(use_cases: WorkstreamsUseCases) -> APIRouter:
     async def pulls() -> PullsResponse:
         """Every pull request, placed in its workstream."""
         return await _answer(use_cases.pulls())
+
+    @router.get("/system")
+    async def system() -> SystemResponse:
+        """The Mac's resources, split between the live sessions and the rest; null when off."""
+        return await _answer(use_cases.system())
 
     return router

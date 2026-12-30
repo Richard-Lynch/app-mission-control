@@ -17,6 +17,8 @@ import {
   formatDate,
   formatDuration,
   groupPulls,
+  formatDisk,
+  formatMemory,
   healthOf,
   isLive,
   isRefreshed,
@@ -80,12 +82,16 @@ describe('health', () => {
     expect(sourceRefreshed(current, ANSWER_BACKSTOP_S, false)).toBe(true);
     expect(sourceRefreshed(current, ANSWER_BACKSTOP_S + 1, false)).toBe(false);
     expect(sourceRefreshed(partial, ANSWER_BACKSTOP_S + 1, false)).toBe(false);
-    expect(isRefreshed({ github: current, sessions: current }, ANSWER_BACKSTOP_S, false)).toBe(
-      true,
-    );
-    expect(isRefreshed({ github: current, sessions: current }, ANSWER_BACKSTOP_S + 1, false)).toBe(
-      false,
-    );
+    expect(
+      isRefreshed({ github: current, sessions: current, system: null }, ANSWER_BACKSTOP_S, false),
+    ).toBe(true);
+    expect(
+      isRefreshed(
+        { github: current, sessions: current, system: null },
+        ANSWER_BACKSTOP_S + 1,
+        false,
+      ),
+    ).toBe(false);
     // What is shown for it is "not refreshed", never the "current" of a long time ago.
     expect(shownHealth(current, sourceRefreshed(current, 1200, false))).toBe('unrefreshed');
   });
@@ -93,16 +99,20 @@ describe('health', () => {
   test('a failed refresh ends it at once, whatever the limit', () => {
     expect(sourceRefreshed(current, 0, true)).toBe(false);
     expect(sourceRefreshed(null, 0, true)).toBe(false);
-    expect(isRefreshed({ github: current, sessions: current }, 0, true)).toBe(false);
+    expect(isRefreshed({ github: current, sessions: current, system: null }, 0, true)).toBe(false);
   });
 
   test('a source that was stale already, or never reported, has no limit left to pass', () => {
     expect(sourceRefreshed(stale, ANSWER_BACKSTOP_S, false)).toBe(true);
     expect(sourceRefreshed(null, ANSWER_BACKSTOP_S, false)).toBe(true);
-    expect(isRefreshed({ github: stale, sessions: null }, ANSWER_BACKSTOP_S, false)).toBe(true);
+    expect(
+      isRefreshed({ github: stale, sessions: null, system: null }, ANSWER_BACKSTOP_S, false),
+    ).toBe(true);
     // An old answer is an old answer for them too: the rows under it are from before. They are
     // still shown as what they were, which is already the worse news.
-    expect(isRefreshed({ github: stale, sessions: null }, 100_000, false)).toBe(false);
+    expect(isRefreshed({ github: stale, sessions: null, system: null }, 100_000, false)).toBe(
+      false,
+    );
     expect(shownHealth(stale, sourceRefreshed(stale, 100_000, false))).toBe('stale');
     expect(shownHealth(null, sourceRefreshed(null, 100_000, false))).toBe('never');
   });
@@ -111,6 +121,7 @@ describe('health', () => {
     const freshness = {
       github: { ...current, age_s: 880, stale_after_s: 1800 },
       sessions: { ...current, age_s: 880 },
+      system: null,
     };
     expect(isRefreshed(freshness, 0, false)).toBe(true);
     expect(isRefreshed(freshness, 20, false)).toBe(true);
@@ -125,17 +136,17 @@ describe('health', () => {
       'acme/rocket#9 is not a workstream: it may be closed, or have no sub-issues any more.';
     const held = 'acme/rocket#9 is not among the workstreams the app holds. But';
     const after = 'so it may still be one: collect GitHub again to know.';
-    expect(notAWorkstreamText(id, { github: current, sessions: current })).toBe(gone);
+    expect(notAWorkstreamText(id, { github: current, sessions: current, system: null })).toBe(gone);
     // Sessions say nothing of what is a workstream: their state does not change the sentence.
-    expect(notAWorkstreamText(id, { github: current, sessions: null })).toBe(gone);
-    expect(notAWorkstreamText(id, { github: current, sessions: partial })).toBe(gone);
-    expect(notAWorkstreamText(id, { github: null, sessions: current })).toBe(
+    expect(notAWorkstreamText(id, { github: current, sessions: null, system: null })).toBe(gone);
+    expect(notAWorkstreamText(id, { github: current, sessions: partial, system: null })).toBe(gone);
+    expect(notAWorkstreamText(id, { github: null, sessions: current, system: null })).toBe(
       `${held} GitHub has never reported, ${after}`,
     );
-    expect(notAWorkstreamText(id, { github: partial, sessions: current })).toBe(
+    expect(notAWorkstreamText(id, { github: partial, sessions: current, system: null })).toBe(
       `${held} GitHub data is partial, ${after}`,
     );
-    expect(notAWorkstreamText(id, { github: stale, sessions: current })).toBe(
+    expect(notAWorkstreamText(id, { github: stale, sessions: current, system: null })).toBe(
       `${held} GitHub data is stale, ${after}`,
     );
   });
@@ -170,24 +181,27 @@ describe('health', () => {
   });
 
   test('only the sources that are not current are unhealthy', () => {
-    expect(unhealthy({ github: current, sessions: current })).toEqual([]);
-    expect(unhealthy({ github: stale, sessions: null })).toEqual([
+    expect(unhealthy({ github: current, sessions: current, system: null })).toEqual([]);
+    expect(unhealthy({ github: stale, sessions: null, system: null })).toEqual([
       { source: 'github', health: 'stale' },
       { source: 'sessions', health: 'never' },
     ]);
-    expect(unhealthy({ github: current, sessions: partial }, ['github'])).toEqual([]);
+    expect(unhealthy({ github: current, sessions: partial, system: null }, ['github'])).toEqual([]);
   });
 
   test('doubts are said in words', () => {
-    expect(doubts({ github: partial, sessions: null }, ['github', 'sessions'])).toEqual([
-      'GitHub data is partial',
-      'Sessions has never reported',
-    ]);
+    expect(
+      doubts({ github: partial, sessions: null, system: null }, ['github', 'sessions']),
+    ).toEqual(['GitHub data is partial', 'Sessions has never reported']);
   });
 
   test('an empty list is only called empty when its sources are current', () => {
-    expect(emptyText('None.', { github: current, sessions: null }, ['github'])).toBe('None.');
-    expect(emptyText('None.', { github: stale, sessions: null }, ['github', 'sessions'])).toBe(
+    expect(emptyText('None.', { github: current, sessions: null, system: null }, ['github'])).toBe(
+      'None.',
+    );
+    expect(
+      emptyText('None.', { github: stale, sessions: null, system: null }, ['github', 'sessions']),
+    ).toBe(
       'None. But GitHub data is stale and Sessions has never reported, so this may not be all.',
     );
   });
@@ -196,9 +210,11 @@ describe('health', () => {
 describe('time', () => {
   test("the app's clock when it answered is collected_at plus age_s", () => {
     const noon = Date.parse('2026-01-01T12:01:00Z');
-    expect(answeredAt({ github: current, sessions: null })).toBe(noon);
-    expect(answeredAt({ github: null, sessions: { ...current, age_s: 0 } })).toBe(noon - 60_000);
-    expect(answeredAt({ github: null, sessions: null })).toBeNull();
+    expect(answeredAt({ github: current, sessions: null, system: null })).toBe(noon);
+    expect(answeredAt({ github: null, sessions: { ...current, age_s: 0 }, system: null })).toBe(
+      noon - 60_000,
+    );
+    expect(answeredAt({ github: null, sessions: null, system: null })).toBeNull();
   });
 
   test('seconds since a timestamp never go below zero', () => {
@@ -352,4 +368,29 @@ test('a workstream id and its path', () => {
   for (const wrong of ['acme/rocket', 'acme/rocket/0', 'acme/rocket/x', 'a/b/c/1', '']) {
     expect(refFromPath(wrong), wrong).toBeNull();
   }
+});
+
+test('sizes are said as macOS says them: memory by 1024, disk by 1000', () => {
+  expect([0, 512, 1024, 1.5 * 1024 ** 3, 24 * 1024 ** 3].map(formatMemory)).toEqual([
+    '0 B',
+    '512 B',
+    '1.0 KB',
+    '1.5 GB',
+    '24 GB',
+  ]);
+  expect([999_499, 999_500_000, 994 * 10 ** 9, 10 ** 15].map(formatDisk)).toEqual([
+    '999 KB',
+    '1.0 GB',
+    '994 GB',
+    '1000 TB',
+  ]);
+});
+
+test('a system source that never reported is no news; one that went stale is (D21)', () => {
+  const stale = { ...current, stale: true };
+  expect(unhealthy({ github: current, sessions: current, system: null })).toEqual([]);
+  expect(unhealthy({ github: current, sessions: current, system: stale })).toEqual([
+    { source: 'system', health: 'stale' },
+  ]);
+  expect(answeredAt({ github: null, sessions: null, system: current })).not.toBeNull();
 });

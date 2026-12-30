@@ -20,6 +20,9 @@ from app_mission_control.modules.collector.adapters.egress import (
 from app_mission_control.modules.collector.application.service import (
     where_raised,
 )
+from app_mission_control.modules.collector.domain.models import (
+    DEFAULT_SOURCES,
+)
 from app_mission_control.modules.collector.ports.inbound import (
     CollectorUseCases,
 )
@@ -27,7 +30,6 @@ from app_mission_control.modules.collector.ports.outbound import (
     ConfigError,
 )
 from app_mission_control.modules.snapshots.ports.models import (
-    SOURCES,
     SourceName,
 )
 
@@ -73,8 +75,9 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         source: Annotated[
             list[SourceName] | None,
             typer.Option(
-                metavar="github|sessions",
-                help="Collect only this source (repeatable; default: every source).",
+                metavar="github|sessions|system",
+                help="Collect only this source (repeatable; default: github and sessions). "
+                "`system` runs in the local run's own service, which has its SSH key.",
             ),
         ] = None,
         watch: Annotated[
@@ -96,7 +99,7 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
         """Collect one snapshot per source and send each to the app; print what happened (JSON).
 
         Exits 1 when a source failed or the app refused a snapshot. With --watch each source
-        repeats on its own interval (`[github] interval_s`, `[sessions] interval_s`), side by
+        repeats on its own interval (`interval_s` of its own config section), side by
         side: a cycle is one line naming its source, and a slow or failed one never delays the
         other. It keeps going whatever a cycle reports or raises, until interrupted. A source
         named twice is collected once. The report is all that goes to stdout: logs go to stderr.
@@ -118,7 +121,7 @@ def build_cli(use_cases: CollectorUseCases, sleep: Sleep = asyncio.sleep) -> typ
                 typer.echo(trial.model_dump_json())
                 raise typer.Exit(0 if trial.ok else 1)
             if watch:
-                run_command(stoppable(_watch(use_cases, sleep, config, chosen or SOURCES)))
+                run_command(stoppable(_watch(use_cases, sleep, config, chosen or DEFAULT_SOURCES)))
                 return
             report = run_command(stoppable(use_cases.run(config, chosen)))
         except ConfigError as error:
@@ -146,10 +149,11 @@ def _add_egress(cli: typer.Typer) -> None:
         port: Annotated[int, typer.Option(help="The port to listen on.")] = 3128,
         host: Annotated[str, typer.Option(help="The address to listen on.")] = "0.0.0.0",  # ruff: ignore[hardcoded-bind-all-interfaces] its container's own interfaces: the Compose networks, no published port
     ) -> None:
-        """Run the collector service's way out: a proxy that tunnels to --allow and nothing else.
+        """Run a collector service's way out: a proxy that tunnels to --allow and nothing else.
 
-        The local run's `egress` service (design D20). It answers CONNECT for a target on the
-        list, by name and port exactly, and refuses everything else. It holds no credential.
+        The local run's `egress` and `system-egress` services (design D20, D21). It answers
+        CONNECT for a target on the list, by name and port exactly, and refuses everything
+        else. It holds no credential.
         """
         try:
             targets = allowed(allow)

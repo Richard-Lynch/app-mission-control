@@ -39,6 +39,7 @@ from app_mission_control.modules.collector.application.service import (
     CollectorService,
 )
 from app_mission_control.modules.collector.domain.models import (
+    DEFAULT_SOURCES,
     Collection,
     CollectorConfig,
     DryRunReport,
@@ -65,7 +66,6 @@ from app_mission_control.modules.common.ports.outbound import (
     Clock,
 )
 from app_mission_control.modules.snapshots.ports.models import (
-    SOURCES,
     SourceName,
 )
 from tests.conftest import FixedClock
@@ -841,10 +841,11 @@ def test_the_real_module_reads_the_settings_file_and_sends_what_its_sources_gath
     assert all("http://127.0.0.1:9" in line["detail"] for line in results)
 
 
-def test_the_module_builds_one_source_per_source_of_the_contract() -> None:
-    """Whatever a source's adapter does, ``module.py`` builds it, in the contract's order."""
+def test_the_module_builds_one_source_per_source_a_run_collects_by_default() -> None:
+    """Whatever a source's adapter does, ``module.py`` builds it, in the contract's order. The
+    system source is not one of them: it needs a key, and runs only when named (D21)."""
     sources = [build(clock=FixedClock(), runner=FakeRunner()) for build in SOURCE_BUILDERS]
-    assert [source.name for source in sources] == list(SOURCES)
+    assert [source.name for source in sources] == list(DEFAULT_SOURCES)
 
 
 def invoke_module(cli: typer.Typer, *args: str) -> Result:

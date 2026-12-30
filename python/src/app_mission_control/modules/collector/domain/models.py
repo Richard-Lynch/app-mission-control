@@ -16,12 +16,21 @@ from app_mission_control.modules.collector.domain.github_config import (
 from app_mission_control.modules.collector.domain.sessions_config import (
     SessionsConfig,
 )
+from app_mission_control.modules.collector.domain.system_config import (
+    DEFAULT_INTERVAL_S,
+    SystemConfig,
+)
 from app_mission_control.modules.snapshots.ports.models import (
     GithubData,
     SessionsData,
     SnapshotError,
     SourceName,
+    SystemData,
 )
+
+DEFAULT_SOURCES: tuple[SourceName, ...] = ("github", "sessions")
+"""What a run or a watch collects when it names no source. `system` is not among them: it runs only
+where it has an SSH key, which is its own service of the local run, and there it is named (D21)."""
 
 # The config file: on the host, outside git (D10). `docs/collector.example.toml` is an invented one.
 # Each source's section is a model in its own file, which that source's stream owns.
@@ -38,9 +47,14 @@ class CollectorConfig(Model):
     )
     github: GithubConfig = Field(default_factory=GithubConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
+    system: SystemConfig | None = Field(
+        default=None, description="Without it the system source is off (D21)."
+    )
 
     def interval_s(self, source: SourceName) -> int:
         """Seconds between two collections of ``source`` under --watch: each has its own."""
+        if source == "system":
+            return self.system.interval_s if self.system is not None else DEFAULT_INTERVAL_S
         return self.github.interval_s if source == "github" else self.sessions.interval_s
 
 
@@ -76,7 +90,7 @@ class Usage(Model):
 class Collection(Model):
     """What one source gathered in one cycle: the snapshot's ``data``, and how whole it is."""
 
-    data: GithubData | SessionsData
+    data: GithubData | SessionsData | SystemData
     complete: bool
     errors: tuple[SnapshotError, ...] = ()
     usage: Usage | None = Field(

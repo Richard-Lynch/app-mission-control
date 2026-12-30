@@ -5,17 +5,22 @@ end-to-end test's start (``local/e2e.py``). What they promise in the design's se
 only says what it was handed: the app's address in its environment, and its arguments.
 """
 
+import base64
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import yaml
+
+from tests.local_scripts import local_script
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_URL = "APP_MISSION_CONTROL_COLLECTOR_APP_URL"
@@ -158,7 +163,8 @@ def test_a_local_port_of_digits_reaches_every_recipe_that_uses_it(
         arguments, cwd=ROOT, capture_output=True, text=True, check=True, timeout=60
     )
     assert done.stdout == (
-        'LOCAL_PORT="9000" docker compose --file local/compose.yaml --profile collector down\n'
+        'LOCAL_PORT="9000" docker compose --file local/compose.yaml '
+        "--profile collector --profile system down\n"
     )
 
 
@@ -268,7 +274,8 @@ else:
 """
 FAKE_DOCKER = """#!{python}
 import json, os, pathlib, sys
-handed = {{n: v for n, v in os.environ.items() if n.startswith(("COLLECTOR_", "LOCAL_"))}}
+ours = ("COLLECTOR_", "LOCAL_", "SYSTEM_")
+handed = {{n: v for n, v in os.environ.items() if n.startswith(ours)}}
 with pathlib.Path({calls!r}).open("a") as calls:
     calls.write(json.dumps({{"argv": sys.argv[1:], "env": handed}}) + "\\n")
 """
@@ -297,7 +304,7 @@ class Host:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         monkeypatch.setenv("APP_MISSION_CONTROL_COLLECTOR_CONFIG", str(self.config))
         monkeypatch.setenv("LOCAL_PORT", "9000")
-        for name in ("COLLECTOR_TOKENS_DIR", "LOCAL_PROJECT", "GITHUB_TOKEN_ACME"):
+        for name in ("COLLECTOR_TOKENS_DIR", "SYSTEM_SSH_DIR", "LOCAL_PROJECT"):
             monkeypatch.delenv(name, raising=False)
         self.configure({"acme": "GITHUB_TOKEN_ACME", "Initech": "GITHUB_TOKEN_INITECH"})
         self.hold({"GITHUB_TOKEN_ACME": ACME_TOKEN, "GITHUB_TOKEN_INITECH": INITECH_TOKEN})
@@ -657,11 +664,14 @@ def test_local_up_without_a_token_directory_starts_the_app_alone_and_says_the_co
     assert f"collector: off (no token directory at {host.tokens})" in done.stdout
     assert "make collector-tokens" in done.stdout
     compose = ["compose", "--file", str(ROOT / "local" / "compose.yaml")]
-    started, removed = host.docker_calls()
+    started, removed, removed_too = host.docker_calls()
     assert started["argv"] == [*compose, "up", "--build", "--detach", "--wait"]
     assert started["env"] == {"LOCAL_PORT": "9000"}  # nothing of a collector is handed over
     assert removed["argv"] == [
         *compose, "--profile", "collector", "rm", "--stop", "--force", "collector", "egress",
+    ]  # fmt: skip
+    assert removed_too["argv"] == [
+        *compose, "--profile", "system", "rm", "--stop", "--force", "system", "system-egress",
     ]  # fmt: skip
 
 
@@ -715,7 +725,7 @@ def test_local_up_with_tokens_starts_the_collector_over_the_hosts_own_directorie
     done = host.run("up")
     assert done.returncode == 0, done.stderr
     assert "collector: on" in done.stdout
-    (started,) = host.docker_calls()
+    started = host.docker_calls()[0]
     assert started["argv"] == [
         "compose", "--file", str(ROOT / "local" / "compose.yaml"),
         "--profile", "collector", "up", "--build", "--detach", "--wait",
@@ -772,7 +782,7 @@ def test_the_compose_file_gives_the_tokens_to_the_collector_alone() -> None:
             '["127.0.0.1:${LOCAL_PORT:?set by make local-up}", "localhost:${LOCAL_PORT}"]'
         )
     }
-    assert app["networks"] == ["default", "collect"]
+    assert app["networks"] == ["default", "collect", "system"]
     assert app["ports"] == ["127.0.0.1:${LOCAL_PORT}:8000"]
     assert "env_file" not in app
     assert "secrets" not in app
@@ -813,10 +823,188 @@ def test_the_compose_file_gives_the_tokens_to_the_collector_alone() -> None:
         assert "secrets" not in given, name
     assert "environment" not in egress
     assert "volumes" not in egress
-    assert local_run["networks"] == {"collect": {"internal": True}}
+    assert local_run["networks"] == {
+        "collect": {"internal": True},
+        "system": {"internal": True},
+        "system-out": {"internal": True},
+        "system-host": None,
+    }
     assert (ROOT / "local" / "compose.yaml").read_text(encoding="utf-8").count(
         "api.github.com"
     ) == 1
+
+
+def test_the_compose_file_gives_the_ssh_key_and_the_way_to_the_mac_to_one_service_each() -> None:
+    """D21: the key is the system service's alone, the route its egress service's alone, and the
+    two meet on a network that neither the app nor the GitHub collector is on."""
+    local_run = compose_file("compose.yaml")
+    services = local_run["services"]
+    assert isinstance(services, dict)
+    system, egress = service(local_run, "system"), service(local_run, "system-egress")
+    assert [name for name, given in services.items() if "SYSTEM_SSH_DIR" in json.dumps(given)] == [
+        "system"
+    ]
+    on: dict[str, list[str]] = {}
+    for name, given in services.items():
+        for network in given.get("networks", []):
+            on.setdefault(network, []).append(name)
+    assert on["system-out"] == ["system", "system-egress"]
+    assert on["system-host"] == ["system-egress"]
+    assert on["system"] == ["app", "system"]
+    assert system["networks"] == ["system", "system-out"]  # both internal: no route of its own
+    allowed, collects, mounts = egress["command"], system["command"], system["volumes"]
+    assert isinstance(allowed, list)
+    assert isinstance(collects, list)
+    assert isinstance(mounts, list)
+    assert allowed[-2:] == ["--allow", "host.docker.internal:22"]  # the one target
+    assert collects[-3:] == ["--watch", "--source", "system"]
+    for mount in mounts:
+        assert (mount["read_only"], mount["bind"]) == (True, {"create_host_path": False})
+    assert [mount["target"] for mount in mounts] == ["/config", "/run/system-ssh"]
+    assert "volumes" not in egress
+    assert "environment" not in egress
+    for given in (system, egress):
+        assert given["profiles"] == ["system"]
+        assert given["read_only"] is True
+        assert given["cap_drop"] == ["ALL"]
+        assert given["security_opt"] == ["no-new-privileges:true"]
+        assert not {"ports", "env_file", "secrets", "privileged"} & set(given)
+
+
+@pytest.fixture
+def ssh_dir(host: Host) -> Path:
+    """A host set up for the system service: its SSH directory, and a [system] section."""
+    directory = host.tokens.parent / "system-ssh"
+    directory.mkdir(mode=0o700, parents=True)
+    (directory / "id_ed25519").write_text("an invented key")
+    (directory / "id_ed25519").chmod(0o600)
+    (directory / "known_hosts").write_text("host.docker.internal ssh-ed25519 AAAA")
+    host.config.write_text('[system]\nuser = "example"\n')
+    return directory
+
+
+def test_local_up_with_an_ssh_directory_starts_the_system_service_and_not_the_collector(
+    host: Host, ssh_dir: Path
+) -> None:
+    done = host.run("up")
+    assert done.returncode == 0, done.stderr
+    assert "system: on, measuring this Mac over SSH" in done.stdout
+    assert "collector: off (no token directory" in done.stdout
+    started, removed = host.docker_calls()
+    assert started["argv"] == [
+        "compose", "--file", str(ROOT / "local" / "compose.yaml"),
+        "--profile", "system", "up", "--build", "--detach", "--wait",
+    ]  # fmt: skip
+    assert started["env"] == {
+        "COLLECTOR_CONFIG_DIR": str(host.config.parent.resolve()),
+        "COLLECTOR_CONFIG_NAME": "collector.toml",
+        "SYSTEM_SSH_DIR": str(ssh_dir.resolve()),
+        "LOCAL_PORT": "9000",
+    }
+    assert isinstance(removed["argv"], list)
+    assert removed["argv"][-2:] == ["collector", "egress"]
+    assert "an invented key" not in done.stdout + done.stderr + json.dumps(host.docker_calls())
+
+
+@pytest.mark.parametrize(
+    ("lacks", "said"),
+    [
+        ("directory", "no SSH directory at"),
+        ("key", "no id_ed25519 in"),
+        ("known_hosts", "no known_hosts in"),
+        ("mode", "can be read by others: chmod 600 it"),
+        ("section", "no [system] section in"),
+        ("config", "no config file at"),
+    ],
+)
+def test_local_up_says_why_the_system_service_is_off(
+    lacks: str, said: str, host: Host, ssh_dir: Path
+) -> None:
+    if lacks == "directory":
+        shutil.rmtree(ssh_dir)
+    elif lacks == "key":
+        (ssh_dir / "id_ed25519").unlink()
+    elif lacks == "known_hosts":
+        (ssh_dir / "known_hosts").unlink()
+    elif lacks == "mode":
+        (ssh_dir / "id_ed25519").chmod(0o644)
+    elif lacks == "section":
+        host.config.write_text("# [system]\n[sessions]\n")
+    else:
+        host.config.unlink()
+    done = host.run("up")
+    assert done.returncode == 0, done.stderr
+    assert "system: off (" in done.stdout
+    assert said in done.stdout
+    assert "--profile" not in json.dumps(host.docker_calls()[0]["argv"])
+
+
+KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
+
+
+type Authorize = Callable[[str], subprocess.CompletedProcess[str]]
+
+
+@pytest.fixture
+def authorize(monkeypatch: pytest.MonkeyPatch) -> Authorize:
+    """`make system-authorized-key`, with a public key exported."""
+
+    def run(key: str) -> subprocess.CompletedProcess[str]:
+        monkeypatch.setenv("PUBLIC_KEY", key)
+        return _authorize()
+
+    return run
+
+
+def _authorize() -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] the make on PATH, fixed arguments
+        [MAKE, "--file", "project.mk", "--no-print-directory", "system-authorized-key"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_the_authorized_key_line_is_the_forced_command_for_the_shipped_probe(
+    authorize: Authorize,
+) -> None:
+    done = authorize(f"{KEY} mission-control@example")
+    assert done.returncode == 0, done.stderr
+    digest = hashlib.sha256(local_script("system").PROBE.read_bytes()).hexdigest()
+    assert done.stdout == (
+        'restrict,command="/usr/bin/python3 -I -c \\"import sys,hashlib;'
+        "b=sys.stdin.buffer.read(262144);"
+        f"sys.exit('refused') if hashlib.sha256(b).hexdigest()!='{digest}' "
+        f"else exec(compile(b,'probe','exec'))\\\"\" {KEY} mission-control@example\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "",
+        "b3BlbnNzaC1rZXktdjEAAAAA an invented private half",
+        "ssh-rsa AAAA name",
+        "ssh-ed25519 AAAA name",
+        "ssh-ed25519 $(echo no) name",
+        f"{KEY} name\n{KEY} another",
+        f'command="sh" {KEY}',
+    ],
+)
+def test_what_is_not_one_ed25519_public_key_is_refused_and_not_repeated(
+    key: str, authorize: Authorize
+) -> None:
+    done = authorize(key)
+    assert done.returncode != 0
+    assert done.stdout == ""
+    assert "PUBLIC_KEY" in done.stderr
+    assert "b3BlbnNz" not in done.stderr
+
+
+def test_a_comment_that_could_say_more_than_a_name_is_left_out(authorize: Authorize) -> None:
+    assert authorize(f'{KEY} a"b').stdout.endswith(f" {KEY}\n")
 
 
 def test_the_end_to_end_overlay_changes_only_where_the_collectors_github_is() -> None:

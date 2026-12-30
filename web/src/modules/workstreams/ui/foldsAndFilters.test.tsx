@@ -21,7 +21,7 @@ const current: SourceFreshness = {
   complete: true,
   errors: [],
 };
-const healthy: Freshness = { github: current, sessions: current };
+const healthy: Freshness = { github: current, sessions: current, system: null };
 
 const ready = exampleItem(examples.pulls.pulls, 'acme/rocket#5');
 const failing = exampleItem(examples.pulls.pulls, 'acme/launchpad#9');

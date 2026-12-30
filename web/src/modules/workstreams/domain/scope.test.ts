@@ -141,7 +141,7 @@ describe('an empty list on a page that is not refreshed', () => {
   };
 
   test('is never called empty outright, even when every source was current', () => {
-    const healthy = { github: current, sessions: current };
+    const healthy = { github: current, sessions: current, system: null };
     expect(emptyText('None.', healthy, ['github', 'sessions'], true)).toBe('None.');
     expect(emptyText('None.', healthy, ['github', 'sessions'], false)).toBe(
       'None. But this page is not refreshed, so this may not be all.',
@@ -150,7 +150,9 @@ describe('an empty list on a page that is not refreshed', () => {
 
   test('says so beside what its sources already could not vouch for', () => {
     const stale = { ...current, stale: true };
-    expect(emptyText('None.', { github: stale, sessions: null }, ['github'], false)).toBe(
+    expect(
+      emptyText('None.', { github: stale, sessions: null, system: null }, ['github'], false),
+    ).toBe(
       'None. But this page is not refreshed and GitHub data is stale, so this may not be all.',
     );
   });

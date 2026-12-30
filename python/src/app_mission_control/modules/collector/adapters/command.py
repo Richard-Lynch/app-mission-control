@@ -20,6 +20,7 @@ import contextlib
 import os
 import signal
 import subprocess
+import tempfile
 from collections.abc import Sequence
 from typing import IO
 
@@ -40,10 +41,14 @@ type _Child = subprocess.Popen[bytes]
 
 
 class SubprocessRunner:
-    """Implements ``CommandRunner`` with a child process; the command reads no input."""
+    """Implements ``CommandRunner`` with a child process."""
 
-    def __init__(self, *, max_output_bytes: int = MAX_OUTPUT_BYTES) -> None:
+    def __init__(
+        self, *, max_output_bytes: int = MAX_OUTPUT_BYTES, stdin: bytes | None = None
+    ) -> None:
+        """``stdin`` is what every command of this runner reads; None is a command with no input."""
         self._max_output_bytes = max_output_bytes
+        self._stdin = stdin
 
     async def run(self, argv: Sequence[str], *, timeout_s: float = 60.0) -> CommandResult:
         """Run ``argv`` and wait for it to finish: its pipes to end, then the command itself.
@@ -66,13 +71,14 @@ class SubprocessRunner:
             raise CommandError(msg)
         try:
             # Popen answers once the child has started, as asyncio's own does underneath.
-            child = subprocess.Popen(  # ruff: ignore[create-subprocess-in-async-function, subprocess-without-shell-equals-true] see the module's docstring: asyncio's subprocess reaps too early; no shell, the caller's argv
-                list(argv),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,  # its own process group: see _kill
-            )
+            with _input(self._stdin) as given:
+                child = subprocess.Popen(  # ruff: ignore[create-subprocess-in-async-function, subprocess-without-shell-equals-true] see the module's docstring: asyncio's subprocess reaps too early; no shell, the caller's argv
+                    list(argv),
+                    stdin=given,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,  # its own process group: see _kill
+                )
         except (OSError, TypeError, ValueError) as error:
             # OSError: not found, not executable. TypeError, ValueError: an argument the
             # operating system cannot carry.
@@ -127,6 +133,18 @@ class SubprocessRunner:
                 return None
             chunks.append(chunk)
         return b"".join(chunks)
+
+
+def _input(stdin: bytes | None) -> IO[bytes]:
+    """What a command reads: ``stdin``, or nothing.
+
+    A file and not a pipe, so a command that reads slowly, or never, holds nothing up here. The
+    child has its own copy of the descriptor once it has started.
+    """
+    given = tempfile.TemporaryFile()  # ruff: ignore[open-file-without-context-manager] the caller's `with` closes it
+    given.write(stdin or b"")
+    given.seek(0)
+    return given
 
 
 async def _stream(

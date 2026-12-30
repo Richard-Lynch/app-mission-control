@@ -16,7 +16,7 @@ const current: SourceFreshness = {
   complete: true,
   errors: [],
 };
-const healthy = { github: current, sessions: current };
+const healthy = { github: current, sessions: current, system: null };
 const big = bigOverview.attention;
 
 function show(items: readonly AttentionItem[], scope?: Scope) {
@@ -345,7 +345,7 @@ describe('scoped to chosen owners or repos', () => {
     render(
       <Attention
         items={bigAct.filter((item) => item.rule === 'pr-ready')}
-        freshness={{ github: stale, sessions: current }}
+        freshness={{ github: stale, sessions: current, system: null }}
         scope={{ owners: ['acme'], repos: [] }}
       />,
     );

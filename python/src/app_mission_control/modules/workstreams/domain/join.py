@@ -1,4 +1,4 @@
-"""The join: the latest ``github`` and ``sessions`` data as the read model of design section 5.
+"""The join: the latest data of each source as the read model of design section 5.
 
 Pure: data in, read model out. A source that never reported is ``None`` and joins as empty; what
 says so to the reader is ``freshness`` and rule R1, which the caller hands in and this module
@@ -18,6 +18,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     GithubPull,
     SessionsData,
     Snapshot,
+    SystemData,
 )
 from app_mission_control.modules.workstreams.domain import attention
 from app_mission_control.modules.workstreams.domain.issues import (
@@ -39,6 +40,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     SessionCounts,
     SessionNode,
     SourceFreshness,
+    SystemView,
     Unattached,
 )
 from app_mission_control.modules.workstreams.domain.order import (
@@ -53,6 +55,10 @@ from app_mission_control.modules.workstreams.domain.sessions import (
     sessions_by_branch,
     teams,
     unique_sessions,
+)
+from app_mission_control.modules.workstreams.domain.system import (
+    resources_of,
+    system_view,
 )
 
 
@@ -71,7 +77,7 @@ def source_freshness(snapshot: Snapshot, now: datetime, stale_after_s: int) -> S
 
 @dataclass(frozen=True)
 class ReadModel:
-    """Everything the five queries answer, joined once."""
+    """Everything the six queries answer, joined once."""
 
     freshness: Freshness
     counts: Counts
@@ -90,6 +96,8 @@ class ReadModel:
     """Sessions the tool lists in its state ``unknown`` (D16); None when that is not known."""
     milestones: Sequence[Milestone]
     """By repo, then number."""
+    system: SystemView | None
+    """The Mac's resources (D21); None when that source never reported."""
 
 
 def join(
@@ -97,8 +105,9 @@ def join(
     sessions: SessionsData | None,
     freshness: Freshness,
     now: datetime,
+    system: SystemData | None = None,
 ) -> ReadModel:
-    """Join the two sources' latest data into the read model.
+    """Join the sources' latest data into the read model.
 
     Returns:
         The read model every query answers from.
@@ -109,7 +118,11 @@ def join(
         github.pulls if github is not None else (), index, sessions_by_branch(records)
     )
     listed = [repo.repo for repo in github.repos] if github is not None else []
-    placed = place_sessions(records, attach(records, pulls, index.workstream_of, listed))
+    placed = place_sessions(
+        records,
+        attach(records, pulls, index.workstream_of, listed),
+        resources_of(records, system, freshness.system),
+    )
     closing = _closing(pulls)
     live = {session.session_id for session in placed if session.state in LIVE_STATES}
     ready = {workstream: _ready(index, workstream, closing, live) for workstream in index.below}
@@ -171,6 +184,7 @@ def join(
         teams=teams(placed),
         state_unknown=sessions.state_unknown if sessions is not None else None,
         milestones=_milestones(github.milestones if github is not None else (), index),
+        system=system_view(system, placed) if system is not None else None,
     )
 
 

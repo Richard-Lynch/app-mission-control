@@ -38,7 +38,9 @@ def test_nothing_fires_for_fresh_complete_sources_with_nothing_in_them() -> None
 
 
 def test_r1_fires_for_a_stale_source_and_for_one_that_never_reported() -> None:
-    model = joined(freshness=Freshness(github=fresh(age_s=901, stale=True), sessions=None))
+    model = joined(
+        freshness=Freshness(github=fresh(age_s=901, stale=True), sessions=None, system=None)
+    )
     assert fired(model, "stale-source") == [
         {
             "severity": "act",
@@ -57,13 +59,23 @@ def test_r1_fires_for_a_stale_source_and_for_one_that_never_reported() -> None:
     ]
 
 
+def test_r1_fires_for_the_system_source_only_once_it_has_reported() -> None:
+    """D21: it is optional, so never having had it is no alarm; losing it is."""
+    never = joined(freshness=Freshness(github=fresh(), sessions=fresh(), system=None))
+    assert list(never.attention) == []
+    lost = Freshness(github=fresh(), sessions=fresh(), system=fresh(age_s=301, stale=True))
+    assert refs(joined(freshness=lost), "stale-source") == ["source:system"]
+
+
 def test_r1_does_not_fire_for_a_source_inside_its_limit() -> None:
-    model = joined(freshness=Freshness(github=fresh(age_s=900), sessions=fresh(age_s=1)))
+    model = joined(
+        freshness=Freshness(github=fresh(age_s=900), sessions=fresh(age_s=1), system=None)
+    )
     assert fired(model, "stale-source") == []
 
 
 def test_r2_fires_for_a_source_whose_last_snapshot_is_not_complete() -> None:
-    model = joined(freshness=Freshness(github=fresh(), sessions=fresh(complete=False)))
+    model = joined(freshness=Freshness(github=fresh(), sessions=fresh(complete=False), system=None))
     assert fired(model, "partial-source") == [
         {
             "severity": "watch",
@@ -76,13 +88,13 @@ def test_r2_fires_for_a_source_whose_last_snapshot_is_not_complete() -> None:
 
 
 def test_r2_does_not_fire_for_a_complete_source_or_one_that_never_reported() -> None:
-    model = joined(freshness=Freshness(github=fresh(), sessions=None))
+    model = joined(freshness=Freshness(github=fresh(), sessions=None, system=None))
     assert fired(model, "partial-source") == []
 
 
 def test_a_source_can_be_both_stale_and_partial() -> None:
     both = fresh(age_s=5000, stale=True, complete=False)
-    model = joined(freshness=Freshness(github=both, sessions=fresh()))
+    model = joined(freshness=Freshness(github=both, sessions=fresh(), system=None))
     assert [(i.rule, i.ref) for i in model.attention] == [
         ("stale-source", "source:github"),
         ("partial-source", "source:github"),

@@ -15,7 +15,8 @@ command line, and nothing `op` itself writes is shown.
 `up` starts the local run. With a token directory that holds a token, and a config file, the
 `collector` profile is on and the collector service starts beside the app; with either missing
 the app starts alone, any collector left from an earlier start is removed, and the line printed
-says the collector is off and why.
+says the collector is off and why. The `system` service (design D21) is decided the same way,
+by itself: local/system.py says what it needs.
 
 Where things are, each named by a variable so a test or a second run can use its own:
 
@@ -40,9 +41,15 @@ import sys
 from collections.abc import Collection
 from pathlib import Path
 
+import system
+
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = ROOT / "local" / "compose.yaml"
-SERVICES = ("collector", "egress")
+# Each optional part of the local run: its Compose profile, and that profile's services.
+PROFILES = {
+    "collector": ("collector", "egress"),
+    "system": ("system", "system-egress"),
+}
 OWNER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
 OWNER_FILE = re.compile(r"[a-z0-9_-][a-z0-9_.-]{0,99}")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -426,54 +433,63 @@ def compose(*args: str, environment: dict[str, str]) -> int:
 
 
 def up() -> int:
-    """`make local-up`: the app, and the collector service when the host has what it needs."""
-    off = collector_off()
+    """`make local-up`: the app, and each optional service the host has what it needs for."""
+    file = config_file()
+    off = {
+        "collector": collector_off(),
+        "system": system.off(file, tokens_dir()),
+    }
+    on = [profile for profile, why in off.items() if why is None]
     environment = dict(os.environ)
-    if off is not None:
-        code = compose("up", "--build", "--detach", "--wait", environment=environment)
-        if code == 0:
-            # One left by an earlier start, when there was a token directory: it goes.
+    if on:
+        environment |= {
+            "COLLECTOR_CONFIG_DIR": str(file.resolve().parent),
+            "COLLECTOR_CONFIG_NAME": file.resolve().name,
+        }
+    if "collector" in on:
+        environment |= {
+            "COLLECTOR_TOKENS_DIR": str(tokens_dir().resolve()),
+            "COLLECTOR_UID": str(os.getuid()),
+            "COLLECTOR_GID": str(os.getgid()),
+        }
+    if "system" in on:
+        environment["SYSTEM_SSH_DIR"] = str(system.ssh_dir().resolve())
+    profiles = [part for profile in on for part in ("--profile", profile)]
+    code = compose(
+        *profiles, "up", "--build", "--detach", "--wait", environment=environment
+    )
+    for profile, services in PROFILES.items():
+        if code == 0 and off[profile] is not None:
+            # One left by an earlier start, when it had what it needs: it goes.
             code = compose(
                 "--profile",
-                "collector",
+                profile,
                 "rm",
                 "--stop",
                 "--force",
-                *SERVICES,
+                *services,
                 environment=environment,
             )
-        print(
-            f"collector: off ({off}). `make collector-tokens` writes the tokens, then "
-            "`make local-up` again starts it; until then send data with `make collect`"
-        )
-        return code
-    file = config_file().resolve()
-    environment |= {
-        "COLLECTOR_CONFIG_DIR": str(file.parent),
-        "COLLECTOR_CONFIG_NAME": file.name,
-        "COLLECTOR_TOKENS_DIR": str(tokens_dir().resolve()),
-        "COLLECTOR_UID": str(os.getuid()),
-        "COLLECTOR_GID": str(os.getgid()),
-    }
-    code = compose(
-        "--profile",
-        "collector",
-        "up",
-        "--build",
-        "--detach",
-        "--wait",
-        environment=environment,
-    )
     project = environment.get("LOCAL_PROJECT") or "app-mission-control-local"
-    if code == 0:
+    logs = f"docker compose --project-name {project} logs"
+    if on and code != 0:
+        print(f"collector: the local run did not start whole; see {logs}")
+        return code
+    if off["collector"] is None:
         print(
-            f"collector: on, reading GitHub on the interval of {file}; "
-            f"its log: docker compose --project-name {project} logs collector"
+            f"collector: on, reading GitHub on the interval of {file.resolve()}; "
+            f"its log: {logs} collector"
         )
     else:
         print(
-            "collector: the local run did not start whole; see "
-            f"docker compose --project-name {project} logs"
+            f"collector: off ({off['collector']}). `make collector-tokens` writes the tokens, "
+            "then `make local-up` again starts it; until then send data with `make collect`"
+        )
+    if off["system"] is None:
+        print(f"system: on, measuring this Mac over SSH; its log: {logs} system")
+    else:
+        print(
+            f"system: off ({off['system']}). README.md, \"This Mac's resources\", has the steps"
         )
     return code
 

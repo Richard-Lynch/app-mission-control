@@ -20,7 +20,7 @@ from tests.modules.workstreams.fakes import ExampleUseCases, FakeSnapshots
 
 type McpClient = Client[FastMCPTransport]
 
-TOOLS = {"overview", "get", "sessions", "milestones", "pulls"}
+TOOLS = {"overview", "get", "sessions", "milestones", "pulls", "system"}
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ async def test_exposes_exactly_the_contract_tools_read_only(mcp: McpClient) -> N
 
 @pytest.mark.anyio
 async def test_each_tool_answers_a_valid_empty_response(mcp: McpClient) -> None:
-    never = {"github": None, "sessions": None}
+    never = {"github": None, "sessions": None, "system": None}
     for name, key in (("milestones", "milestones"), ("pulls", "pulls")):
         result = await mcp.call_tool(name, {})
         assert result.structured_content == {"freshness": never, key: []}
@@ -69,6 +69,7 @@ async def test_each_tool_answers_a_valid_empty_response(mcp: McpClient) -> None:
         ("sessions", {}, "read-sessions"),
         ("milestones", {}, "read-milestones"),
         ("pulls", {}, "read-pulls"),
+        ("system", {}, "read-system"),
     ],
 )
 async def test_each_tool_answers_its_example_for_the_snapshot_examples(
@@ -90,6 +91,7 @@ async def test_an_unreadable_snapshot_is_a_tool_error_never_empty_data(
         ("sessions", {}),
         ("milestones", {}),
         ("pulls", {}),
+        ("system", {}),
     ):
         with pytest.raises(ToolError, match="the stored sessions snapshot is unreadable"):
             await mcp.call_tool(tool, arguments)
@@ -113,6 +115,7 @@ def test_the_app_names_the_tools_as_the_design_lists_them(client: TestClient) ->
         "workstreams_overview",
         "workstreams_pulls",
         "workstreams_sessions",
+        "workstreams_system",
     ]
     called = rpc("tools/call", {"name": "workstreams_overview", "arguments": {}})
     assert called["structuredContent"] == example("read-overview")
@@ -142,7 +145,7 @@ async def test_the_tool_error_is_the_404s_document_with_its_freshness(
         await mcp.call_tool("get", {"ref": "acme/rocket#1"})
     assert json.loads(str(never.value)) == {
         "detail": "acme/rocket#1 is not a workstream",
-        "freshness": {"github": None, "sessions": None},
+        "freshness": {"github": None, "sessions": None, "system": None},
     }
 
 
@@ -155,14 +158,13 @@ async def test_every_tool_names_each_sources_stale_limit(mcp: McpClient) -> None
         ("sessions", {}),
         ("milestones", {}),
         ("pulls", {}),
+        ("system", {}),
     ):
         answer = (await mcp.call_tool(tool, arguments)).structured_content
         assert answer is not None
         freshness = answer["freshness"]
-        assert (freshness["github"]["stale_after_s"], freshness["sessions"]["stale_after_s"]) == (
-            1800,
-            900,
-        )
+        limits = {source: fresh["stale_after_s"] for source, fresh in freshness.items()}
+        assert limits == {"github": 1800, "sessions": 900, "system": 300}
 
 
 @pytest.mark.anyio
@@ -180,6 +182,7 @@ async def test_a_malformed_ref_is_a_tool_error(mcp: McpClient) -> None:
         ("sessions", {}, "read-sessions"),
         ("milestones", {}, "read-milestones"),
         ("pulls", {}, "read-pulls"),
+        ("system", {}, "read-system"),
     ],
 )
 async def test_each_tool_serves_its_example_unchanged(

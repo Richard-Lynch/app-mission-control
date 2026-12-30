@@ -142,7 +142,7 @@ main:focus {
 
 .top nav ul {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .top nav a {
@@ -880,7 +880,7 @@ tbody th {
   }
 
   .freshness > ul {
-    grid-template-columns: repeat(2, minmax(0, 22rem));
+    grid-template-columns: repeat(auto-fit, minmax(0, 22rem));
   }
 
   .source-state {

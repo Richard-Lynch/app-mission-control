@@ -15,6 +15,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
@@ -70,5 +71,14 @@ def build_mcp_server(use_cases: WorkstreamsUseCases) -> FastMCP:
     async def pulls() -> PullsResponse:
         """Every pull request, placed in its workstream."""
         return await use_cases.pulls()
+
+    @server.tool(annotations=_READ_ONLY)
+    async def system() -> SystemResponse:
+        """The Mac's CPU, memory, swap, load and disk, split between live sessions and the rest.
+
+        Every `cpu_percent` is a share of the whole Mac. `system` is null when the Mac is not
+        set up to report this; `freshness.system` says how old it is.
+        """
+        return await use_cases.system()
 
     return server

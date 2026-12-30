@@ -146,7 +146,7 @@ describe('shown again after a long time hidden (design W5)', () => {
   };
   const answer = {
     ...examples.overview,
-    freshness: { github: source, sessions: source },
+    freshness: { github: source, sessions: source, system: null },
     attention: [],
   };
   const HIDDEN_MS = 20 * 60_000;

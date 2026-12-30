@@ -3,3 +3,13 @@
 # exceptions under `[lint.extend-per-file-ignores]`; never `select`, `per-file-ignores` or
 # `banned-api` here, which would replace the base's lists instead of adding to them.
 extend = "ruff.base.toml"
+
+# The probe runs on a Mac's own Python 3.9 (its docstring): linted and formatted for that one, so
+# the formatter never writes a newer syntax into it. The bytes are what is pinned there.
+[per-file-target-version]
+"**/collector/adapters/mac_probe.py" = "py39"
+
+[lint.extend-per-file-ignores]
+# Python 3.9 with no annotations and no imports beyond the standard library; it is no module of
+# the app, reads no settings, and says every failure as one exit code.
+"**/collector/adapters/mac_probe.py" = ["ANN", "BLE001", "DOC", "EM", "PLR2004", "PTH", "S", "T20", "TID251", "TRY"]

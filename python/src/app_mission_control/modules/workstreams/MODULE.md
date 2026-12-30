@@ -23,6 +23,7 @@ commands (`<app> workstreams ...`).
 | A3  | `/sessions`                      | `workstreams_sessions`   | `SessionsResponse`   |
 | A4  | `/milestones`                    | `workstreams_milestones` | `MilestonesResponse` |
 | A5  | `/pulls`                         | `workstreams_pulls`      | `PullsResponse`      |
+| A6  | `/system`                        | `workstreams_system`     | `SystemResponse`     |
 
 ## The order of evidence (D6)
 
@@ -157,8 +158,9 @@ session counts, and a session still names its real `parent_session_id`.
 - `domain/`: `models.py`, the contract, which builds on the snapshot contract through the
   `snapshots` module's `ports/models.py`; and the join: `issues.py` (which issues are workstreams,
   and their trees), `sessions.py` (attaching by evidence, the forest by lineage), `attention.py`
-  (rules R1 to R8), `order.py` (the ordering keys of G4), `join.py` (the read model from all four).
-- `ports/`: `inbound.py`, the five queries. No driven port of its own: it reads the latest
+  (rules R1 to R8), `system.py` (the Mac's resources, and each live session's share: D21),
+  `order.py` (the ordering keys of G4), `join.py` (the read model from all five).
+- `ports/`: `inbound.py`, the six queries. No driven port of its own: it reads the latest
   snapshots through the `snapshots` module's inbound port, and the time through `common`'s clock.
 - `application/`: `service.py`, which reads, joins and answers one view.
 - `adapters/`: `rest.py`, `mcp.py`, `cli.py`, one function per query, sharing its name.
@@ -166,7 +168,7 @@ session counts, and a session still names its real `parent_session_id`.
   reads `APP_MISSION_CONTROL_WORKSTREAMS_STALE_AFTER_S` (default 900) and, for the GitHub source,
   which the collector repeats every 900 s, `..._GITHUB_STALE_AFTER_S` (default 1800: twice that
   interval, a pair `python/tests/test_stale_limits.py` holds; design section 7 has the worked
-  example). Each source's limit is answered in `freshness` as `stale_after_s`.
+  example), and `..._SYSTEM_STALE_AFTER_S` (default 300) for the optional system source. Each source's limit is answered in `freshness` as `stale_after_s`.
 
 ## Rules
 

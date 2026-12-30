@@ -90,7 +90,19 @@ export function isRefreshed(
   return SOURCES.every((name) => sourceRefreshed(freshness[name], elapsedS, refreshFailed));
 }
 
-export const SOURCE_NAMES: Record<SourceName, string> = { github: 'GitHub', sessions: 'Sessions' };
+export const SOURCE_NAMES: Record<SourceName, string> = {
+  github: 'GitHub',
+  sessions: 'Sessions',
+  system: 'System',
+};
+
+/**
+ * Whether a source is one to speak of: the system source is optional (D21), so its never having
+ * reported is how most runs are, and no news. Once it has reported it is a source like the others.
+ */
+export function isExpected(name: SourceName, source: SourceFreshness | null): boolean {
+  return name !== 'system' || source !== null;
+}
 
 /** The sources among `sources` that are not current, each with its health. */
 export function unhealthy(
@@ -99,7 +111,9 @@ export function unhealthy(
 ): { source: SourceName; health: Exclude<Health, 'current'> }[] {
   return sources.flatMap((source) => {
     const health = healthOf(freshness[source]);
-    return health === 'current' ? [] : [{ source, health }];
+    return health === 'current' || !isExpected(source, freshness[source])
+      ? []
+      : [{ source, health }];
   });
 }
 
@@ -167,7 +181,7 @@ export function emptyText(
  * ever reported.
  */
 export function answeredAt(freshness: Freshness): number | null {
-  const source = freshness.github ?? freshness.sessions;
+  const source = freshness.github ?? freshness.sessions ?? freshness.system;
   return source === null ? null : Date.parse(source.collected_at) + source.age_s * 1000;
 }
 
@@ -188,6 +202,33 @@ export function formatDuration(seconds: number): string {
     return `${String(Math.floor(seconds / 3600))} h`;
   }
   return `${String(Math.floor(seconds / 86_400))} d`;
+}
+
+function sized(bytes: number, step: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  // 999.5 and up would round to 1000 of its unit.
+  while (value >= 999.5 && unit < units.length - 1) {
+    value /= step;
+    unit += 1;
+  }
+  return `${value < 10 && unit > 0 ? value.toFixed(1) : value.toFixed(0)} ${units[unit] ?? ''}`;
+}
+
+/** Memory as macOS shows it: 1024 to the unit, so a Mac sold with 24 GB has `24 GB`. */
+export function formatMemory(bytes: number): string {
+  return sized(bytes, 1024);
+}
+
+/** Disk space as macOS shows it: 1000 to the unit. */
+export function formatDisk(bytes: number): string {
+  return sized(bytes, 1000);
+}
+
+/** A share of the whole Mac: `12.5%`. */
+export function formatPercent(share: number): string {
+  return `${share.toFixed(1)}%`;
 }
 
 /** `2026-02-01T00:00:00Z` as `2026-02-01`: a date in UTC, the same for every reader. */

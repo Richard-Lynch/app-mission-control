@@ -39,6 +39,7 @@ def build_module(
         clock=SystemClock(),
         stale_after_s=settings.stale_after_s,
         github_stale_after_s=settings.github_stale_after_s,
+        system_stale_after_s=settings.system_stale_after_s,
     )
     return Module(
         name=NAME,

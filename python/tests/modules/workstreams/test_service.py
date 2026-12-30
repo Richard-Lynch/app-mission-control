@@ -29,12 +29,16 @@ from tests.conftest import GITHUB_COUNTS, FixedClock, changed, example
 from tests.modules.workstreams.conftest import EXAMPLE_NOW
 from tests.modules.workstreams.fakes import RECEIVED, FakeSnapshots, stored
 
-NEVER = {"github": None, "sessions": None}
+NEVER = {"github": None, "sessions": None, "system": None}
 EPIC = "acme/rocket#1"
 
 
 def both() -> dict[SourceName, StoredSnapshot]:
-    return {"github": stored("snapshot-github"), "sessions": stored("snapshot-sessions")}
+    return {
+        "github": stored("snapshot-github"),
+        "sessions": stored("snapshot-sessions"),
+        "system": stored("snapshot-system"),
+    }
 
 
 def answered(response: Response) -> dict[str, object]:
@@ -72,6 +76,45 @@ async def test_the_sessions_are_exactly_the_committed_example(
 ) -> None:
     snapshots.stored = both()
     assert answered(await service.sessions()) == example("read-sessions")
+
+
+@pytest.mark.anyio
+async def test_the_system_is_exactly_the_committed_example(
+    service: WorkstreamsService, snapshots: FakeSnapshots
+) -> None:
+    snapshots.stored = both()
+    assert answered(await service.system()) == example("read-system")
+
+
+@pytest.mark.anyio
+async def test_a_mac_that_never_reported_changes_nothing_but_says_so(
+    service: WorkstreamsService, snapshots: FakeSnapshots
+) -> None:
+    """D21: the source is optional: no alarm, no session's share, and a view that is null."""
+    snapshots.stored = {source: s for source, s in both().items() if source != "system"}
+    system = await service.system()
+    assert (system.system, system.freshness.system) == (None, None)
+    overview = answered(await service.overview())
+    whole = example("read-overview")
+    assert {**overview, "freshness": None} == {**whole, "freshness": None}
+    assert all(root.resources is None for root in (await service.sessions()).teams)
+
+
+@pytest.mark.anyio
+async def test_a_stale_measurement_is_still_shown_but_is_no_sessions_share(
+    snapshots: FakeSnapshots,
+) -> None:
+    """A session's CPU is a moment's: an old one is not passed off as what it uses now."""
+    snapshots.stored = both()
+    late = WorkstreamsService(
+        snapshots=snapshots, clock=FixedClock(EXAMPLE_NOW + timedelta(minutes=6))
+    )
+    system = await late.system()
+    assert system.system is not None
+    assert system.freshness.system is not None
+    assert system.freshness.system.stale
+    assert ("stale-source", "source:system") in rules(await late.overview())
+    assert all(root.resources is None for root in (await late.sessions()).teams)
 
 
 @pytest.mark.anyio
@@ -293,6 +336,7 @@ async def test_with_only_github_the_work_is_joined_and_sessions_are_flagged_miss
         await service.sessions(),
         await service.milestones(),
         await service.pulls(),
+        await service.system(),
     ):
         assert response.freshness == overview.freshness
     assert (await service.sessions()).teams == []
@@ -341,6 +385,7 @@ async def test_sessions_the_tool_cannot_classify_are_a_count_beside_the_teams(
         snapshots.stored = {
             "github": stored("snapshot-github"),
             "sessions": StoredSnapshot.model_validate({"received_at": RECEIVED, "snapshot": body}),
+            "system": stored("snapshot-system"),
         }
         answer = await service.sessions()
         assert answer.state_unknown == count
@@ -398,6 +443,7 @@ async def test_with_both_sources_stale_and_partial_the_data_is_still_answered_an
             "complete": False,
             "errors": [{"target": "a2", "message": "crew approvals could not be read"}],
         },
+        "system": None,
     }
     assert [pair for pair in rules(overview) if pair[1].startswith("source:")] == [
         ("stale-source", "source:github"),
@@ -416,6 +462,7 @@ async def test_with_both_sources_stale_and_partial_the_data_is_still_answered_an
         await service.sessions(),
         await service.milestones(),
         await service.pulls(),
+        await service.system(),
     ):
         assert response.freshness == overview.freshness
 
@@ -430,7 +477,13 @@ async def test_an_unreadable_snapshot_fails_every_query(
 ) -> None:
     snapshots.stored = both()
     snapshots.unreadable = {source}
-    for query in (service.overview, service.sessions, service.milestones, service.pulls):
+    for query in (
+        service.overview,
+        service.sessions,
+        service.milestones,
+        service.pulls,
+        service.system,
+    ):
         with pytest.raises(SnapshotUnreadableError, match=f"the stored {source} snapshot"):
             await query()
     with pytest.raises(SnapshotUnreadableError):

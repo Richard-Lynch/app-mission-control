@@ -15,12 +15,13 @@ from app_mission_control.modules.workstreams.domain.models import (
     PullsResponse,
     Response,
     SessionsResponse,
+    SystemResponse,
 )
 from tests.conftest import changed, example
 from tests.modules.workstreams.fakes import RECEIVED, ExampleUseCases, FakeSnapshots, stored
 
 BASE = "/api/workstreams"
-NEVER = {"github": None, "sessions": None}
+NEVER = {"github": None, "sessions": None, "system": None}
 EMPTY: list[tuple[str, type[Response], dict[str, object]]] = [
     (
         "/overview",
@@ -53,6 +54,7 @@ EMPTY: list[tuple[str, type[Response], dict[str, object]]] = [
     ("/sessions", SessionsResponse, {"teams": [], "state_unknown": None}),
     ("/milestones", MilestonesResponse, {"milestones": []}),
     ("/pulls", PullsResponse, {"pulls": []}),
+    ("/system", SystemResponse, {"system": None}),
 ]
 
 
@@ -71,6 +73,7 @@ EXAMPLES = [
     ("/sessions", "read-sessions"),
     ("/milestones", "read-milestones"),
     ("/pulls", "read-pulls"),
+    ("/system", "read-system"),
 ]
 
 
@@ -98,6 +101,7 @@ def test_every_route_says_which_source_it_lacks(
             "errors": [],
         },
         "sessions": None,
+        "system": None,
     }
     for path, _ in EXAMPLES:
         r = client.get(f"{BASE}{path}")
@@ -160,7 +164,8 @@ def test_a_malformed_item_is_a_422(client: TestClient, path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["/overview", "/sessions", "/milestones", "/pulls", "/items/acme/rocket/1"]
+    "path",
+    ["/overview", "/sessions", "/milestones", "/pulls", "/system", "/items/acme/rocket/1"],
 )
 def test_an_unreadable_snapshot_is_a_503_never_empty_data(
     client: TestClient, snapshots: FakeSnapshots, path: str
@@ -181,6 +186,7 @@ def test_an_unreadable_snapshot_is_a_503_never_empty_data(
         ("/sessions", "read-sessions"),
         ("/milestones", "read-milestones"),
         ("/pulls", "read-pulls"),
+        ("/system", "read-system"),
     ],
 )
 def test_each_route_serves_its_example_unchanged(
@@ -194,7 +200,14 @@ def test_each_route_serves_its_example_unchanged(
 def test_routes_delegate_to_the_use_case_port(
     example_client: TestClient, examples: ExampleUseCases
 ) -> None:
-    for path in ("/overview", "/items/acme/rocket/1", "/sessions", "/milestones", "/pulls"):
+    for path in (
+        "/overview",
+        "/items/acme/rocket/1",
+        "/sessions",
+        "/milestones",
+        "/pulls",
+        "/system",
+    ):
         example_client.get(f"{BASE}{path}")
     missing = example_client.get(f"{BASE}/items/acme/launchpad/7")
     assert (missing.status_code, missing.json()) == (
@@ -210,11 +223,12 @@ def test_routes_delegate_to_the_use_case_port(
         "sessions",
         "milestones",
         "pulls",
+        "system",
         "get acme/launchpad#7",
     ]
 
 
-def test_the_five_routes_are_registered_and_only_get(client: TestClient) -> None:
+def test_the_six_routes_are_registered_and_only_get(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     assert {path: set(methods) for path, methods in paths.items() if path.startswith(BASE)} == {
         f"{BASE}/overview": {"get"},
@@ -222,6 +236,7 @@ def test_the_five_routes_are_registered_and_only_get(client: TestClient) -> None
         f"{BASE}/sessions": {"get"},
         f"{BASE}/milestones": {"get"},
         f"{BASE}/pulls": {"get"},
+        f"{BASE}/system": {"get"},
     }
 
 

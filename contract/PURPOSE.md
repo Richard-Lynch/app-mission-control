@@ -21,15 +21,18 @@ Everything here is invented (design D9): no real repo, issue, session, account o
 | ------------------------ | ------------------------------------------------------ | -------------------- |
 | `snapshot-github.json`   | body of `PUT /api/snapshots/github`                    | `GithubSnapshot`     |
 | `snapshot-sessions.json` | body of `PUT /api/snapshots/sessions`                  | `SessionsSnapshot`   |
+| `snapshot-system.json`   | body of `PUT /api/snapshots/system`                    | `SystemSnapshot`     |
 | `read-overview.json`     | A1, `GET /api/workstreams/overview`                    | `OverviewResponse`   |
 | `read-workstream.json`   | A2, `GET /api/workstreams/items/acme/rocket/1`         | `WorkstreamResponse` |
 | `read-sessions.json`     | A3, `GET /api/workstreams/sessions`                    | `SessionsResponse`   |
 | `read-milestones.json`   | A4, `GET /api/workstreams/milestones`                  | `MilestonesResponse` |
 | `read-pulls.json`        | A5, `GET /api/workstreams/pulls`                       | `PullsResponse`      |
+| `read-system.json`       | A6, `GET /api/workstreams/system`                      | `SystemResponse`     |
 
-The five `read-*` files are what the read API answers when the two `snapshot-*` files are the
+The six `read-*` files are what the read API answers when the three `snapshot-*` files are the
 stored snapshots and the time is `2026-01-01T12:01:00Z` (so the GitHub snapshot is 60 s old and the
-sessions one 30 s), with each source's default stale limit (1800 s for GitHub, 900 s for sessions:
+sessions one 30 s and the system one 15 s), with each source's default stale limit (1800 s for
+GitHub, 900 s for sessions, 300 s for system:
 `stale_after_s` in every `freshness`). They were joined by hand from the design's
 rules, and the tests hold them to the models and to each other
 (`python/tests/test_contract_examples.py`). If an implementation of the design disagrees with an

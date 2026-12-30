@@ -56,6 +56,7 @@ def test_each_source_has_an_interval_of_its_own(file: Path) -> None:
     assert {source: config.interval_s(source) for source in SOURCES} == {
         "github": 900,
         "sessions": 60,
+        "system": 30,
     }
     file.write_text(MINIMAL + "[github]\ninterval_s = 1800\n[sessions]\ninterval_s = 30\n")
     config = TomlConfigLoader(file).load()

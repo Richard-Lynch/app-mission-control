@@ -16,7 +16,7 @@ Host-side collector: build one snapshot per source and send it to the app (desig
 Commands only (`make module KIND=cli`): no REST routes or MCP tools. It runs on the host through
 `make collect` (`project.mk`; the README has the command underneath).
 
-- `<app> collector run [--source github|sessions] [--watch] [--config FILE]`: collect once from
+- `<app> collector run [--source github|sessions|system] [--watch] [--config FILE]`: collect once from
   each source and PUT each snapshot to the app; prints what happened to each source as JSON and
   exits 1 when one failed or the app refused a snapshot. With `--watch` each source repeats on
   the `interval_s` of its own config section (GitHub 900 s by default, sessions 60 s), each on a
@@ -369,6 +369,11 @@ directory), `domain/sessions_config.py` (the config's `[sessions]` section: the 
 - `application/`: `service.py`. Framework-free.
 - `adapters/`: `cli.py`, `config.py`, `http.py`, `command.py`, one file per source, and the
   collector service's three (`github_api.py`, `github_tokens.py`, `egress.py`).
+- `adapters/system.py` and `adapters/mac_probe.py` (design D21): the system source, which needs
+  `[system]`, an SSH directory and `--source system` by name, and the probe it sends to the Mac on
+  ssh's stdin. The probe is Python 3.9 and pinned by its sha256 in the Mac's authorized_keys: a
+  change to one byte of it needs `make system-authorized-key` and that line replaced, and a test
+  holds the hash so that none is made by accident.
 - `module.py`: wires the service to its commands; `registry.py` lists it.
 
 ## Rules

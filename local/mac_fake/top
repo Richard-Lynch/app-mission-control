@@ -1,0 +1,22 @@
+#!/bin/sh
+# Two samples, as `top -l 2` prints them; every number is invented. Process 200 is a session
+# started from within session 100's tree.
+cat <<'END'
+Processes: 7 total, 2 running, 5 sleeping, 40 threads
+CPU usage: 9.9% user, 9.9% sys, 80.20% idle
+
+PID    PPID  %CPU MEM
+1      0     0.0  20M
+
+Processes: 7 total, 3 running, 4 sleeping, 40 threads
+CPU usage: 30.25% user, 12.25% sys, 57.50% idle
+
+PID    PPID  %CPU  MEM
+1      0     0.0   20M
+0      0     1.0   78M-
+100    1     2.0   600M+
+101*   100   3.0   400M
+200    101   1.0   500M
+201    200   1.0   140M
+300    1     2.0   2G
+END

@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "total = 4096.00M  used = 1024.50M  free = 3071.50M  (encrypted)"

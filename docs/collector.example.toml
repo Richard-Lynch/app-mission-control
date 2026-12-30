@@ -86,3 +86,14 @@ name = "guidance-*"
 [[sessions.attach]]
 epic = "acme/rocket#4"
 account = "a2"
+
+# --- system: this Mac's CPU, memory, swap, load and disk, and each live session's share of them.
+# Without this section the source is off. It runs only as the local run's `system` service, which
+# measures the Mac over SSH (README: "This Mac's resources"); `make collect` never runs it.
+[system]
+# The Mac account whose ~/.ssh/authorized_keys has the line `make system-authorized-key` prints.
+user = "example"
+# Seconds between two measurements. 30 is the default; one takes several seconds. The app calls
+# this source stale after APP_MISSION_CONTROL_WORKSTREAMS_SYSTEM_STALE_AFTER_S (300 by default):
+# keep that well above this.
+interval_s = 30

@@ -1,9 +1,9 @@
 ---
 name: local
-purpose: The local run - the production image serving the API and the built web app from one loopback origin, its optional GitHub collector service, and its end-to-end test.
+purpose: The local run - the production image serving the API and the built web app from one loopback origin, its optional GitHub collector and system services, and its end-to-end test.
 owner: project
 committed: true
-contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, collector.py, e2e.py, github_fake.py, browser.py, screenshots.py]
+contents: [compose.yaml, compose.e2e.yaml, Dockerfile, Dockerfile.dockerignore, collector.py, system.py, mac_fake/, e2e.py, github_fake.py, browser.py, screenshots.py]
 ---
 
 # local
@@ -13,11 +13,13 @@ separate from the devcontainer's (the root `compose.yaml`, which the template ow
 
 | File                      | What it is                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------- |
-| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume; and, in the `collector` profile, the `collector` and `egress` services (design D20) |
-| `compose.e2e.yaml`        | laid over `compose.yaml` by the end-to-end test alone: no restart policy, the test's `browser` service and its invented GitHub (`github-fake`) |
+| `compose.yaml`            | the `app` service: one loopback-only port, the request guard pinned to it, a named volume; and, in the `collector` profile, the `collector` and `egress` services (design D20); and, in the `system` profile, `system` and `system-egress` (design D21) |
+| `compose.e2e.yaml`        | laid over `compose.yaml` by the end-to-end test alone: no restart policy, the test's `browser` service its invented GitHub (`github-fake`) and its invented Mac (`mac-fake`) |
 | `collector.py`            | the host's side of the collector service: `make collector-tokens`, and the part of `make local-up` that starts the service or says it is off |
+| `system.py`               | the host's side of the system service: `make system-authorized-key`, and why `make local-up` leaves the service off |
+| `mac_fake/`               | the end-to-end test's invented Mac: an sshd, and `top`, `vm_stat`, `sysctl` and `ccs` printing invented numbers |
 | `github_fake.py`          | the end-to-end test's invented GitHub: the three requests the collector makes, answered per token |
-| `Dockerfile`              | the production image of `python/Dockerfile`, plus the built web app and the volume's directory |
+| `Dockerfile`              | the production image of `python/Dockerfile`, plus an ssh client, the built web app and the volume's directory |
 | `Dockerfile.dockerignore` | cuts that build's context down to `web/dist`                                                |
 | `e2e.py`                  | the end-to-end test: `make e2e`, and part of `make smoke`, which CI requires                |
 | `browser.py`              | what the test drives its headless browser with: the DevTools protocol over a pipe, standard library only |

@@ -81,7 +81,7 @@ class CommandRunner(Protocol):
 
 
 class SnapshotSource(Protocol):
-    """One source of snapshots on the host (``github``, ``sessions``).
+    """One source of snapshots (``github``, ``sessions``, ``system``).
 
     A source stream implements this in ``adapters/<name>.py`` and nothing else changes: the
     service runs every source ``module.py`` builds, makes the envelope and sends it.

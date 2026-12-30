@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from app_mission_control.modules.snapshots.ports.models import (
     LIVE_STATES,
+    OPTIONAL_SOURCES,
     SOURCES,
     GithubIssue,
 )
@@ -39,10 +40,19 @@ RULES: tuple[AttentionRule, ...] = (
 
 
 def source_items(freshness: Freshness) -> list[AttentionItem]:
-    """R1 (stale or never reported, act) and R2 (not complete, watch), per source."""
+    """R1 (stale or never reported, act) and R2 (not complete, watch), per source.
+
+    An optional source that never reported is not set up, which is no fault: no item (D21).
+    """
     items: list[AttentionItem] = []
     for source in SOURCES:
-        fresh = freshness.github if source == "github" else freshness.sessions
+        fresh = {
+            "github": freshness.github,
+            "sessions": freshness.sessions,
+            "system": freshness.system,
+        }[source]
+        if fresh is None and source in OPTIONAL_SOURCES:
+            continue
         if fresh is None or fresh.stale:
             items.append(_item("stale-source", source, f"source:{source}", None, None))
         if fresh is not None and not fresh.complete:

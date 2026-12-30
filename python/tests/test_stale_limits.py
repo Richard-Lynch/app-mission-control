@@ -5,11 +5,17 @@ derived from the other when they run. Their defaults are paired here instead (de
 a change to one fails this until the other, and the design's worked example, follow.
 """
 
+from app_mission_control.modules.collector.adapters.system import (
+    TIMEOUT_S,
+)
 from app_mission_control.modules.collector.domain.github_config import (
     GithubConfig,
 )
 from app_mission_control.modules.collector.domain.sessions_config import (
     SessionsConfig,
+)
+from app_mission_control.modules.collector.domain.system_config import (
+    DEFAULT_INTERVAL_S,
 )
 from app_mission_control.modules.workstreams.settings import (
     WorkstreamsSettings,
@@ -40,6 +46,13 @@ def test_the_worked_example_holds_for_the_defaults() -> None:
     assert (skipped_s, failed_s) == (2070, 2340)  # 34.5 and 39 minutes
     assert limit_s < skipped_s < failed_s
     assert (skipped_s - limit_s, failed_s - limit_s) == (270, 540)  # stale for 4.5 to 9 minutes
+
+
+def test_the_system_limit_is_ten_of_the_collectors_system_intervals() -> None:
+    limit_s = WorkstreamsSettings().system_stale_after_s
+    assert (DEFAULT_INTERVAL_S, limit_s) == (30, 300)
+    # One measurement may take its whole timeout, twice over, before the source is called stale.
+    assert limit_s > 2 * (DEFAULT_INTERVAL_S + TIMEOUT_S)
 
 
 def test_the_common_limit_is_fifteen_of_the_collectors_sessions_intervals() -> None:

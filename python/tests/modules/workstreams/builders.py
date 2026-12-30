@@ -13,6 +13,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     SessionRecord,
     SessionsData,
     StoredSnapshot,
+    SystemData,
 )
 from app_mission_control.modules.workstreams.domain.join import (
     ReadModel,
@@ -144,10 +145,10 @@ def fresh(*, age_s: int = 0, stale: bool = False, complete: bool = True) -> Sour
     )
 
 
-FRESH = Freshness(github=fresh(), sessions=fresh())
+FRESH = Freshness(github=fresh(), sessions=fresh(), system=None)
 
 
-def joined(
+def joined(  # ruff: ignore[too-many-parameters] a test names only what it is about
     *,
     issues: list[GithubIssue] | None = None,
     pulls: list[GithubPull] | None = None,
@@ -155,6 +156,7 @@ def joined(
     sessions: list[SessionRecord] | None = None,
     freshness: Freshness = FRESH,
     now: datetime = NOW,
+    system: SystemData | None = None,
 ) -> ReadModel:
     """The read model of these items, both sources fresh and complete unless said."""
     return join(
@@ -162,6 +164,7 @@ def joined(
         SessionsData(accounts=[], sessions=sessions or []),
         freshness,
         now,
+        system,
     )
 
 

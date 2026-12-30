@@ -12,6 +12,7 @@ export type Route =
   | { view: 'sessions'; state: SessionFilter; account: string | null }
   | { view: 'milestones' }
   | { view: 'pulls' }
+  | { view: 'system' }
   | { view: 'unknown' };
 
 const WORKSTREAM = '/workstreams/';
@@ -24,6 +25,9 @@ export function parseRoute(hash: string): Route {
   }
   if (path === '/milestones' || path === '/pulls') {
     return { view: path === '/pulls' ? 'pulls' : 'milestones' };
+  }
+  if (path === '/system') {
+    return { view: 'system' };
   }
   if (path === '/sessions') {
     const params = new URLSearchParams(query);
@@ -41,6 +45,7 @@ export function parseRoute(hash: string): Route {
 export const OVERVIEW_HREF = '#/';
 export const MILESTONES_HREF = '#/milestones';
 export const PULLS_HREF = '#/pulls';
+export const SYSTEM_HREF = '#/system';
 
 /**
  * The overview at `hash` under another scope (`#/?owner=acme&repo=acme%2Frocket`; no scope and

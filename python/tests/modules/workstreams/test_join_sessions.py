@@ -775,6 +775,5 @@ def test_a_session_keeps_its_fields_and_drops_attached_to() -> None:
         "s1", attached_to=EPIC, name="lead", repo="acme/rocket", pending_approvals=None
     )
     (answered,) = model_of([record]).sessions
-    assert answered.model_dump(exclude={"last_activity_at", "workstream", "attach_reason"}) == (
-        record.model_dump(exclude={"attached_to"})
-    )
+    added = {"last_activity_at", "workstream", "attach_reason", "resources"}
+    assert answered.model_dump(exclude=added) == record.model_dump(exclude={"attached_to"})

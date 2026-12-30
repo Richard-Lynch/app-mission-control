@@ -94,12 +94,14 @@ STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CREDENTIAL = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE|AUTH", re.I
 )
+SOURCES = ("github", "sessions", "system")
 READ_ROUTES = {
     "/api/workstreams/overview": ("counts", "attention", "workstreams", "unattached"),
     "/api/workstreams/items/acme/rocket/1": ("workstream", "tree", "pulls", "sessions"),
     "/api/workstreams/sessions": ("teams", "state_unknown"),
     "/api/workstreams/milestones": ("milestones",),
     "/api/workstreams/pulls": ("pulls",),
+    "/api/workstreams/system": ("system",),
 }
 
 # The narrow screen every view must fit (design section 1), and where the browser's screenshots go.
@@ -478,7 +480,7 @@ def check_guard() -> None:
         ).status
         == 403,
     )
-    check("and nothing was stored", reported() == ["absent", "absent"])
+    check("and nothing was stored", reported() == ["absent"] * len(SOURCES))
     check(
         "this run's own Origin is answered",
         request("GET", "/api/snapshots", origin=f"http://{ORIGIN}").status == 200,
@@ -491,11 +493,11 @@ def check_guard() -> None:
 
 def check_snapshots_and_reads() -> None:
     """The example snapshots are stored, and every view's route answers from them."""
-    for source in ("github", "sessions"):
+    for source in SOURCES:
         body = (EXAMPLES / f"snapshot-{source}.json").read_text(encoding="utf-8")
         stored = request("PUT", f"/api/snapshots/{source}", body=body)
         check(f"PUT /api/snapshots/{source} stores the example", stored.status == 200)
-    check("both sources are reported", reported() == ["reported", "reported"])
+    check("every source is reported", reported() == ["reported"] * len(SOURCES))
     for path, keys in READ_ROUTES.items():
         reply = request("GET", path)
         document = reply.json() if reply.status == 200 else {}
@@ -554,7 +556,7 @@ def examples_answered() -> tuple[datetime, dict[str, object]]:
     collected = at(overview, "freshness", "github", "collected_at")
     ages = {
         source: at(overview, "freshness", source, "age_s")
-        for source in ("github", "sessions")
+        for source in SOURCES
     }
     age = ages["github"]
     if not isinstance(collected, str) or not isinstance(age, int):
@@ -590,7 +592,7 @@ def examples_as_of(now: datetime) -> dict[str, object]:
                 (EXAMPLES / f"snapshot-{source}.json").read_text(encoding="utf-8"), by
             )
         )
-        for source in ("github", "sessions")
+        for source in SOURCES
     }
 
 
@@ -684,6 +686,16 @@ def add_backlog(snapshots: dict[str, object]) -> None:
         }
         for number in range(1, 1 + BACKLOG_SESSIONS)
     ]
+    # Each of them on the system view too, with what it uses.
+    listed(snapshots, "system", "data", "sessions").extend(
+        {
+            "session_id": str(uuid.UUID(int=number)),
+            "cpu_percent": 99.9,
+            "memory_bytes": 1023 * 1024**2,
+            "processes": 40_000,
+        }
+        for number in range(1, 1 + BACKLOG_SESSIONS)
+    )
     # And sessions that are counted, not listed: the sessions view says how many in one line.
     data = at(snapshots, "sessions", "data")
     if not isinstance(data, dict):
@@ -818,7 +830,7 @@ def add_wide(snapshots: dict[str, object]) -> None:
 
 
 def send(snapshots: dict[str, object], what: str) -> None:
-    """Replace both sources' snapshots."""
+    """Replace every source's snapshot."""
     for source, snapshot in snapshots.items():
         stored = request("PUT", f"/api/snapshots/{source}", body=json.dumps(snapshot))
         check(f"PUT /api/snapshots/{source} stores {what}", stored.status == 200)
@@ -897,6 +909,7 @@ def check_narrow_screen() -> None:
             f"http://{ORIGIN}/#/workstreams/acme/rocket/1",
             "document.querySelector('.tree .row')",
         ),
+        "system": (f"http://{ORIGIN}/#/system", "document.querySelector('.rows .row')"),
     }
     now = datetime.now(UTC).replace(microsecond=0)
     snapshots = examples_as_of(now)
@@ -968,6 +981,7 @@ def check_narrow_screen() -> None:
             "the sessions view": ("sessions", tree, LONG_ACCOUNT),
             "the pull requests view": ("pulls", row, UNBROKEN),
             "the milestones view": ("milestones", row, UNBROKEN),
+            "the system view": ("system", row, LONG_ACCOUNT),
             "a workstream": (f"workstreams/{owner}/{name}/1", tree, UNBROKEN),
             "the overview scoped to a repo": (
                 f"?repo={owner}%2F{name}",
@@ -1486,13 +1500,13 @@ COLLECTOR_STEP_S = 300
 
 
 def bounded(*args: str, stdin: str | None = None) -> str:
-    """`docker compose` on the test's project with the `collector` profile on; its stdout.
+    """`docker compose` on the test's project with its optional services' profiles on; its stdout.
 
     Every such step has an end: it is given no terminal to ask on (an empty stdin, unless the
     step has input of its own) and `COLLECTOR_STEP_S` seconds, after which what it wrote is
     shown and the test fails, where a step that waited for ever would only be cancelled.
     """
-    command = [*COMPOSE, "--profile", "collector", *args]
+    command = [*COMPOSE, "--profile", "collector", "--profile", "system", *args]
     try:
         done = subprocess.run(
             command,
@@ -1653,7 +1667,8 @@ def check_collector_containers() -> None:
         networks["collector"] == [f"{PROJECT}_collect"]
         and networks["github-fake"] == [f"{PROJECT}_collect"]
         and networks["egress"] == [f"{PROJECT}_collect", f"{PROJECT}_default"]
-        and networks["app"] == [f"{PROJECT}_collect", f"{PROJECT}_default"],
+        and networks["app"]
+        == [f"{PROJECT}_collect", f"{PROJECT}_default", f"{PROJECT}_system"],
     )
     for service in COLLECTOR_SERVICES:
         details = inspected(service)
@@ -1833,11 +1848,201 @@ def check_collector() -> None:
     shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
 
 
+# --- the system service (design D21), against the invented Mac of local/mac_fake/.
+
+SYSTEM_SERVICES = ("mac-fake", "system-egress", "system")
+SYSTEM_CONFIG = """
+[system]
+user = "app"
+interval_s = 1
+"""
+SYSTEM_ENVIRONMENT = {
+    "APP_MISSION_CONTROL_COLLECTOR_CONFIG",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_URL",
+    "APP_MISSION_CONTROL_COLLECTOR_APP_VIA",
+    "APP_MISSION_CONTROL_COLLECTOR_SYSTEM_SSH_DIR",
+    "APP_MISSION_CONTROL_COLLECTOR_SYSTEM_PROXY",
+}
+# Run inside the system service's container, with the ssh command the source itself builds: what
+# the key gets for the shipped probe, for one with a byte more, and for a command of its own.
+KEY_ALLOWS = """
+import json, os, pathlib, subprocess
+from app_mission_control.modules.collector.adapters.system import PROBE, ssh_command
+from app_mission_control.modules.collector.domain.system_config import SystemConfig
+command = ssh_command(
+    SystemConfig(user="app"),
+    pathlib.Path(os.environ["APP_MISSION_CONTROL_COLLECTOR_SYSTEM_SSH_DIR"]),
+    os.environ["APP_MISSION_CONTROL_COLLECTOR_SYSTEM_PROXY"],
+)
+def run(argv, sent):
+    done = subprocess.run(argv, input=sent, capture_output=True, timeout=60)
+    return [done.returncode, done.stdout.decode()[:12], done.stderr.decode().strip()]
+probe = PROBE.read_bytes()
+print(json.dumps({
+    "the probe": run(command, probe),
+    "a byte more": run(command, probe + b" "),
+    "a command": run([*command[:-1], "echo mine"], b""),
+}))
+"""
+# Run inside a container: whether it can open the SSH port, by itself or through the proxy.
+SYSTEM_REACH = """
+import json, socket
+def opened(host, port, head=None):
+    try:
+        with socket.create_connection((host, port), timeout=5) as there:
+            if head is None:
+                return "connected"
+            there.settimeout(30)
+            there.sendall(head.encode() + b"\\r\\n\\r\\n")
+            return there.recv(64).decode().split(" ")[1]
+    except OSError as error:
+        return type(error).__name__
+print(json.dumps({
+    "the Mac": opened("host.docker.internal", 22),
+    "the way out": opened("system-egress", 3128),
+    "GitHub": opened("system-egress", 3128, "CONNECT api.github.com:443 HTTP/1.1"),
+    "another port": opened("system-egress", 3128, "CONNECT host.docker.internal:80 HTTP/1.1"),
+}))
+"""
+
+
+def authorize(probe: str) -> None:
+    """Put the real `make system-authorized-key` line in the invented Mac, for `probe`'s hash."""
+    key = bounded("exec", "--no-TTY", "mac-fake", "cat", "/keys/id_ed25519.pub")
+    line = subprocess.run(
+        [sys.executable, str(ROOT / "local" / "system.py"), "authorize"],
+        env={**ENVIRONMENT, "PUBLIC_KEY": key},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=COLLECTOR_STEP_S,
+    ).stdout
+    if probe == "another":
+        line = re.sub(r"!='[0-9a-f]{64}'", f"!='{'0' * 64}'", line)
+    bounded(
+        "exec", "--no-TTY", "mac-fake", "sh", "-c", "cat >/home/app/.ssh/authorized_keys",
+        stdin=line,
+    )  # fmt: skip
+
+
+def check_system() -> None:
+    """The system service: over real SSH, through its real egress service, with the real probe."""
+    print("e2e: the system service, against an invented Mac", flush=True)
+    shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
+    (COLLECTOR_FILES / "config").mkdir(parents=True)
+    (COLLECTOR_FILES / "config" / "collector.toml").write_text(SYSTEM_CONFIG)
+    bounded("build", "mac-fake")
+    bounded("up", "--detach", "mac-fake", "system-egress")
+    for service in ("mac-fake", "system-egress"):
+        bounded("exec", "--detach", service, "python", "-c", REAPER, LIFETIME_S)
+    awaited(
+        "the invented Mac has its keys",
+        lambda: "known_hosts" in bounded("exec", "--no-TTY", "mac-fake", "ls", "/keys"),
+    )
+
+    def measured() -> dict[str, object]:
+        sources = listed(request("GET", "/api/snapshots").json(), "sources")
+        return next(source for source in sources if source["source"] == "system")
+
+    before = measured()["collected_at"]
+    authorize("another")
+    bounded("up", "--detach", "system")
+    bounded("exec", "--detach", "system", "python", "-c", REAPER, LIFETIME_S)
+    awaited(
+        "a Mac whose line is for another probe refuses this one, and the log says what to do",
+        lambda: "the Mac refused the probe" in bounded("logs", "--no-color", "system"),
+    )
+    check(
+        "and nothing was sent: the app keeps its last measurement",
+        measured()["collected_at"] == before,
+    )
+    authorize("shipped")
+    awaited(
+        "with the line for this probe, a measurement arrives by itself",
+        lambda: measured()["collected_at"] != before,
+    )
+    first = measured()["collected_at"]
+    awaited("and again on its interval", lambda: measured()["collected_at"] != first)
+
+    answer = request("GET", "/api/workstreams/system").json()
+    view = at(answer, "system")
+    check(
+        "the Mac's numbers are what its tools printed",
+        at(view, "machine", "cpu_percent") == 42.5
+        and at(view, "machine", "swap_used_bytes") == 1024.5 * 1024**2,
+    )
+    rows = {row["session_id"]: row for row in listed(view, "sessions")}
+    lead, tests = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "12")
+    check(
+        "each process counts once, for its nearest session, and the rest is the rest",
+        {name: (row["memory_bytes"], row["processes"]) for name, row in rows.items()}
+        == {lead: (1000 * 1024**2, 2), tests: (640 * 1024**2, 2)}
+        and at(view, "other", "processes") == 3,
+    )
+    check(
+        "and each session has its name from the sessions source",
+        rows[lead]["name"] == "guidance-lead" and rows[tests]["name"] == "guidance-tests",
+    )
+
+    allows = json.loads(
+        bounded("exec", "--no-TTY", "system", "python", "-c", KEY_ALLOWS)
+    )
+    check(
+        f"the key runs the shipped probe, and refuses one with a byte more and a command: {allows}",
+        allows["the probe"][:2] == [0, '{"probe": 1,']
+        and allows["a byte more"] == [1, "", "refused"]
+        and allows["a command"] == [1, "", "refused"],
+    )
+    mounts = {
+        mount["Destination"]: mount["RW"] for mount in inspected("system")["Mounts"]
+    }
+    check(
+        "the service's mounts are its config and its SSH directory, both read-only",
+        mounts == {"/config": False, "/run/system-ssh": False},
+    )
+    check(
+        "the app has neither: its one mount is still the snapshots volume",
+        [mount["Destination"] for mount in inspected("app")["Mounts"]]
+        == ["/data/snapshots"],
+    )
+    check(
+        "the service is given exactly the variables this test expects, by name",
+        environment_names("system") == SYSTEM_ENVIRONMENT
+        and environment_names("system-egress") == set(),
+    )
+    for service in ("system", "system-egress"):
+        details = inspected(service)
+        check(
+            f"{service} publishes no port, writes nothing and has no capability",
+            not details["HostConfig"]["PortBindings"]
+            and details["HostConfig"]["ReadonlyRootfs"]
+            and details["HostConfig"]["CapDrop"] == ["ALL"],
+        )
+    from_system, from_app = (
+        json.loads(bounded("exec", "--no-TTY", service, "python", "-c", SYSTEM_REACH))
+        for service in ("system", "app")
+    )
+    check(
+        f"the service reaches the Mac through its way out alone, and nothing else by it: {from_system}",
+        from_system["the Mac"] != "connected"
+        and from_system["the way out"] == "connected"
+        and from_system["GitHub"] == from_system["another port"] == "403",
+    )
+    check(
+        f"the app cannot reach that way out: {from_app}",
+        from_app["the way out"] != "connected",
+    )
+    bounded("rm", "--stop", "--force", *SYSTEM_SERVICES)
+    shutil.rmtree(COLLECTOR_FILES, ignore_errors=True)
+
+
 def main() -> None:
     """Build, start, check, restart, check, and always remove what was made."""
     down = (
         "--profile",
         "collector",
+        "--profile",
+        "system",
         "--profile",
         "build-only",
         "down",
@@ -1866,15 +2071,22 @@ def main() -> None:
         compose("down")
         start()
         check_timer()
-        check("both sources are still reported", reported() == ["reported", "reported"])
+        check(
+            "every source is still reported",
+            reported() == ["reported"] * len(SOURCES),
+        )
         check(
             "and the overview still answers",
             request("GET", "/api/workstreams/overview").json()["counts"],
         )
         check_collector()
+        check_system()
     except BaseException:
         sys.stderr.write(
-            compose("--profile", "collector", "logs", "--no-color", "--tail", "50")
+            compose(
+                "--profile", "collector", "--profile", "system",
+                "logs", "--no-color", "--tail", "50",
+            )
         )
         raise
     finally:

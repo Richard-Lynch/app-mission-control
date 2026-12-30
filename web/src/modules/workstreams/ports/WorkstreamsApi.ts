@@ -6,6 +6,7 @@ import type {
   Overview,
   Pulls,
   Sessions,
+  System,
   Workstream,
 } from '../domain/schemas.ts';
 
@@ -41,4 +42,6 @@ export interface WorkstreamsApi {
   milestones(): Promise<Milestones>;
   /** A5: every pull request in the snapshot, by repo then number. */
   pulls(): Promise<Pulls>;
+  /** A6: this Mac's resources, and each live session's share of them. */
+  system(): Promise<System>;
 }

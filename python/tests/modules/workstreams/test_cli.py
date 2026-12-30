@@ -41,6 +41,7 @@ def invoke(use_cases: WorkstreamsUseCases, *args: str) -> Result:
         (("sessions",), "read-sessions"),
         (("milestones",), "read-milestones"),
         (("pulls",), "read-pulls"),
+        (("system",), "read-system"),
     ],
 )
 def test_each_command_prints_its_response(
@@ -60,6 +61,7 @@ def test_each_command_prints_its_response(
         (("sessions",), "read-sessions"),
         (("milestones",), "read-milestones"),
         (("pulls",), "read-pulls"),
+        (("system",), "read-system"),
     ],
 )
 def test_each_command_prints_its_example_for_the_snapshot_examples(
@@ -75,7 +77,7 @@ def test_with_no_snapshot_a_command_prints_no_data_beside_null_freshness(
 ) -> None:
     result = invoke(service, "pulls")
     assert json.loads(result.stdout) == {
-        "freshness": {"github": None, "sessions": None},
+        "freshness": {"github": None, "sessions": None, "system": None},
         "pulls": [],
     }
 
@@ -86,7 +88,7 @@ def test_what_is_not_a_workstream_exits_1_and_says_so(service: WorkstreamsServic
     assert result.stdout == ""
     assert "acme/rocket#1 is not a workstream" in result.stderr
     # with the freshness, as the 404 has it: here no source has reported, which may be why
-    assert 'freshness: {"github":null,"sessions":null}' in result.stderr
+    assert 'freshness: {"github":null,"sessions":null,"system":null}' in result.stderr
 
 
 def test_an_unreadable_snapshot_exits_1_and_says_so(
@@ -106,5 +108,5 @@ def test_a_malformed_ref_is_a_usage_error(service: WorkstreamsService) -> None:
 
 def test_no_command_shows_the_modules_commands(service: WorkstreamsService) -> None:
     output = invoke(service).output
-    for command in ("overview", "get", "sessions", "milestones", "pulls"):
+    for command in ("overview", "get", "sessions", "milestones", "pulls", "system"):
         assert command in output

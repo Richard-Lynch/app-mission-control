@@ -76,3 +76,38 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+  # The system service under test (local/e2e.py, `check_system`): the key and the known_hosts come
+  # from the invented Mac's volume, and that Mac answers to the real one's name on the one
+  # network its egress service has a route on. The proxy, the gate and the probe are the real ones.
+  system:
+    restart: "no"
+    volumes:
+      - type: volume
+        source: system-ssh
+        target: /run/system-ssh
+        read_only: true
+  system-egress:
+    restart: "no"
+  # The invented Mac (local/mac_fake/): an sshd, and the Mac's tools printing invented numbers.
+  mac-fake:
+    profiles:
+      - system
+    build:
+      context: ./mac_fake
+      additional_contexts:
+        api: service:api
+    networks:
+      system-host:
+        aliases:
+          - host.docker.internal
+    volumes:
+      - type: volume
+        source: system-ssh
+        target: /keys
+    restart: "no"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  system-ssh:

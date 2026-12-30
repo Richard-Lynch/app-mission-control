@@ -22,11 +22,12 @@ from app_mission_control.modules.snapshots.domain.models import (
     SessionsSnapshot,
     Snapshot,
     StoredSnapshot,
+    SystemSnapshot,
     Timestamp,
 )
 from tests.conftest import Json, changed, example, example_item, value_at
 
-SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
+SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot | SystemSnapshot] = TypeAdapter(Snapshot)
 TIMESTAMP: TypeAdapter[datetime] = TypeAdapter(Timestamp)
 type Path = tuple[str | int, ...]
 

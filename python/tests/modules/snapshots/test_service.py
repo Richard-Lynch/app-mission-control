@@ -16,6 +16,7 @@ from app_mission_control.modules.snapshots.domain.models import (
     SessionsSnapshot,
     Snapshot,
     StoredSnapshot,
+    SystemSnapshot,
 )
 from app_mission_control.modules.snapshots.ports.inbound import (
     SnapshotSourceMismatchError,
@@ -24,7 +25,7 @@ from app_mission_control.modules.snapshots.ports.inbound import (
 from tests.conftest import GITHUB_COUNTS, NOW, SESSIONS_COUNTS, FixedClock, example
 from tests.modules.snapshots.fakes import MemoryStore
 
-SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot] = TypeAdapter(Snapshot)
+SNAPSHOT: TypeAdapter[GithubSnapshot | SessionsSnapshot | SystemSnapshot] = TypeAdapter(Snapshot)
 GITHUB = SNAPSHOT.validate_python(example("snapshot-github"))
 SESSIONS = SNAPSHOT.validate_python(example("snapshot-sessions"))
 
@@ -92,6 +93,17 @@ async def test_sources_lists_a_source_that_never_reported_as_absent(
             },
             {
                 "source": "sessions",
+                "state": "absent",
+                "detail": None,
+                "collected_at": None,
+                "received_at": None,
+                "collector": None,
+                "complete": None,
+                "errors": [],
+                "counts": {},
+            },
+            {
+                "source": "system",
                 "state": "absent",
                 "detail": None,
                 "collected_at": None,

@@ -36,8 +36,9 @@ class SnapshotsUseCases(Protocol):
 
         Raises:
             SnapshotSourceMismatchError: The snapshot names another source; nothing is stored.
-            SnapshotOverLimitError: A ref's number is too long, a parent chain too deep, or a
-                PR has no ``head_repo`` key; nothing is stored.
+            SnapshotOverLimitError: A ref's number is too long, a parent chain too deep, a PR
+                has no ``head_repo`` key, or a system snapshot names a session twice; nothing
+                is stored.
         """
         ...
 

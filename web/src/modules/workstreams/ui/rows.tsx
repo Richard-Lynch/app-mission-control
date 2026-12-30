@@ -6,7 +6,7 @@ import type { PullGroup } from '../domain/rules.ts';
 import { formatDate, plural, pullGroup } from '../domain/rules.ts';
 import type { Card, Milestone, Pull, ReviewDecision, Session } from '../domain/schemas.ts';
 import type { Look } from './looks.ts';
-import { CHECKS, SESSION_STATES, checksText, sessionName } from './looks.ts';
+import { CHECKS, SESSION_STATES, checksText, sessionName, usageText } from './looks.ts';
 import type { Tone } from './parts.tsx';
 import { Ago, Out, Progress, Tag } from './parts.tsx';
 import { sessionsHref, workstreamHref } from './route.ts';
@@ -304,6 +304,12 @@ export function SessionRow({
         {session.branch !== null && ` on ${session.branch}`}
         {placement(session, inWorkstream)}
       </p>
+      {session.resources !== null && (
+        <p className="row-meta">
+          {usageText(session.resources)}, measured{' '}
+          <Ago at={session.resources.measured_at} time={time} />
+        </p>
+      )}
     </div>
   );
 }

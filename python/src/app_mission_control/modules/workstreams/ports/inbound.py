@@ -11,6 +11,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 
@@ -57,4 +58,8 @@ class WorkstreamsUseCases(Protocol):
 
     async def pulls(self) -> PullsResponse:
         """A5: every pull request, placed in its workstream."""
+        ...
+
+    async def system(self) -> SystemResponse:
+        """A6: the Mac's resources, split between the live sessions and the rest."""
         ...

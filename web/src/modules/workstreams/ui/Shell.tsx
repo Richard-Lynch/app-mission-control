@@ -1,4 +1,4 @@
-// The app's frame: its name, the four views' navigation, and the view the URL names. Read-only by
+// The app's frame: its name, the five views' navigation, and the view the URL names. Read-only by
 // design (section 1): there is no control here that changes an issue, a PR or a session. The only
 // buttons in the app show or hide part of a list (Fold.tsx), and the only other controls are the
 // lists' filters (Filters.tsx): both write the address and nothing else.
@@ -12,11 +12,13 @@ import {
   MILESTONES_HREF,
   OVERVIEW_HREF,
   PULLS_HREF,
+  SYSTEM_HREF,
   parseRoute,
   sessionsHref,
   useHash,
 } from './route.ts';
 import './styles.css';
+import { SystemView } from './SystemView.tsx';
 import { WorkstreamView } from './WorkstreamView.tsx';
 
 const APP = 'Mission control';
@@ -26,6 +28,7 @@ const NAV: { view: Route['view']; href: string; label: string }[] = [
   { view: 'sessions', href: sessionsHref(), label: 'Sessions' },
   { view: 'milestones', href: MILESTONES_HREF, label: 'Milestones' },
   { view: 'pulls', href: PULLS_HREF, label: 'Pull requests' },
+  { view: 'system', href: SYSTEM_HREF, label: 'System' },
 ];
 
 const TITLES: Record<Route['view'], string> = {
@@ -34,6 +37,7 @@ const TITLES: Record<Route['view'], string> = {
   sessions: 'Sessions and teams',
   milestones: 'Milestones',
   pulls: 'Pull requests',
+  system: 'System',
   unknown: 'Nothing here',
 };
 
@@ -49,6 +53,8 @@ function View({ api, route }: { api: WorkstreamsApi; route: Route }) {
       return <MilestonesView api={api} />;
     case 'pulls':
       return <PullsView api={api} />;
+    case 'system':
+      return <SystemView api={api} />;
     case 'unknown':
       return (
         <>

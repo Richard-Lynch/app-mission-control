@@ -20,6 +20,7 @@ from app_mission_control.modules.snapshots.ports.models import (
     ItemRef,
     SessionsSnapshot,
     SourceName,
+    SystemSnapshot,
 )
 from app_mission_control.modules.workstreams.domain.join import (
     ReadModel,
@@ -32,6 +33,7 @@ from app_mission_control.modules.workstreams.domain.models import (
     OverviewResponse,
     PullsResponse,
     SessionsResponse,
+    SystemResponse,
     WorkstreamResponse,
 )
 from app_mission_control.modules.workstreams.ports.inbound import (
@@ -40,6 +42,7 @@ from app_mission_control.modules.workstreams.ports.inbound import (
 )
 
 DEFAULT_STALE_AFTER_S = 15 * 60
+DEFAULT_SYSTEM_STALE_AFTER_S = 5 * 60
 _OTHER_SOURCE = "it holds another source's snapshot"
 
 
@@ -53,6 +56,7 @@ class WorkstreamsService(WorkstreamsUseCases):
         *,
         stale_after_s: int = DEFAULT_STALE_AFTER_S,
         github_stale_after_s: int | None = None,
+        system_stale_after_s: int = DEFAULT_SYSTEM_STALE_AFTER_S,
     ) -> None:
         """``github_stale_after_s`` is the GitHub source's own limit; None: ``stale_after_s``."""
         self._snapshots = snapshots
@@ -61,6 +65,7 @@ class WorkstreamsService(WorkstreamsUseCases):
         self._github_stale_after_s = (
             github_stale_after_s if github_stale_after_s is not None else stale_after_s
         )
+        self._system_stale_after_s = system_stale_after_s
 
     async def freshness(self) -> Freshness:
         """How current each source is, at the clock's time; null for one that never reported.
@@ -69,7 +74,9 @@ class WorkstreamsService(WorkstreamsUseCases):
             The ``freshness`` every response carries.
         """
         now = self._clock.now()
-        return self._freshness(await self._github(), await self._sessions(), now)
+        return self._freshness(
+            await self._github(), await self._sessions(), await self._system(), now
+        )
 
     async def overview(self) -> OverviewResponse:
         """A1: counts, the attention list, a card per workstream, and what is in none.
@@ -140,20 +147,35 @@ class WorkstreamsService(WorkstreamsUseCases):
         model = await self._read()
         return PullsResponse(freshness=model.freshness, pulls=list(model.pulls))
 
+    async def system(self) -> SystemResponse:
+        """A6: the Mac's resources, split between the live sessions and the rest (D21).
+
+        Returns:
+            The system view, beside the freshness; null when the source never reported.
+        """
+        model = await self._read()
+        return SystemResponse(freshness=model.freshness, system=model.system)
+
     async def _read(self) -> ReadModel:
         """The read model of the latest snapshots, at the clock's time."""
         now = self._clock.now()
         github = await self._github()
         sessions = await self._sessions()
+        system = await self._system()
         return join(
             github.data if github is not None else None,
             sessions.data if sessions is not None else None,
-            self._freshness(github, sessions, now),
+            self._freshness(github, sessions, system, now),
             now,
+            system.data if system is not None else None,
         )
 
     def _freshness(
-        self, github: GithubSnapshot | None, sessions: SessionsSnapshot | None, now: datetime
+        self,
+        github: GithubSnapshot | None,
+        sessions: SessionsSnapshot | None,
+        system: SystemSnapshot | None,
+        now: datetime,
     ) -> Freshness:
         # Each source against its own limit (rule R1): they are collected on different intervals.
         return Freshness(
@@ -163,6 +185,9 @@ class WorkstreamsService(WorkstreamsUseCases):
             sessions=None
             if sessions is None
             else source_freshness(sessions, now, self._stale_after_s),
+            system=None
+            if system is None
+            else source_freshness(system, now, self._system_stale_after_s),
         )
 
     async def _github(self) -> GithubSnapshot | None:
@@ -180,5 +205,14 @@ class WorkstreamsService(WorkstreamsUseCases):
         if stored is None:
             return None
         if not isinstance(stored.snapshot, SessionsSnapshot):
+            raise SnapshotUnreadableError(source, _OTHER_SOURCE)
+        return stored.snapshot
+
+    async def _system(self) -> SystemSnapshot | None:
+        source: SourceName = "system"
+        stored = await self._snapshots.latest(source)
+        if stored is None:
+            return None
+        if not isinstance(stored.snapshot, SystemSnapshot):
             raise SnapshotUnreadableError(source, _OTHER_SOURCE)
         return stored.snapshot

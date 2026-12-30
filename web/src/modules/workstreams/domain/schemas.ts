@@ -43,6 +43,7 @@ export type SourceFreshness = z.infer<typeof SourceFreshness>;
 export const Freshness = z.strictObject({
   github: SourceFreshness.nullable(),
   sessions: SourceFreshness.nullable(),
+  system: SourceFreshness.nullable(),
 });
 export type Freshness = z.infer<typeof Freshness>;
 
@@ -53,7 +54,7 @@ export type Freshness = z.infer<typeof Freshness>;
 export const NotFound = z.strictObject({ freshness: Freshness, detail: z.string() });
 export type NotFound = z.infer<typeof NotFound>;
 
-export const SOURCES = ['github', 'sessions'] as const;
+export const SOURCES = ['github', 'sessions', 'system'] as const;
 export type SourceName = (typeof SOURCES)[number];
 
 // Attention items.
@@ -81,7 +82,7 @@ export const AttentionItem = z.strictObject({
   ref: z
     .string()
     .regex(
-      /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+|source:(?:github|sessions))$/,
+      /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*|session:.+|source:(?:github|sessions|system))$/,
     ),
   url: GithubUrl.nullable(),
   workstream: ItemRef.nullable(),
@@ -211,6 +212,13 @@ export type Pull = z.infer<typeof Pull>;
 export const SessionState = z.enum(['busy', 'idle', 'stopped', 'failed', 'dead']);
 export type SessionState = z.infer<typeof SessionState>;
 
+/** A share of the whole Mac, 0 to 100, whatever its number of cores. */
+const percent = z.number().min(0).max(100);
+
+const usageFields = { cpu_percent: percent, memory_bytes: count, processes: count };
+export const SystemUsage = z.strictObject(usageFields);
+export type SystemUsage = z.infer<typeof SystemUsage>;
+
 const sessionFields = {
   session_id: text,
   name: text.nullable(),
@@ -239,6 +247,8 @@ const sessionFields = {
   workstream: ItemRef.nullable(),
   /** The evidence that attached it, strongest first (D6); null when it is in no workstream. */
   attach_reason: z.enum(['explicit', 'branch', 'branch-ref', 'name-ref', 'lineage']).nullable(),
+  /** What a live session's processes use, at `measured_at`; null when not known (D21), never zero. */
+  resources: z.strictObject({ ...usageFields, measured_at: Timestamp }).nullable(),
 };
 /** A session (section 4.2 without `attached_to`), placed in its workstream (D6). */
 export const Session = z.strictObject(sessionFields);
@@ -302,3 +312,49 @@ export type Milestones = z.infer<typeof Milestones>;
 /** A5, GET /api/workstreams/pulls: `PullsResponse`. */
 export const Pulls = z.strictObject({ freshness: Freshness, pulls: z.array(Pull) });
 export type Pulls = z.infer<typeof Pulls>;
+
+const load = z.number().nonnegative();
+
+/** The Mac as a whole, as the system source measured it (section 4.3). */
+export const SystemMachine = z.strictObject({
+  cpu_percent: percent,
+  cpu_count: z.int().positive(),
+  load_1m: load,
+  load_5m: load,
+  load_15m: load,
+  memory_total_bytes: count,
+  memory_used_bytes: count,
+  memory_compressed_bytes: count,
+  swap_total_bytes: count,
+  swap_used_bytes: count,
+  disk_total_bytes: count,
+  disk_free_bytes: count,
+});
+export type SystemMachine = z.infer<typeof SystemMachine>;
+
+/** A live session's share; name, account and workstream are null when the join has no such session. */
+export const SystemSessionRow = z.strictObject({
+  ...usageFields,
+  session_id: text,
+  name: text.nullable(),
+  account: text.nullable(),
+  workstream: ItemRef.nullable(),
+});
+export type SystemSessionRow = z.infer<typeof SystemSessionRow>;
+
+export const SystemView = z.strictObject({
+  machine: SystemMachine,
+  /** The sessions' sum. */
+  attributed: SystemUsage,
+  /** Every process in no session's tree. */
+  other: SystemUsage,
+  /** What the Mac was busy with beyond both: processes that ended while it was measured. */
+  untraced_cpu_percent: percent,
+  /** The largest memory first. */
+  sessions: z.array(SystemSessionRow),
+});
+export type SystemView = z.infer<typeof SystemView>;
+
+/** A6, GET /api/workstreams/system: `SystemResponse`. */
+export const System = z.strictObject({ freshness: Freshness, system: SystemView.nullable() });
+export type System = z.infer<typeof System>;
