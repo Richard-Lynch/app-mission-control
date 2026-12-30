@@ -18,7 +18,9 @@ ifeq ($(IN_DEVCONTAINER),1)
 .PHONY: setup check check-core lint fix test audit upgrade
 
 setup: $(STACK_SETUP) ## install every layer's dependencies and the git hooks (postCreate)
-	@:
+	@python3 tools/editor.py sync
+	@python3 tools/editor.py check
+	@python3 tools/protect_venv.py
 
 check: $(STACK_CHECK) ## the gate: everything CI checks (the core's and each layer's); `make fix` first: a file that needs formatting fails it
 	@:

@@ -18,6 +18,7 @@ has failed, this names those too.
 
 import hashlib
 import itertools
+import json
 import os
 import stat
 import subprocess
@@ -94,6 +95,26 @@ def warn_left_out(args: list[str], names: list[bytes]) -> None:
             print("  with `python3 make/prek_lint.py`.")
 
 
+def push_stage(args: list[str], names: list[bytes]) -> int:
+    """Run the hooks that are only for the push stage.
+
+    No git hook does (D228), so a project's `stages: [pre-push]` hooks would run nowhere. A hook
+    of every stage ran already.
+    """
+    listing = ["prek", "list", "--refresh", "--hook-stage", "pre-push", "--output-format=json"]
+    listed = subprocess.run(listing, stdout=subprocess.PIPE, text=True, check=False)
+    if listed.returncode:
+        return listed.returncode
+    hooks = json.loads(listed.stdout)
+    if all("pre-commit" in hook["stages"] for hook in hooks):
+        return 0
+    skip = [f"--skip={hook['full_id']}" for hook in hooks if "pre-commit" in hook["stages"]]
+    # What a hook of the first run left unreadable, or made a FIFO, is not given again.
+    given = b"\0".join(name for name in names if takes(name, snapshot(name)))
+    argv = [*PREK, "--stage", "pre-push", *args, *skip]
+    return subprocess.run(argv, input=given, check=False).returncode
+
+
 def main(args: list[str]) -> int:
     listed = subprocess.run(NEW_FILES, stdout=subprocess.PIPE, check=False)
     if listed.returncode:  # git said why
@@ -104,6 +125,8 @@ def main(args: list[str]) -> int:
     given = b"\0".join(name for name, seen in before.items() if takes(name, seen))
     edits = edited()
     code = subprocess.run([*PREK, *args], input=given, check=False).returncode
+    if not any(arg == "--stage" or arg.startswith("--stage=") for arg in args):  # one is asked for
+        code = code or push_stage(args, names)
     report(
         "Not given to the hooks, new symlinks that lead nowhere:",
         [n for n, seen in before.items() if seen and seen[0] == "symlink" and not takes(n, seen)],

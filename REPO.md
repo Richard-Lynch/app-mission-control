@@ -29,7 +29,7 @@ below are generated: `make docs-index` rewrites them, and `make lint` fails whil
 - [`logs/`](logs/PURPOSE.md): Agent session output, run logs and scratch files for this checkout.
 - [`make/`](make/PURPOSE.md): The make bridge every repo includes, so `make <target>` works the same on the host and in the devcontainer.
 - [`python/`](python/PURPOSE.md): The python stack - the package, its tests, its tool config and its make targets.
-- [`tools/`](tools/PURPOSE.md): The host bootstrap (dev.py), the one piece of behaviour copied into every repo.
+- [`tools/`](tools/PURPOSE.md): The host bootstrap (dev.py) and the editor's environments (editor.py), copied into every repo.
 - [`web/`](web/PURPOSE.md): The web stack - the React app, its tests, its tool config and its make targets.
 
 **Modules** (depends on: from `make deps-sync`; `common` is implicit)

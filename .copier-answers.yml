@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: v2.10.1
+_commit: v2.14.0
 _src_path: gh:Richard-Lynch/template-core
 admin_bypass: false
 ask_targets: []
@@ -8,6 +8,7 @@ description: One screen over workstreams, agent sessions and teams, issues, mile
     and PRs
 features: []
 has_docs: false
+idle_stop_minutes: 60
 image_platforms:
 - linux/amd64
 interfaces:

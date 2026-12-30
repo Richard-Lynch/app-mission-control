@@ -82,7 +82,7 @@ python-add: ## python: add dependencies inside the cooldown: ARGS="httpx2" or AR
 
 test-on: ## python: tests on another interpreter in its own venv: PYTHON=3.13 [ARGS=...]
 	$(if $(PYTHON),,$(error PYTHON is required, e.g. make test-on PYTHON=3.13))
-	$(OWN_COVERAGE) UV_PROJECT_ENVIRONMENT=/tmp/venv-$(PYTHON) $(UV) run --locked --all-groups --python $(PYTHON) $(PYTEST)
+	$(OWN_COVERAGE) UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/tmp/venv-$(PYTHON) $(UV) run --locked --all-groups --python $(PYTHON) $(PYTEST)
 	$(FLOOR_NOTE)
 
 .PHONY: serve smoke python-smoke module module-remove module-remove-keep-code deps deps-sync example-off

@@ -24,9 +24,3 @@ repos:
         # One process: each builds the typed TypeScript program (~450 MB), so prek's one-per-CPU
         # batches run out of memory on a busy machine.
         require_serial: true
-      - id: tsc
-        name: tsc
-        entry: python3 run_hook.py pnpm exec tsc
-        language: system
-        pass_filenames: false
-        stages: [pre-push]

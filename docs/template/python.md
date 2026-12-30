@@ -26,9 +26,8 @@ to take a secret from 1Password.
 **A setting the app can't start without, for `make smoke`.** The prod image starts there with none of
 your settings; give it a made-up one in `python/smoke.toml`: [how](#settings-for-make-smoke).
 
-**A commit is not type-checked.** The git hooks run Ruff and the other lint checks at each commit,
-but Pyrefly only at the push. Before you hand on a commit without pushing it, run
-`make check`: it type-checks every stack (`make python-types` is Pyrefly alone).
+**The hooks are a convenience.** They run Ruff, Pyrefly and the other quick checks at each commit,
+and nothing at a push. `make check` and CI are the gate: `make python-types` is Pyrefly alone.
 
 **MCP.** Claude Code picks up this checkout's MCP server from `.mcp.json`: a stdio bridge to the app
 in the devcontainer. No URL or port to configure, in any worktree. If the app is up when a session
@@ -492,6 +491,13 @@ the procrastinate app: it adds every module's `adapters/tasks.py` `blueprint`, n
 module (`hello:archive`), and a `ping` task. The compose `worker` service runs it from dev's
 venv, restarting until `make setup` has installed it and reloading on every change under `src/`.
 
+What restarts it: the service has no Docker restart policy, which would bring it back after a Docker
+restart without `dev` (D226). Its command runs `watchfiles` under `.devcontainer/supervise.sh`, which
+starts it again two seconds after it exits non-zero (and ends the old worker first), and ends the
+service when it exits cleanly. If only the Python worker crashes, `watchfiles` stays up and nothing
+restarts the worker until you save a file under `src/`; `make worker-ping` times out meanwhile. A
+stopped service comes back with `make down up`.
+
 - A task is thin: it builds the real adapters and calls a plain function over ports, which the
   tests run with fakes. Its arguments are JSON (pass ids and ISO strings, not models).
 - Pass a job the ID of a row, not the data in it: arguments stay readable in the queue's table. The
@@ -509,3 +515,16 @@ venv, restarting until `make setup` has installed it and reloading on every chan
   The exception is the template's own `tests/test_worker.py`: two of its tests, of the queue's
   migrations and of the worker's log, use a queue in a new, empty Postgres database of their own.
 - `make worker-ping` defers `ping` and waits for this checkout's worker to finish it.
+
+## Files without an ownership header
+
+Every other file of this stack says in its first lines whose it is ([core.md](core.md) has the words).
+These can't say it themselves:
+
+| Files | Owner | Why there is no header |
+| --- | --- | --- |
+| `.mcp.json` | owned | JSON has no comments |
+| `python/.python-version` | owned | one version, read by several tools |
+| `python/src/*/py.typed` | owned | an empty marker file |
+| `python/scaffold/*/src/**`, `python/scaffold/*/tests/**` | owned | `make module` would copy it into your module; each kind's `copier.yml` has it |
+| `python/src/*/modules/hello/**`, `python/tests/modules/hello/**` | example | generated from the scaffold; updated while the example is on, removed by `make example-off` |

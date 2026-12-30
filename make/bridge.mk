@@ -34,7 +34,7 @@ bootstrap-public: ## host: bootstrap a public GitHub repo
 bootstrap bootstrap-local bootstrap-public:
 	@python3 tools/dev.py --with-args bootstrap $(if $(filter bootstrap-local,$@),--local) $(if $(filter bootstrap-public,$@),--public)
 up: ## host: build/start this checkout's devcontainer
-	@python3 tools/dev.py up
+	@python3 tools/dev.py run true
 down: ## host: stop this checkout's containers (volumes are kept)
 	@python3 tools/dev.py down
 clean: ## host: remove all this checkout made in Docker (containers, volumes, images)
@@ -83,7 +83,9 @@ quoted = $(Q)$(subst $(Q),$(Q)\$(Q)$(Q),$(1))$(Q)
 shell-quote = $(call quoted,$(value $(1)))
 $(if $(filter $(FORWARD_VARS) $(FORWARD_ENV),$(SECRET_NAMES)),$(error $(firstword $(filter $(FORWARD_VARS) $(FORWARD_ENV),$(SECRET_NAMES))) is a secret: it can't also be in FORWARD_ENV or be a variable of the template's targets, which others can see))
 secret-options = $(foreach n,$(SECRETS_FOR_$(1)),$(call quoted,--secret=$(n)=$(SECRET_$(n))))
-FROM_HOST = $(foreach n,$(FORWARD_ENV),$(call quoted,--env=$(n))) $(call secret-options,$@)
+# A stack may pass an optional short-lived credential to a named target through the same pipe.
+private-options = $(foreach n,$(sort $(PRIVATE_ENV_FOR_$(1))),$(call quoted,--private-env=$(n)))
+FROM_HOST = $(foreach n,$(FORWARD_ENV),$(call quoted,--env=$(n))) $(call secret-options,$@) $(call private-options,$@)
 # Not for you: what `tools/dev.py mcp` (.mcp.json) asks, as SECRETS_FOR_mcp names the app's token.
 mcp-options:
 	@printf '%s\n' $(call secret-options,mcp)

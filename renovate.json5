@@ -8,7 +8,12 @@
   // so the project's own files (workflows, Dockerfiles) still get their pins bumped; it replaces the
   // preset's list (ignorePaths is not mergeable). Renovate also matches by substring: "[.]github/..."
   // is never a substring of another path, which leaves only the exact match.
+  // The list replaces Renovate's own default too, so the dependency folders come first, at any depth.
+  // The default's test and example folders are left out: those files are the project's (D220).
   ignorePaths: [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
     "[.]devcontainer/Dockerfile",
     "[.]devcontainer/devcontainer-lock.json",
     "[.]devcontainer/devcontainer.json",
@@ -17,6 +22,7 @@
     "[.]github/workflows/template-drift.yml",
     "[.]pre-commit-config.yaml",
     "[c]ompose.yaml",
+    "[t]ools/dev.py",
     "[.]github/workflows/image.yml",
     "[.]github/workflows/python.yml",
     "[p]ython/.pre-commit-config.yaml",
