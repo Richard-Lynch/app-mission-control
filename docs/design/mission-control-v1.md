@@ -699,5 +699,5 @@ browser, and the same on a phone-sized viewport.
 
 Hosted deployment with authentication in front; history and trends (a `db` stack); write actions
 (merge, nudge or stop a session); notifications; more sources (CI runs, project boards, other
-agents' sessions); the collector service's tokens minted by an app installation, short-lived,
-in place of the hand-made ones (D20, https://github.com/Richard-Lynch/app-mission-control/issues/52).
+agents' sessions); short-lived tokens for the collector service, renewed by themselves, in place
+of one that lasts until it is revoked (D20, https://github.com/Richard-Lynch/app-mission-control/issues/52).
