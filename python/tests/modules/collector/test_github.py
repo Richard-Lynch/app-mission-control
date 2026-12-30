@@ -1295,6 +1295,32 @@ async def test_checks_github_will_not_show_leave_the_pull_with_the_state_of_them
     assert not [key for key in gh.keys if key.startswith("PullChecks")]
 
 
+@pytest.mark.parametrize(
+    ("state", "shown", "checks"),
+    [
+        ("SUCCESS", "SUCCESS", ("passing", [])),
+        ("PENDING", "SUCCESS", ("pending", [])),
+        ("FAILURE", "SUCCESS", ("failing", ["(names not readable with this token)"])),
+        ("FAILURE", "FAILURE", ("failing", ["ci/example"])),
+        ("SOMETHING_NEW", "SUCCESS", ("pending", [])),  # never passing on a word not known
+    ],
+)
+@pytest.mark.anyio
+async def test_a_commit_status_is_still_read_beside_checks_github_will_not_show(
+    state: str, shown: str, checks: tuple[str, list[str]]
+) -> None:
+    node = pull_node("acme/rocket#1")
+    contexts = page([None, status_context("ci/example", shown)], total=2)
+    node = {**node, "statusCheckRollup": {"state": state, "contexts": contexts}}
+    answers = one_repo() | {
+        "OpenPulls acme/rocket": pulls(node) | {"errors": [refusal(0, *CHECKS_PATH)]}
+    }
+    data, collection, gh = await collected(answers)
+    assert (collection.complete, collection.errors) == (True, ())
+    assert [(pull.checks.state, pull.checks.failing) for pull in data.pulls] == [checks]
+    assert not [key for key in gh.keys if key.startswith("PullChecks")]
+
+
 @pytest.mark.anyio
 async def test_a_refusal_of_anything_but_a_check_still_refuses_the_page() -> None:
     node = refused_checks(pull_node("acme/rocket#1"), "SUCCESS")
