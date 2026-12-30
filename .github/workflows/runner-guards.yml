@@ -5,8 +5,9 @@
 # runner only in a workflow triggered by nothing but a push to main). Detection, not prevention: the
 # runner groups' workflow restriction and a main-only `cd` environment refuse such a job first.
 # Hosted, no secret, read-only. devkit's per-repo data is written below, from the template's
-# constants: the fleet's reusable-workflow repos are trusted at their release tags (OD-6), as
-# FORKGUARD-02 trusts devkit's own, and the runner groups' names say which runner is which.
+# constants: the fleet's reusable-workflow repos are trusted at their release tags too, as
+# FORKGUARD-02 trusts devkit's own (the template's calls name a commit, which it accepts of any repo),
+# and the runner groups' names say which runner is which.
 name: runner-guards
 on:
   pull_request:
@@ -25,7 +26,7 @@ jobs:
     permissions:
       contents: read
     env:
-      DEVKIT: git+https://github.com/Richard-Lynch/ansible-devkit@v0.8.0
+      DEVKIT: git+https://github.com/Richard-Lynch/ansible-devkit@419c69aba5c932d3ff96ea1f979964bcb120cfae # v0.8.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
