@@ -1,10 +1,15 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: v2.1.0
+_commit: v2.10.1
 _src_path: gh:Richard-Lynch/template-core
+admin_bypass: false
+ask_targets: []
+codeowners: '@Richard-Lynch'
 description: One screen over workstreams, agent sessions and teams, issues, milestones
     and PRs
 features: []
 has_docs: false
+image_platforms:
+- linux/amd64
 interfaces:
 - rest
 - mcp
@@ -12,8 +17,10 @@ interfaces:
 kind: app
 package_name: app_mission_control
 project_name: app-mission-control
+publish_image: true
 python_example: false
 python_version: '3.14'
+repo_owner: Richard-Lynch
 stacks:
 - python
 - web
