@@ -117,7 +117,29 @@ empty (it says that it sets its mode to `0700`), or is one it made before. A dir
 holds anything the command did not write is refused and nothing in it is touched, and so is
 the directory of the config file.
 
-**Permissions of each token** (repository permissions, all read-only; no account or
+**One token for several owners: a GitHub App's.** In place of step 1's tokens, a read-only
+GitHub App installed on each owner gives one token for them all, and it reads what theirs
+cannot: every check with its name, and a blocked-by or closing link from one owner's private
+repo to another's (seen on 2026-12-30 over two owners: no list was incomplete any more).
+
+1. Give the App these repository permissions, all read-only: Metadata, Issues, Pull requests,
+   Checks, Commit statuses, Contents (the ones it was tried with). Make it public if an owner
+   is not the App's own, as GitHub lets a private App be installed only there. Being public
+   gives nobody access to your repos.
+2. Install it on each owner, for all repositories or the ones you scan.
+3. In its settings turn on Device Flow and, under Optional features, turn off "User-to-server
+   token expiration": nothing here renews a token that lasts 8 hours. A token that does not
+   expire works until it is revoked, so keep the App read-only.
+4. Sign in through the App's
+   [device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+   and put the token it gives straight into the 1Password Environment, as one variable.
+5. Name that variable for every owner under `[github.tokens.variables]`, and go on from step 4
+   of the table.
+
+To revoke it: Settings, Applications, Authorized GitHub Apps, or "Revoke all user tokens" in
+the App's own settings.
+
+**Permissions of each fine-grained token** (repository permissions, all read-only; no account or
 organisation permission). Start with these three and nothing else:
 
 | Permission | Why it is on the list |
@@ -134,8 +156,7 @@ permission replaces it (seen on 2026-12-30 with tokens that could read Commit st
 Actions). GitHub still gives the one state it makes of all the checks, so the collector uses
 that: such a pull request is shown as passing, failing or pending, with two differences. A
 failing check that is hidden is not named, and a cancelled check counts as a failure. A public repo's checks
-are read in full. An App's token would end both differences
-([issue 52](https://github.com/Richard-Lynch/app-mission-control/issues/52)).
+are read in full. An App's token, above, has neither difference.
 
 **Not proved yet:** that the three permissions above are enough. The tokens tried so far held
 more. A token that lacks one shows as entries in the snapshot's `errors` (the dashboard marks
@@ -167,7 +188,7 @@ dashboard shows GitHub as partial with `GitHub refused the token for this owner 
 has expired or been revoked, or is not a token` against the owner, and the log says
 `github_token_refused`; the other owners are still collected. To rotate:
 
-1. make a new token on GitHub with the same owner and permissions;
+1. make a new token on GitHub with the same owner and permissions (an App's: sign in again);
 2. replace the value of its variable in the 1Password Environment with it;
 3. `make collector-tokens`.
 
