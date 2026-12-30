@@ -103,6 +103,7 @@ def build_mcp_server(use_cases: WorkstreamsUseCases) -> FastMCP:
         Every `cpu_percent` is a share of the whole Mac. `system` is null when the Mac is not
         set up to report this; `freshness.system` says how old it is.
         """
-        return await use_cases.system()
+        with _unreadable_is_told():
+            return await use_cases.system()
 
     return server
